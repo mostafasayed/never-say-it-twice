@@ -44,7 +44,8 @@ async function main() {
       const input = parseJson(readStdin(), 'add');
       const s = store.load(root);
       const who = store.whoIsUser(root);
-      const results = (Array.isArray(input) ? input : [input]).map((i) => store.addRule(root, s, i, { who }));
+      const { sessions } = store.loadState(root);
+      const results = (Array.isArray(input) ? input : [input]).map((i) => store.addRule(root, s, i, { who, sessions }));
       store.save(root, s);
       store.renderViews(root, s);
       for (const { rule, notes } of results) {
@@ -65,9 +66,14 @@ async function main() {
     }
     case 'list': {
       const s = store.load(root);
+      const { usage } = store.loadState(root);
       const live = store.active(s);
       if (!live.length) console.log('No rules kept yet.');
-      for (const r of live) console.log(`${r.id}  ${r.text}\n     applies: ${store.describeScope(r)}${r.until ? ` · ends ${store.describeUntil(r.until)}` : ''}${r.enforce ? ' · enforced' : ''}${r.stale ? ` · possibly stale: ${r.stale}` : ''}`);
+      for (const r of live) {
+        const u = usage[r.id];
+        const health = store.isProjectWide(r) ? 'always loaded' : u ? `brought up ${u.shown}×, blocked ${u.blocked}×` : 'not brought up yet';
+        console.log(`${r.id}  ${r.text}\n     applies: ${store.describeScope(r)}${r.until ? ` · ends ${store.describeUntil(r.until)}` : ''}${r.enforce ? ' · enforced' : ''}${r.check ? ' · checked' : ''}${r.stale ? ` · possibly stale: ${r.stale}` : ''} · ${health}`);
+      }
       const ended = s.rules.filter((r) => r.status !== 'active').slice(-5);
       if (ended.length) console.log(`\nRecently ended:\n${ended.map((r) => `${r.id}  ${r.text} (${r.status}${r.endedBecause ? `: ${r.endedBecause}` : r.supersededBy ? ` by ${r.supersededBy}` : ''})`).join('\n')}`);
       return;
@@ -75,14 +81,40 @@ async function main() {
     case 'check': {
       const { ended, stale } = hooks.refresh(root);
       const findings = checks.scanInstructions(root);
+      const unused = hooks.unusedRules(store.load(root), store.loadState(root));
+      for (const r of unused) console.log(`unused  ${r.id} "${r.text}": not brought up in the last ${hooks.UNUSED_AFTER_SESSIONS} sessions`);
       for (const r of ended) console.log(`ended   ${r.id} "${r.text}": ${r.endedBecause}`);
       for (const r of stale) console.log(`stale   ${r.id} "${r.text}": ${r.stale}`);
       for (const f of findings) console.log(`${f.kind.padEnd(8)}${f.where} "${f.text}": ${f.detail}`);
-      if (!ended.length && !stale.length && !findings.length) console.log('All instructions look current.');
+      if (!ended.length && !stale.length && !findings.length && !unused.length) console.log('All instructions look current.');
+      return;
+    }
+    case 'verify': {
+      // Rules backed by a check, run over the code: like a lint rule, exits 1 when the code breaks one.
+      const checked = store.active(store.load(root)).filter((r) => r.check);
+      const files = (store.git(['ls-files', '--cached', '--others', '--exclude-standard'], root) || '').split('\n').filter(Boolean);
+      let broken = 0;
+      for (const r of checked) {
+        for (const f of files.filter((x) => !x.startsWith('.claude/') && x !== 'CLAUDE.md' && (!r.check.paths.length || checks.pathMatches(x, r.check.paths)))) {
+          let text = '';
+          try {
+            const full = path.join(root, f);
+            if (fs.statSync(full).size > 1_000_000) continue;
+            text = fs.readFileSync(full, 'utf8');
+          } catch { continue; }
+          text.split('\n').forEach((line, i) => {
+            if (!line.includes(r.check.forbid)) return;
+            broken++;
+            console.log(`${f}:${i + 1}  breaks ${r.id} "${r.text}" (contains \`${r.check.forbid}\`)`);
+          });
+        }
+      }
+      console.log(checked.length ? (broken ? `${broken} place${broken > 1 ? 's' : ''} break a checked rule.` : `All ${checked.length} checked rule${checked.length > 1 ? 's' : ''} pass.`) : 'No rule has a check yet.');
+      process.exitCode = broken ? 1 : 0;
       return;
     }
     default:
-      console.log('usage: nsit add|retire|list|check   (add and retire read JSON on stdin)');
+      console.log('usage: nsit add|retire|list|check|verify   (add and retire read JSON on stdin)');
       process.exitCode = cmd ? 2 : 0;
   }
 }

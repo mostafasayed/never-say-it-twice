@@ -8,6 +8,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+const RUN = Date.now(); // session ids must be new each run: per-session scratch lives in the OS temp folder
 const NSIT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'solution', 'bin', 'nsit');
 
 function project(files = {}) {
@@ -194,4 +195,45 @@ test('fails open on a broken store and keeps a copy', () => {
   fs.writeFileSync(path.join(p.dir, '.claude/nsit/rules.json'), '{nope');
   assert.ok(p.hook('session-start', {}));
   assert.ok(fs.readdirSync(path.join(p.dir, '.claude/nsit')).some((f) => f.startsWith('rules.json.corrupt-')));
+});
+
+// ---------- extensions ----------
+
+test('extension: a command failing in two sessions becomes a lesson by itself, with the fix that worked', () => {
+  const p = project({ 'package.json': '{"scripts":{"dev":"vite"}}' });
+  const fail = (sid) => p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'cd web && npm start' }, error: 'npm error Missing script: "start"' });
+  assert.match(ctx(fail(`s-a-${RUN}`)), /record it as a lesson/);
+  p.hook('post-tool', { session_id: `s-a-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm run dev' } });
+  const out = fail(`s-b-${RUN}`);
+  assert.match(out.systemMessage, /learned from a repeated failure: Use `npm run dev` instead of `npm start`/);
+  assert.match(p.run(['list']), /Use `npm run dev` instead of `npm start`\n\s+applies: when running `npm start`/);
+  // Next session: the failing command is stopped once, with the lesson; a second try goes through.
+  const pre = () => p.hook('pre-tool', { session_id: `s-c-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm start' } });
+  assert.equal(decision(pre()), 'deny');
+  assert.notEqual(decision(pre()), 'deny');
+});
+
+test('extension: scoped rules that never come up are offered for retirement', () => {
+  const p = project({ 'src/a/x.js': 'x', 'src/b/y.js': 'y' });
+  add(p, { text: 'Rule for a', scope: { paths: ['src/a/**'] } });
+  add(p, { text: 'Rule for b', scope: { paths: ['src/b/**'] } });
+  for (let i = 0; i < 21; i++) {
+    const sid = `u-${RUN}-${i}`;
+    p.hook('session-start', { session_id: sid, source: 'startup' });
+    p.hook('pre-tool', { session_id: sid, tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, 'src/a/x.js') } });
+  }
+  const text = ctx(p.hook('session-start', { source: 'startup' }));
+  assert.match(text, /not come up in the last 20 sessions[\s\S]*Rule for b/);
+  assert.doesNotMatch(text.split('not come up')[1], /Rule for a/);
+  assert.match(p.run(['list']), /Rule for a[\s\S]*brought up 21×/);
+});
+
+test('extension: a rule backed by a check blocks the edit and nsit verify finds existing breaks', () => {
+  const p = project({ 'src/old.js': "import moment from 'moment';\n", 'src/ok.js': 'x' });
+  add(p, { text: 'Use date-fns, not moment', why: 'moment is deprecated', check: { forbid: "from 'moment'", paths: ['src/**'] } });
+  assert.match(p.read('CLAUDE.md'), /\*Checked:\* `src\/\*\*` must not contain `from 'moment'`/);
+  const out = p.hook('pre-tool', { tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, 'src/ok.js'), old_string: 'x', new_string: "import m from 'moment';" } });
+  assert.equal(decision(out), 'deny');
+  assert.equal(p.hook('pre-tool', { tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, 'src/ok.js'), old_string: 'x', new_string: "import { format } from 'date-fns';" } }), null);
+  assert.throws(() => p.run(['verify']), (err) => /src\/old\.js:1\s+breaks r1/.test(err.stdout));
 });

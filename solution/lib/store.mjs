@@ -110,12 +110,14 @@ export function appendHistory(root, entry) {
   fs.appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
 }
 
-// Small JSON state that outlives sessions: violation counts per rule.
+// Small JSON state that outlives sessions: how often rules were broken, shown and blocked,
+// a session counter, and commands that keep failing.
 export function loadState(root) {
+  const empty = { sessions: 0, violations: {}, usage: {}, failures: {} };
   try {
-    return JSON.parse(fs.readFileSync(path.join(root, STORE_DIR, 'state.json'), 'utf8'));
+    return { ...empty, ...JSON.parse(fs.readFileSync(path.join(root, STORE_DIR, 'state.json'), 'utf8')) };
   } catch {
-    return { violations: {} };
+    return empty;
   }
 }
 
@@ -176,7 +178,7 @@ function findReplaced(store, input, scope) {
     (sameScope(r.scope, scope) && similarity(r.text, input.text) >= 0.6)) || null;
 }
 
-export function addRule(root, store, input, { who } = {}) {
+export function addRule(root, store, input, { who, sessions = 0 } = {}) {
   if (!input || typeof input.text !== 'string' || !input.text.trim()) throw new Error('text is required');
   const clean = (v) => (typeof v === 'string' ? redact(v.trim(), root) : v);
   const scope = normalizeScope(input.scope);
@@ -197,7 +199,9 @@ export function addRule(root, store, input, { who } = {}) {
     scope,
     until: until || undefined,
     enforce: input.enforce ? { commands: list(input.enforce.commands), paths: list(input.enforce.paths) } : undefined,
+    check: input.check?.forbid ? { forbid: clean(String(input.check.forbid)), paths: list(input.check.paths).length ? list(input.check.paths) : scope.paths } : undefined,
     status: 'active',
+    createdSession: sessions,
   };
   const notes = [];
   const replaced = findReplaced(store, input, scope);
@@ -305,6 +309,7 @@ export function renderRule(rule) {
   ];
   if (rule.until) bits.push(`*Ends:* ${describeUntil(rule.until)}.`);
   if (rule.enforce) bits.push('*Enforced:* breaking it is blocked.');
+  if (rule.check) bits.push(`*Checked:* ${rule.check.paths.length ? rule.check.paths.map((p) => `\`${p}\``).join(', ') : 'files'} must not contain \`${rule.check.forbid}\` (\`nsit verify\`).`);
   if (rule.stale) bits.push(`*Possibly stale:* ${rule.stale}.`);
   return `**${rule.text.replace(/\.$/, '')}.** ${bits.join(' ')} \`${rule.id}\``;
 }

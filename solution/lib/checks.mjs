@@ -251,8 +251,11 @@ export function commandSegments(command) {
     .map(normalizeCommand);
 }
 
+// `pnpm db:seed`, `npm run db:seed` and `yarn db:seed` all run the script `db:seed`.
+const PM_RUN = /^(?:npm run|pnpm run|pnpm|yarn run|yarn|bun run)\s+/;
+
 export function commandMatches(command, patterns) {
-  const segs = commandSegments(command);
+  const segs = commandSegments(command).flatMap((s) => (PM_RUN.test(s) ? [s, s.replace(PM_RUN, '')] : [s]));
   return patterns.find((p) => {
     const want = normalizeCommand(p);
     return segs.some((s) => s === want || s.startsWith(`${want} `));

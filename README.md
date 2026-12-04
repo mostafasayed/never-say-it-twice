@@ -29,7 +29,7 @@ Beyond the six jobs:
 
 | Extension | How |
 |---|---|
-| **A command that keeps failing becomes an instruction by itself** | When the same command fails the same way in two separate sessions, the plugin records the lesson itself, with no one asking. If a working command was seen after the failure, the lesson says to use it ("Use `npm run dev` instead of `npm start`"). Next time, the first try of the failing command in a session is stopped with the lesson; a second try goes through, in case the environment was fixed. Lessons Claude records about a command behave the same way. |
+| **A command that keeps failing becomes an instruction by itself** | When the same command fails the same way in two separate sessions, the plugin records the lesson itself, with no one asking. If a working command was seen after the failure, the lesson says to use it ("Use `npm run dev` instead of `npm start`"). Next time, the first try of the failing command in a session is stopped with the lesson; a second try goes through, in case the environment was fixed. |
 | **Retire rules that never matter** | Every time a scoped rule is brought up or blocks something, it is counted (`nsit list` shows "brought up 21×, blocked 2×"). A folder, command or task rule that has not come up in 20 sessions is offered for retirement at session start, and Claude asks the person. |
 | **Back a rule with a check** | A rule can carry `"check": {"forbid": "from 'moment'", "paths": ["src/**"]}`. An edit that would add that text to a matching file is blocked before it lands, and `nsit verify` lists every place the code already breaks it and exits 1, so it also works as a lint step in CI or a pre-commit hook. Claude is told to add a check when a rule can be checked by plain text. |
 
@@ -79,7 +79,7 @@ solution/
 
 ```bash
 ./try-plugin ~/some-project      # Claude in that project with only this plugin
-node --test test/*.test.mjs      # 19 tests: each job, each extension, secrets, the permission shape, fail-open
+node --test test/*.test.mjs      # 20 tests: each job, each extension, secrets, the permission shape, fail-open
 ```
 
 The tests build throwaway git projects and drive the hooks the way Claude Code does. During the build I also ran real headless sessions on a small demo shop, loaded like `try-plugin`: record a decision, recall it in the next session, block an edit to a frozen folder, end the freeze after `git merge`, replace stale CLAUDE.md lines, learn from a failing `pnpm` (and stop it the next session), and back a "never moment" rule with a check that `nsit verify` runs.

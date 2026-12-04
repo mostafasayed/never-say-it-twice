@@ -217,10 +217,11 @@ export function preTool(input, root) {
     }
   }
 
-  // 1c. Lessons about a command that fails here: stop the first try in a session and say what works.
+  // 1c. A command the plugin saw fail in several sessions: stop the first try in a session and say what works.
+  // (Lessons Claude wrote, like "migrate before seeding", are brought up in step 3 instead: they may be followed correctly.)
   const session = loadSession(input.session_id);
   if (command !== null) {
-    const lesson = rules.find((r) => r.kind === 'lesson' && r.scope.commands.length && commandMatches(command, r.scope.commands) &&
+    const lesson = rules.find((r) => r.autoLearned && r.scope.commands.length && commandMatches(command, r.scope.commands) &&
       !(session.lessonsShown || []).includes(r.id));
     if (lesson) {
       session.lessonsShown = [...(session.lessonsShown || []), lesson.id];
@@ -296,6 +297,7 @@ function learnFromRepeatedFailure(root, state, main, error) {
     source: `the never-say-it-twice plugin saw the same failure in ${f.sessions.length} sessions`,
     scope: { commands: [main] },
   }, { sessions: state.sessions });
+  rule.autoLearned = true;
   save(root, store);
   renderViews(root, store);
   f.lesson = rule.id;

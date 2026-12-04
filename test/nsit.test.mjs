@@ -213,6 +213,14 @@ test('extension: a command failing in two sessions becomes a lesson by itself, w
   assert.notEqual(decision(pre()), 'deny');
 });
 
+test('job 4: a lesson Claude wrote about a script comes up when the script runs, without stopping it', () => {
+  const p = project({ 'package.json': '{"scripts":{"db:seed":"node seed.js","db:migrate":"node m.js"}}' });
+  add(p, { kind: 'lesson', text: 'Run `pnpm db:migrate` before `pnpm db:seed`', why: 'seed fails on an unmigrated database', scope: { commands: ['db:seed'] } });
+  const out = p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'pnpm db:migrate && pnpm db:seed' } });
+  assert.notEqual(decision(out), 'deny');
+  assert.match(ctx(out), /migrate` before/);
+});
+
 test('extension: scoped rules that never come up are offered for retirement', () => {
   const p = project({ 'src/a/x.js': 'x', 'src/b/y.js': 'y' });
   add(p, { text: 'Rule for a', scope: { paths: ['src/a/**'] } });

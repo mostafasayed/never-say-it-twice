@@ -189,7 +189,7 @@ export function addRule(root, store, input, { who } = {}) {
     id: `r${store.nextId++}`,
     text: clean(input.text),
     why: clean(input.why) || 'not stated',
-    who: clean(input.who) || who || 'the user',
+    who: clean(input.who) || (input.kind === 'lesson' ? 'Claude, learned from a failure' : who || 'the user'),
     when: today(),
     source: clean(input.source) || 'said in a Claude Code session',
     kind: input.kind === 'lesson' ? 'lesson' : 'rule',
@@ -219,6 +219,12 @@ export function addRule(root, store, input, { who } = {}) {
     } else {
       notes.push('replaces_line not found in any CLAUDE.md: check it and fix by hand');
     }
+  }
+  // Same command or path as another rule: maybe they now disagree. Say so; Claude decides.
+  const tokens = new Set(backticked(rule.text));
+  for (const other of active(store)) {
+    const shared = backticked(other.text).filter((t) => tokens.has(t));
+    if (shared.length) notes.push(`${other.id} also mentions ${shared.map((t) => `\`${t}\``).join(', ')} ("${other.text}"): if the new rule contradicts or updates it, retire ${other.id} or add again with "replaces":"${other.id}"`);
   }
   store.rules.push(rule);
   appendHistory(root, { action: 'added', id: rule.id, text: rule.text, who: rule.who, why: rule.why });

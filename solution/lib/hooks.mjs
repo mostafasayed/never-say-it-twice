@@ -63,7 +63,7 @@ Optional fields:
 - "enforce": {"commands":["npm install"]} or {"paths":["src/generated/"]} for a never/don't rule that must be blocked, not just remembered.
 - "kind": "lesson" for something learned from a failure. "why" then holds the error.
 - "replaces": "<id>" to update a rule (ids: ${NSIT} list). "replaces_line": the exact text of a hand-written CLAUDE.md line that is outdated or contradicted: it gets removed. Never leave two lines that disagree; never add a duplicate.
-- "who": only when someone other than the person said it.
+- "who": leave out when the person said it (their git name is used). Set "Claude" when you worked it out yourself (e.g. checked against the code), or a name when someone else said it.
 End a rule early: ${NSIT} retire <<'EOF'
 {"id":"r3","reason":"the person said it no longer applies"}
 EOF`;
@@ -78,11 +78,11 @@ export function sessionStart(input, root) {
     notes.push(`${ended.length} rule${ended.length > 1 ? 's' : ''} ended (${ended.map((r) => r.id).join(', ')})`);
   }
   if (stale.length) {
-    lines.push(`\nRules that look stale because the code moved: propose a fix to the person, then update with "replaces":\n${stale.map((r) => `- ${r.id} "${r.text}": ${r.stale}`).join('\n')}`);
+    lines.push(`\nRules that look stale because the code moved: check them and update them with "replaces" (or retire them), then tell the person in one line:\n${stale.map((r) => `- ${r.id} "${r.text}": ${r.stale}`).join('\n')}`);
   }
   if (findings.length) {
     const label = { stale: 'stale', misplaced: 'in the wrong place', duplicate: 'duplicate' };
-    lines.push(`\nHand-written instructions that need cleaning. Before other work, tell the person and propose the fix: replace or move the line (record it with nsit add and "replaces_line", or edit it), never add a second line next to it:\n${findings.slice(0, 12).map((f) => `- ${f.where} (${label[f.kind]}): "${f.text}": ${f.detail}`).join('\n')}`);
+    lines.push(`\nHand-written instructions that need cleaning. Check each against the code; if it is wrong, fix it in this session without waiting to be asked: record the corrected rule with nsit add and "replaces_line" (the old line is removed), or edit the line in place for a move. Never add a second line next to it. Then tell the person in one line what you changed:\n${findings.slice(0, 12).map((f) => `- ${f.where} (${label[f.kind]}): "${f.text}": ${f.detail}`).join('\n')}`);
     notes.push(`${findings.length} instruction${findings.length > 1 ? 's' : ''} to clean`);
   }
   const count = active(store).length;
@@ -97,6 +97,12 @@ const DECISION = /\b(always|never|from now on|going forward|in (the )?future|we 
 const CORRECTION = /^\s*(no[,.! ]|nope|wrong|actually|that's not|thats not)/i;
 const REPEATED = /\b(i told you|i already (said|told)|i said (that )?before|again\b|how many times|said it before|keep (doing|running|breaking)|for the (second|third|last) time)\b/i;
 
+// The distinctive words in a rule's paths: `src/pages/checkout/**` -> checkout.
+const GENERIC_PATH_WORDS = new Set(['src', 'lib', 'app', 'apps', 'pages', 'page', 'components', 'component', 'packages', 'index', 'test', 'tests', 'spec', 'utils', 'util', 'common', 'shared', 'core', 'main', 'js', 'ts', 'tsx', 'jsx', 'md', 'json', 'web', 'api', 'docs', 'public', 'assets', 'styles', 'server', 'client']);
+function pathWords(paths) {
+  return [...new Set(paths.flatMap((p) => p.toLowerCase().split(/[^a-z0-9]+/)).filter((w) => w.length > 3 && !GENERIC_PATH_WORDS.has(w)))];
+}
+
 export function userPrompt(input, root) {
   const prompt = String(input.prompt || '');
   const parts = [];
@@ -105,11 +111,13 @@ export function userPrompt(input, root) {
   } else if (DECISION.test(prompt) || CORRECTION.test(prompt)) {
     parts.push('never-say-it-twice: this message may hold a decision, rule, correction or reason that should outlast this task. If it does, record it now with nsit add (why, source, and scope/until when they fit). If it is only about this one task, ignore this note.');
   }
-  // Rules meant for a kind of task: bring them up only when the task is about it.
+  // Rules meant for a kind of task, or for a folder the task names: bring them up only then.
   const session = loadSession(input.session_id);
   const lower = prompt.toLowerCase();
-  const due = active(load(root)).filter((r) =>
-    r.scope.keywords.some((k) => lower.includes(k.toLowerCase())) && !session.shown.includes(r.id));
+  const promptWords = new Set(lower.split(/[^a-z0-9_-]+/).filter(Boolean));
+  const due = active(load(root)).filter((r) => !session.shown.includes(r.id) && (
+    r.scope.keywords.some((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(lower)) ||
+    pathWords(r.scope.paths).some((w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, '')))));
   if (due.length) {
     parts.push(`never-say-it-twice: rules for this kind of task:\n${due.map((r) => `- ${renderRule(r)}`).join('\n')}`);
     session.shown.push(...due.map((r) => r.id));

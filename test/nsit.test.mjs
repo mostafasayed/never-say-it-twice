@@ -100,6 +100,8 @@ test('job 3: a folder rule lives in a path-scoped file and comes up only for tha
   const sid = `scope-${Date.now()}`;
   assert.equal(p.hook('pre-tool', { session_id: sid, tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, 'src/new/b.js') } }), null);
   assert.match(ctx(p.hook('pre-tool', { session_id: sid, tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, 'src/legacy/a.js') } })), /callbacks/);
+  assert.match(ctx(p.hook('user-prompt', { prompt: 'refactor the legacy report' })), /callbacks/, 'named in the prompt');
+  assert.equal(p.hook('user-prompt', { prompt: 'add a new page' }), null);
 });
 
 test('job 3: keyword and command rules come up only for that task or command', () => {
@@ -107,13 +109,14 @@ test('job 3: keyword and command rules come up only for that task or command', (
   add(p, { text: 'Bump the changelog before tagging', scope: { keywords: ['release'] } });
   add(p, { text: 'Back up the dev database first', scope: { commands: ['prisma migrate'] } });
   assert.equal(p.hook('user-prompt', { prompt: 'fix the navbar colour' }), null);
+  assert.equal(p.hook('user-prompt', { prompt: 'bump to the latest prereleases' }), null, 'whole words only');
   assert.match(ctx(p.hook('user-prompt', { prompt: 'prepare the release please' })), /changelog/);
   assert.match(ctx(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npx prisma migrate dev' } })), /Back up/);
 });
 
 test('job 3: a root instruction about one folder is reported as misplaced', () => {
   const p = project({ 'CLAUDE.md': '- Components in `web/src/components/` use named exports\n', 'web/src/components/x.tsx': 'x' });
-  assert.match(ctx(p.hook('session-start', {})), /wrong place.*`web\/\*\*`/s);
+  assert.match(ctx(p.hook('session-start', {})), /wrong place.*`web\/src\/components\/\*\*`/s);
 });
 
 test('job 4: a failure then a working command prompts a lesson; the lesson replaces the wrong line', () => {
@@ -137,6 +140,8 @@ test('job 5: an update replaces the old rule instead of adding a contradicting o
   assert.equal((md.match(/Deploy from/g) || []).length, 1);
   add(p, { text: 'Deploy from the main branch', why: 'staging was retired' });
   assert.equal((p.read('CLAUDE.md').match(/Deploy from/g) || []).length, 1, 'no duplicate');
+  add(p, { text: 'Run the tests with `pnpm test`' });
+  assert.match(add(p, { text: '`pnpm test` hangs on CI, run `node --test` there', scope: { keywords: ['ci'] } }), /also mentions `pnpm test`.*"replaces"/);
 });
 
 test('job 5: duplicate hand-written lines are reported', () => {

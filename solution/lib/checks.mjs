@@ -127,6 +127,18 @@ export function staleReason(root, token, fileDir, ctx) {
   return null;
 }
 
+// The one folder all these paths sit in, if it is specific enough to own a rule.
+// `src/` or `lib/` alone is the whole app; `web/` or `src/billing/` is a part of it.
+const WHOLE_APP_DIRS = new Set(['src', 'lib', 'app', 'apps', 'packages', 'test', 'tests', 'docs', 'scripts', 'source']);
+function sharedFolder(paths) {
+  const dirs = paths.map((p) => p.replace(/^\.\//, '').replace(/\/$/, '/x')).filter((p) => p.includes('/')).map((p) => p.split('/').slice(0, -1));
+  if (!dirs.length || dirs.length !== paths.length) return null;
+  const common = [];
+  for (let i = 0; dirs.every((d) => d[i] !== undefined && d[i] === dirs[0][i]); i++) common.push(dirs[0][i]);
+  if (!common.length || (common.length === 1 && WHOLE_APP_DIRS.has(common[0]))) return null;
+  return common.join('/');
+}
+
 // Hand-written instruction lines that point at things the code no longer has.
 export function scanInstructions(root) {
   const findings = [];
@@ -155,12 +167,11 @@ export function scanInstructions(root) {
           findings.push({ kind: 'stale', where, text: line.trim(), detail: `the repo uses ${ctx.pm} (lockfile), not ${other[1].split(' ')[0]}` });
         }
       }
+      if (findings.some((f) => f.where === where)) return; // one finding per line is enough
       // A root rule about one folder only: it belongs next to that folder.
       if (file === 'CLAUDE.md') {
-        const paths = backticked(line).filter(looksLikePath).map((p) => p.replace(/^\.\//, ''));
-        const tops = new Set(paths.map((p) => p.split('/')[0]));
-        if (paths.length && paths.every((p) => p.includes('/')) && tops.size === 1) {
-          const dir = [...tops][0];
+        const dir = sharedFolder(backticked(line).filter(looksLikePath));
+        if (dir) {
           if (fs.existsSync(path.join(root, dir)) && fs.statSync(path.join(root, dir)).isDirectory()) {
             findings.push({ kind: 'misplaced', where, text: line.trim(), detail: `it is only about \`${dir}/\`: scope it to \`${dir}/**\` instead of the whole project` });
           }

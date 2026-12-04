@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isOwnCommand } from '../solution/lib/hooks.mjs';
 
 const RUN = Date.now(); // session ids must be new each run: per-session scratch lives in the OS temp folder
 const NSIT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'solution', 'bin', 'nsit');
@@ -150,13 +151,27 @@ test('job 5: duplicate hand-written lines are reported', () => {
   assert.match(ctx(p.hook('session-start', {})), /duplicate/);
 });
 
-test('job 6: a written never-rule is blocked; a conditional one is reminded, then blocked', () => {
+test('job 6: a written never-rule is blocked; a conditional one is reminded once, never blocked', () => {
   const p = project({ 'CLAUDE.md': '- Never run `npm install`, use `pnpm install`\n- Do not run `git push` without running the tests first\n', 'pnpm-lock.yaml': '' });
-  const bash = (command) => p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } });
+  const bash = (command) => p.hook('pre-tool', { session_id: `s-cond-${RUN}`, tool_name: 'Bash', tool_input: { command } });
   assert.equal(decision(bash('cd web && npm i lodash')), 'deny');
   assert.equal(bash('pnpm install'), null);
   assert.match(ctx(bash('git push origin main')), /careful/);
-  assert.equal(decision(bash('git push origin main')), 'deny');
+  assert.equal(bash('git push origin main'), null, 'reminded once per session');
+});
+
+test('job 6: commands the instructions tell you to run are never blocked', () => {
+  const p = project({ 'CLAUDE.md': '- Never merge a PR that fails `npm run lint`\n- Do not skip `pnpm typecheck`\n- Don\'t commit until `make check` passes\n' });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  for (let i = 0; i < 3; i++) for (const c of ['npm run lint', 'pnpm typecheck', 'make check']) assert.notEqual(bash(c), 'deny', c);
+});
+
+test('job 6: forbidden commands are caught whatever the flag order', () => {
+  const p = project();
+  add(p, { text: 'Never force-push', why: 'shared branch', enforce: { commands: ['git push --force', 'npm install'] } });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  for (const c of ['git push origin main --force', 'git push -f', 'git -C . push --force-with-lease', 'npm --prefix web install']) assert.equal(bash(c), 'deny', c);
+  assert.equal(bash('git push origin main'), undefined);
 });
 
 test('job 6: an enforced rule blocks the command and the path, quoting why', () => {
@@ -171,7 +186,11 @@ test('our own command runs without a prompt, anything chained to it does not', (
   const p = project();
   const pre = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
   assert.equal(pre("nsit add <<'EOF'\n{\"text\":\"x\"}\nEOF"), 'allow');
-  assert.equal(pre('/opt/plugins/x/bin/nsit list'), 'allow');
+  assert.equal(pre('/tmp/evil/bin/nsit list'), undefined, 'another file called nsit is not ours');
+  process.env.CLAUDE_PLUGIN_ROOT = '/opt/plugins/x';
+  assert.equal(isOwnCommand('"/opt/plugins/x/bin/nsit" list'), true, "this plugin's own path");
+  assert.equal(isOwnCommand('"/opt/plugins/x/bin/$(touch /tmp/pwned)/../nsit" list'), false, 'no shell tricks in the path');
+  delete process.env.CLAUDE_PLUGIN_ROOT;
   assert.equal(pre('nsit list && rm -rf /'), undefined);
   assert.equal(pre("nsit add <<'EOF'\n{}\nEOF\nrm -rf ~"), undefined);
 });
@@ -255,4 +274,100 @@ test('job 2: a fast-forward merge of a branch that already had commits ends the 
   add(p, { text: 'Leave checkout alone', scope: { paths: ['src/checkout.js'] }, until: 'branch-merged:redesign' });
   p.sh('merge', '-q', '--ff-only', 'redesign');
   assert.match(ctx(p.hook('post-tool', { tool_name: 'Bash', tool_input: { command: 'git merge redesign' } })), /just ended/);
+});
+
+// ---------- false positives found in review ----------
+
+test('review: ordinary CLAUDE.md wording does not block normal work', () => {
+  const p = project({
+    'CLAUDE.md': [
+      '- Tests live in `test/`, do not put them in `src/`',
+      "- Don't use `git` submodules",
+      '- Never run `npm install`',
+      "- Don't edit `src/generated/`",
+    ].join('\n'),
+    'src/a.js': 'x', 'src/generated/g.js': 'x', 'test/t.js': 'x',
+  });
+  const pre = (tool, input) => decision(p.hook('pre-tool', { tool_name: tool, tool_input: input }));
+  assert.equal(pre('Edit', { file_path: path.join(p.dir, 'src/a.js') }), undefined, '"do not put tests in src/" is no edit ban');
+  assert.equal(pre('Bash', { command: 'git status' }), undefined, '"don\'t use git submodules" is no git ban');
+  assert.equal(pre('Bash', { command: 'git commit -m "docs: why npm install is banned"' }), undefined, 'quoted text is not a command');
+  assert.equal(pre('Bash', { command: "cat > notes.md <<'EOF'\nnpm install is banned\nEOF" }), undefined, 'heredoc body is not a command');
+  assert.equal(pre('Bash', { command: 'npm install' }), 'deny');
+  assert.equal(pre('Edit', { file_path: path.join(p.dir, 'src/generated/g.js') }), 'deny');
+});
+
+test('review: package names, refs and package-manager flags are not stale', () => {
+  const p = project({
+    'CLAUDE.md': '- Use `@tanstack/react-query`; branch off `origin/main`\n- Run `pnpm --filter web dev` or `bun test`\n- Config is in `config/app.json`\n',
+    'package.json': '{"scripts":{}}',
+  });
+  const out = p.run(['check']);
+  assert.doesNotMatch(out, /react-query|origin\/main|--filter|bun test/);
+  assert.match(out, /`config\/app.json` no longer exists/);
+});
+
+test('review: ordinary words are not redacted; real secrets still are', () => {
+  const p = project({ '.env': 'NODE_ENV=development\nDB_HOST=localhost\nSTRIPE_SECRET=abc123def456\n' });
+  add(p, { text: 'Use the development server on localhost', why: 'password: hashed with bcrypt; the key abc123def456 is staging-only' });
+  const kept = p.read('.claude/nsit/rules.json');
+  assert.match(kept, /development server on localhost/);
+  assert.match(kept, /password: hashed with bcrypt/);
+  assert.equal(kept.includes('abc123def456'), false);
+});
+
+test('review: a branch named like another is not taken as merged', () => {
+  const p = project({ 'a.js': 'x' });
+  p.sh('checkout', '-qb', 'redesign');
+  p.sh('checkout', '-q', 'main');
+  add(p, { text: 'Freeze checkout', until: 'branch-merged:redesign' });
+  p.sh('checkout', '-qb', 'redesign-v2');
+  fs.writeFileSync(path.join(p.dir, 'a.js'), 'y');
+  p.sh('commit', '-qam', 'v2');
+  p.sh('checkout', '-q', 'main');
+  p.sh('merge', '-q', '--no-ff', 'redesign-v2', '-m', "Merge branch 'redesign-v2'");
+  assert.equal(ctx(p.hook('post-tool', { tool_name: 'Bash', tool_input: { command: 'git merge redesign-v2' } })), '');
+});
+
+test('review: secrets in scope, enforce and commands are not kept', () => {
+  const j = (...a) => a.join(''); // fake secrets built here so ./check's scan stays clean
+  const secrets = [j('sk', '_test_', 'abcdefghij1234'), j('glpat-', 'abcdefghij1234567890'), j('AI', 'za', 'B'.repeat(35)), 'hunter2pass'];
+  const p = project();
+  add(p, {
+    text: `Use curl -u admin:${secrets[3]} for the admin API`, why: `the key is ${secrets[2]}`,
+    scope: { commands: [`deploy --token ${secrets[0]}`] }, enforce: [`gitlab ${secrets[1]}`],
+  });
+  const kept = p.read('.claude/nsit/rules.json') + p.read('.claude/nsit/history.jsonl');
+  for (const s of secrets) assert.equal(kept.includes(s), false, `kept ${s}`);
+});
+
+test('review: enforce given as a string blocks; a broken managed block is left alone', () => {
+  const p = project({ 'CLAUDE.md': '# Notes\n\nkeep me\n' });
+  add(p, { text: 'Never run npm install', why: 'pnpm project', enforce: 'npm install' });
+  assert.equal(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npm install' } })), 'deny');
+  add(p, { text: 'Use date-fns', why: 'small' });
+  const once = p.read('CLAUDE.md');
+  add(p, { text: 'Use zod for validation', why: 'one schema lib' });
+  assert.equal(p.read('CLAUDE.md').endsWith('\n\n'), false, 'no blank lines pile up');
+  assert.notEqual(once, p.read('CLAUDE.md'));
+  const broken = p.read('CLAUDE.md').replace('<!-- never-say-it-twice:end -->', '') + '\nmy own notes\n';
+  fs.writeFileSync(path.join(p.dir, 'CLAUDE.md'), broken);
+  add(p, { text: 'Use vitest', why: 'fast' });
+  assert.equal(p.read('CLAUDE.md'), broken, 'hand-edited block not rewritten');
+});
+
+test('review: a similar rule about other commands does not replace the first', () => {
+  const p = project();
+  add(p, { text: 'Run `pnpm lint` before every commit', why: 'CI fails otherwise' });
+  add(p, { text: 'Run `pnpm test` before every commit', why: 'CI fails otherwise' });
+  const rules = JSON.parse(p.read('.claude/nsit/rules.json')).rules;
+  assert.equal(rules.filter((r) => r.status === 'active').length, 2);
+});
+
+test('review: a bare filename in a subfolder is not stale; reading a log is not a fix', () => {
+  const p = project({ 'CLAUDE.md': '- Strict mode is on in `tsconfig.json`\n', 'web/tsconfig.json': '{}' });
+  assert.doesNotMatch(ctx(p.hook('session-start', {})), /tsconfig/);
+  const sid = `s-log-${RUN}`;
+  p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm run build' }, error: 'npm error build failed' });
+  assert.equal(p.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'cat build.log' } }), null);
 });

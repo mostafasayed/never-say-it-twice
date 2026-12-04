@@ -21,9 +21,10 @@ function packageVersion(root) {
 function branchMerged(root, branch, baseAtCreation) {
   const base = defaultBranch(root);
   const escaped = branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // A merge commit on the default branch that names the branch.
-  const merges = git(['log', base, '--merges', '--format=%s', '-n', '500'], root) || '';
-  if (merges.split('\n').some((s) => new RegExp(`(branch '|from [^ ]*/|from )${escaped}('|\\b)`).test(s))) return true;
+  // A merge commit on the default branch that names the branch, made after the rule (not an old merge of a reused name).
+  const range = baseAtCreation ? `${baseAtCreation}..${base}` : base;
+  const merges = git(['log', range, '--merges', '--format=%s', '-n', '500'], root) || '';
+  if (merges.split('\n').some((s) => new RegExp(`(branch '|from [^ ]*/|from )${escaped}(?=['\\s]|$)`).test(s))) return true;
   for (const ref of [branch, `origin/${branch}`]) {
     const tip = git(['rev-parse', '--verify', '--quiet', ref], root);
     if (!tip) continue;
@@ -86,9 +87,18 @@ function makeTargets(root) {
   }
 }
 
-const looksLikePath = (t) =>
-  !/\s/.test(t) && !/^[a-z]+:\/\//i.test(t) && !t.startsWith('-') && !/[*?{}<>$|]/.test(t) &&
-  (t.includes('/') || /^[\w.-]+\.(md|json|ya?ml|toml|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|css|scss|html|sh|sql|lock|env|txt|cfg|ini)$/.test(t));
+const FILE_NAME = /^[\w.-]+\.(md|json|ya?ml|toml|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|css|scss|html|sh|sql|lock|env|txt|cfg|ini)$/;
+
+// A backticked token that names a file or folder in this repo. Not `@scope/pkg`, `origin/main`,
+// `owner/repo`, `~/x` or `/abs/x`: a slash alone doesn't make a path.
+export function looksLikePath(t, root) {
+  if (/\s/.test(t) || /^[a-z]+:\/\//i.test(t) || /^[-@~/]/.test(t) || /[*?{}<>$|]/.test(t)) return false;
+  const clean = t.replace(/:\d+$/, '');
+  if (FILE_NAME.test(path.basename(clean))) return true;
+  if (!clean.includes('/')) return false;
+  if (clean.startsWith('./') || clean.endsWith('/')) return true;
+  return Boolean(root) && fs.existsSync(path.join(root, clean.split('/')[0]));
+}
 
 function trackedFiles(root) {
   const out = git(['ls-files'], root);
@@ -101,8 +111,10 @@ export function staleReason(root, token, fileDir, ctx) {
   if (run) {
     const pm = run[1].split(' ')[0];
     const script = run[2];
+    if (script.startsWith('-')) return null; // `pnpm --filter web dev`, `npm --prefix x run y`: not a script name
     if (ctx.pm && pm !== ctx.pm && pm !== 'bun' && !ctx.lineMentions(ctx.pm)) return `the repo uses ${ctx.pm} (lockfile), not ${pm}`;
     const viaRun = run[1].endsWith('run');
+    if (pm === 'bun' && !viaRun) return null; // `bun test` is bun's own runner
     if (!viaRun && PM_BUILTINS.has(script) && !['test', 't', 'start'].includes(script)) return null;
     const scripts = nearestPackageScripts(root, fileDir);
     const name = script === 't' ? 'test' : script;
@@ -111,11 +123,12 @@ export function staleReason(root, token, fileDir, ctx) {
   }
   const make = token.match(/^make\s+([\w.-]+)/);
   if (make && ctx.targets && !ctx.targets.has(make[1])) return `there is no \`${make[1]}\` target in the Makefile`;
-  if (looksLikePath(token)) {
+  if (looksLikePath(token, root)) {
     const clean = token.replace(/^\.\//, '').replace(/\/$/, '').replace(/:\d+$/, '');
     if (fs.existsSync(path.join(fileDir, clean)) || fs.existsSync(path.join(root, clean))) return null;
     const base = path.basename(clean);
     const moved = ctx.files.filter((f) => path.basename(f) === base).slice(0, 3);
+    if (!clean.includes('/') && moved.length) return null; // a bare `tsconfig.json` means the one in its folder
     return `\`${clean}\` no longer exists${moved.length ? ` (moved to ${moved.map((m) => `\`${m}\``).join(' or ')}?)` : ''}`;
   }
   return null;
@@ -164,7 +177,7 @@ export function scanInstructions(root) {
       if (findings.some((f) => f.where === where)) return; // one finding per line is enough
       // A root rule about one folder only: it belongs next to that folder.
       if (file === 'CLAUDE.md') {
-        const dir = sharedFolder(backticked(line).filter(looksLikePath));
+        const dir = sharedFolder(backticked(line).filter((t) => looksLikePath(t, root)));
         if (dir) {
           if (fs.existsSync(path.join(root, dir)) && fs.statSync(path.join(root, dir)).isDirectory()) {
             findings.push({ kind: 'misplaced', where, text: line.trim(), detail: `it is only about \`${dir}/\`: scope it to \`${dir}/**\` instead of the whole project` });
@@ -228,8 +241,8 @@ const ALIASES = [
   [/^npm i(\s|$)/, 'npm install$1'],
   [/^npm (add|isntall)(\s|$)/, 'npm install$2'],
   [/^npm t(\s|$)/, 'npm test$1'],
-  [/^git push (.*)?(-f|--force-with-lease)(\s|$)/, 'git push $1--force$3'],
-  [/^git push -f(\s|$)/, 'git push --force$1'],
+  [/^git -C \S+ /, 'git '], // `git -C . push` is `git push`
+  [/^(npm|pnpm|yarn) (?:--prefix|--dir|-C|--cwd) \S+ /, '$1 '], // `npm --prefix web install` is `npm install`
 ];
 
 export function normalizeCommand(cmd) {
@@ -242,9 +255,17 @@ export function normalizeCommand(cmd) {
   return c;
 }
 
+// Heredoc bodies and quoted strings are data, not commands: `git commit -m "npm install"` runs git.
+function stripData(command) {
+  return String(command)
+    .replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2[ \t]*(?=\n|$)/g, ' ')
+    .replace(/'[^']*'/g, "''")
+    .replace(/"(?:[^"\\]|\\.)*"/g, '""');
+}
+
 // Split a shell line into the simple commands it runs.
 export function commandSegments(command) {
-  return String(command)
+  return stripData(command)
     .split(/\n|&&|\|\||;|\||\$\(|`/)
     .map((s) => s.replace(/^[\s({]+|[\s)}]+$/g, ''))
     .filter(Boolean)
@@ -254,18 +275,40 @@ export function commandSegments(command) {
 // `pnpm db:seed`, `npm run db:seed` and `yarn db:seed` all run the script `db:seed`.
 const PM_RUN = /^(?:npm run|pnpm run|pnpm|yarn run|yarn|bun run)\s+/;
 
+// Words in order, flags anywhere: `git push --force` matches `git push origin main -f`.
+function parts(segment) {
+  const pos = [];
+  const flags = new Set();
+  for (const w of segment.split(' ').filter(Boolean)) {
+    if (!w.startsWith('-')) { pos.push(w); continue; }
+    const flag = w.split('=')[0];
+    if (/^-[A-Za-z]{2,}$/.test(flag)) for (const c of flag.slice(1)) flags.add(`-${c}`); // -rf = -r -f
+    else flags.add(flag);
+  }
+  if (pos[0] === 'git' && pos[1] === 'push' && (flags.has('-f') || flags.has('--force-with-lease'))) flags.add('--force');
+  return { pos, flags };
+}
+
 export function commandMatches(command, patterns) {
-  const segs = commandSegments(command).flatMap((s) => (PM_RUN.test(s) ? [s, s.replace(PM_RUN, '')] : [s]));
+  const segs = commandSegments(command).flatMap((s) => (PM_RUN.test(s) ? [s, s.replace(PM_RUN, '')] : [s])).map(parts);
   return patterns.find((p) => {
-    const want = normalizeCommand(p);
-    return segs.some((s) => s === want || s.startsWith(`${want} `));
+    const want = parts(normalizeCommand(p));
+    if (!want.pos.length) return false;
+    return segs.some((s) => want.pos.every((w, i) => s.pos[i] === w) && [...want.flags].every((f) => s.flags.has(f)));
   }) || null;
 }
 
-// "Never run `npm install`", "Use `pnpm`, not `npm`", "Don't edit `src/gen/`": written rules with a
-// forbidden command or path. Conditional ones ("unless", "without") are reminded first, blocked on repeat.
-const NEGATION = /\b(never|not|don'?t|do not|must not|mustn'?t|avoid|no longer|stop using|forbidden|instead of)\b/i;
-const CONDITIONAL = /\b(unless|without|except|only if|only when|before|after|first)\b/i;
+// "Never run `npm install`", "Use `pnpm`, not `npm`", "Don't edit `src/gen/`": written rules that forbid
+// a command or path. The token must come right after the negation (and an optional verb), so
+// "never merge a PR that fails `npm run lint`" or "do not skip `pnpm typecheck`" forbid nothing.
+// Conditional rules ("without running the tests first") are only reminded, never blocked.
+const NEG = String.raw`(?:never|not|don'?t|do not|must not|mustn'?t|avoid|no longer|stop|instead of)`;
+const COMMAND_VERB = String.raw`(?:(?:run|use|call|execute|invoke|type|install with|using)\s+)?`;
+const EDIT_VERB = String.raw`(?:edit|modify|touch|change|overwrite|rewrite|write to|delete|remove|hand-?edit|commit to)\s+(?:(?:any |the )?(?:files?|code|anything) (?:in|under)\s+|the\s+)?`;
+const BACKTICKED = '`([^`\\n]+)`';
+const FORBIDS_COMMAND = new RegExp(String.raw`\b${NEG}\s+${COMMAND_VERB}` + BACKTICKED, 'gi');
+const FORBIDS_PATH = new RegExp(String.raw`\b${NEG}\s+${EDIT_VERB}` + BACKTICKED, 'gi');
+const CONDITIONAL = /\b(unless|without|except|only if|only when|before|after|first|until|forget|skip|ignore|fails?)\b/i;
 
 export function writtenProhibitions(root) {
   const out = [];
@@ -276,21 +319,32 @@ export function writtenProhibitions(root) {
     text.split('\n').forEach((line, i) => {
       if (/^\s*```/.test(line)) inFence = !inFence;
       if (inFence || !line.includes('`') || /\*Enforced:\*/.test(line)) return; // store rules enforce themselves
+      // A rule kept by the plugin: only its rule text counts, not its why/from notes.
+      const ruleText = /\*Why:\*/.test(line) ? (line.match(/\*\*(.+?)\*\*/) || [, ''])[1] : line;
       // Clause boundaries: a negation only covers tokens in its own clause.
-      for (const clause of line.split(/[,;:.!?()—–]|\s-\s/)) {
-        const neg = clause.match(NEGATION);
-        if (!neg) continue;
-        const after = clause.slice(neg.index);
-        for (const token of backticked(after)) {
-          const kind = looksLikePath(token) || token.endsWith('/') ? 'path' : 'command';
+      for (const clause of ruleText.split(/[,;:.!?()—–]|\s-\s/)) {
+        const found = [
+          ...[...clause.matchAll(FORBIDS_PATH)].map((m) => ({ m, kind: 'path' })),
+          ...[...clause.matchAll(FORBIDS_COMMAND)].map((m) => ({ m, kind: 'command' })),
+        ];
+        const seen = new Set();
+        for (const { m, kind: said } of found) {
+          const token = m[1].trim();
+          if (seen.has(token)) continue;
+          const kind = looksLikePath(token, root) ? 'path' : 'command';
+          if (said === 'path' && kind !== 'path') continue;
+          if (said === 'command' && kind === 'path') continue; // "don't use `src/x`" is not an edit ban
           if (kind === 'command' && !/^[a-z][\w.-]*(\s|$)/i.test(token)) continue;
+          // "use `pnpm`, not `npm`" bans npm; "don't use `git` submodules" does not ban git.
+          if (kind === 'command' && !token.includes(' ') && clause.slice(m.index + m[0].length).replace(/[\s"'*_]/g, '')) continue;
+          seen.add(token);
           out.push({
             key: `${file}:${token}`,
             where: `${file}:${i + 1}`,
             line: line.trim().replace(/^[-*]\s+/, ''),
             kind,
             pattern: token,
-            conditional: CONDITIONAL.test(line),
+            conditional: CONDITIONAL.test(ruleText),
           });
         }
       }

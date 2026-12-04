@@ -18,11 +18,12 @@ export function git(args, cwd) {
   }
 }
 
+// The branch work is merged into. The local one first: a `git merge` here counts before it is pushed.
 export function defaultBranch(root) {
-  const head = git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], root);
-  if (head) return head;
-  for (const b of ['main', 'master']) if (git(['rev-parse', '--verify', '--quiet', b], root)) return b;
-  return 'HEAD';
+  const remote = git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], root);
+  const local = remote && remote.replace(/^origin\//, '');
+  for (const b of [local, 'main', 'master'].filter(Boolean)) if (git(['rev-parse', '--verify', '--quiet', `refs/heads/${b}`], root)) return b;
+  return remote || 'HEAD';
 }
 
 export function projectRoot(cwd = process.cwd()) {
@@ -47,8 +48,18 @@ const SECRET_PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   /[Bb]earer [A-Za-z0-9._~+/-]{20,}/g,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  /\b[rs]k_(live|test)_[A-Za-z0-9]{10,}/g,
+  /\bAIza[\w-]{35}/g,
+  /\bglpat-[\w-]{20,}/g,
+  /hooks\.slack\.com\/services\/\S+/g,
+  /\bBasic [A-Za-z0-9+/=]{12,}/g,
+  /(?<=\s-u\s?)[^\s:]+:\S+/g, // curl -u user:pass
+  /(?<=--(?:token|password|secret|api-key|apikey)[= ])\S+/gi,
+  /(?<=\bmysql\b.*\s-p)\S{4,}/g,
 ];
-const KEY_VALUE = /\b([A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?)[A-Za-z0-9_]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi;
+// `API_TOKEN=abc123…`, `password: "hunter22"`: a value, not prose like "password: hashed with bcrypt".
+const KEY_VALUE = /\b([A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?)[A-Za-z0-9_]*["']?)(\s*[=:]\s*)("[^"]+"|'[^']+'|(?=[^\s,;]*\d)[^\s,;]{6,})/gi;
+const SECRET_NAME = /SECRET|TOKEN|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH|PRIVATE|DSN|DATABASE_URL|CONNECTION/i;
 const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^/\s@]+@/gi;
 
 function envValues(root) {
@@ -63,10 +74,13 @@ function envValues(root) {
     let text = '';
     try { text = fs.readFileSync(path.join(root, name), 'utf8'); } catch { continue; }
     for (const line of text.split('\n')) {
-      const m = line.match(/^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*(.*)$/);
+      const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
       if (!m) continue;
-      const value = m[1].trim().replace(/^(["'])(.*)\1$/, '$2');
-      if (value.length >= 6) values.push(value);
+      const value = m[2].trim().replace(/^(["'])(.*)\1$/, '$2');
+      // Every value of a secret-named key; other values only if they look like one
+      // (NODE_ENV=development or DB_HOST=localhost are not secrets and must not mangle rules).
+      const looksSecret = value.length >= 16 && /\d/.test(value) && /[A-Za-z]/.test(value);
+      if (value.length >= 4 && (SECRET_NAME.test(m[1]) || looksSecret)) values.push(value);
     }
   }
   return values;
@@ -138,12 +152,13 @@ const UNTIL_TYPES = ['branch-merged', 'tag', 'version', 'date', 'file-exists', '
 
 export function parseUntil(until) {
   if (!until) return null;
-  if (typeof until === 'object' && until.type) return until;
-  const m = String(until).match(/^([a-z-]+):(.+)$/);
-  if (!m || !UNTIL_TYPES.includes(m[1])) {
+  const m = typeof until === 'object' ? [null, until.type, until.value] : String(until).match(/^([a-z-]+):(.+)$/);
+  if (!m || !UNTIL_TYPES.includes(m[1]) || !String(m[2] ?? '').trim()) {
     throw new Error(`until must be one of ${UNTIL_TYPES.map((t) => `${t}:<value>`).join(', ')}`);
   }
-  return { type: m[1], value: m[2].trim() };
+  const value = String(m[2]).trim();
+  if (m[1] === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error('until date must be YYYY-MM-DD');
+  return { type: m[1], value };
 }
 
 const list = (v) => (Array.isArray(v) ? v : v ? [v] : []).map(String).map((s) => s.trim()).filter(Boolean);
@@ -182,7 +197,16 @@ function findReplaced(store, input, scope) {
   if (input.replaces) return store.rules.find((r) => r.id === input.replaces && r.status === 'active') || null;
   return active(store).find((r) =>
     (input.topic && r.topic && r.topic === input.topic) ||
-    (sameScope(r.scope, scope) && similarity(r.text, input.text) >= 0.6)) || null;
+    (sameScope(r.scope, scope) && similarity(r.text, input.text) >= 0.7 &&
+      JSON.stringify(backticked(r.text).sort()) === JSON.stringify(backticked(input.text).sort()))) || null;
+}
+
+// "enforce" as Claude may send it: "npm install", ["npm install"] or {commands, paths}. Empty means none.
+function enforceOf(value, clean) {
+  if (!value) return undefined;
+  const shaped = typeof value === 'string' || Array.isArray(value) ? { commands: value } : value;
+  const out = { commands: list(shaped.commands).map(clean), paths: list(shaped.paths).map(clean) };
+  return out.commands.length || out.paths.length ? out : undefined;
 }
 
 export function addRule(root, store, input, { who, sessions = 0 } = {}) {
@@ -203,10 +227,10 @@ export function addRule(root, store, input, { who, sessions = 0 } = {}) {
     source: clean(input.source) || 'said in a Claude Code session',
     kind: input.kind === 'lesson' ? 'lesson' : 'rule',
     topic: clean(input.topic) || undefined,
-    scope,
-    until: until || undefined,
-    enforce: input.enforce ? { commands: list(input.enforce.commands), paths: list(input.enforce.paths) } : undefined,
-    check: input.check?.forbid ? { forbid: clean(String(input.check.forbid)), paths: list(input.check.paths).length ? list(input.check.paths) : scope.paths } : undefined,
+    scope: { paths: scope.paths.map(clean), commands: scope.commands.map(clean), keywords: scope.keywords.map(clean) },
+    until: until ? { ...until, value: clean(until.value) } : undefined,
+    enforce: enforceOf(input.enforce, clean),
+    check: input.check?.forbid ? { forbid: clean(String(input.check.forbid)), paths: (list(input.check.paths).length ? list(input.check.paths) : scope.paths).map(clean) } : undefined,
     status: 'active',
     createdSession: sessions,
   };
@@ -224,6 +248,7 @@ export function addRule(root, store, input, { who, sessions = 0 } = {}) {
   if (input.replaces_line) {
     const removed = removeInstructionLine(root, clean(input.replaces_line));
     if (removed) {
+      removed.text = redact(removed.text, root);
       rule.replacedLine = { file: removed.file, text: removed.text };
       appendHistory(root, { action: 'line-replaced', id: rule.id, file: removed.file, text: removed.text });
       notes.push(`removed the outdated line from ${removed.file}`);
@@ -271,15 +296,20 @@ const stripBullet = (s) => s.trim().replace(/^[-*+]\s+(\[[ x]\]\s+)?/, '').trim(
 function removeInstructionLine(root, wanted) {
   const target = stripBullet(wanted);
   if (!target) return null;
-  for (const file of instructionFiles(root).filter((f) => !isManagedFile(f))) {
-    const full = path.join(root, file);
-    const lines = fs.readFileSync(full, 'utf8').split('\n');
-    let i = lines.findIndex((l) => stripBullet(l) === target);
-    if (i < 0) i = lines.findIndex((l) => stripBullet(l).length > 10 && similarity(stripBullet(l), target) >= 0.8);
-    if (i < 0) continue;
-    const [text] = lines.splice(i, 1);
-    writeAtomic(full, lines.join('\n'));
-    return { file, text: text.trim() };
+  const files = instructionFiles(root).filter((f) => !isManagedFile(f));
+  // An exact match anywhere wins over a close match in an earlier file.
+  for (const exact of [true, false]) {
+    for (const file of files) {
+      const full = path.join(root, file);
+      const lines = fs.readFileSync(full, 'utf8').split('\n');
+      const i = lines.findIndex((l) => (exact
+        ? stripBullet(l) === target
+        : stripBullet(l).length > 10 && !l.includes('*Why:*') && similarity(stripBullet(l), target) >= 0.8));
+      if (i < 0) continue;
+      const [text] = lines.splice(i, 1);
+      writeAtomic(full, lines.join('\n'));
+      return { file, text: text.trim() };
+    }
   }
   return null;
 }
@@ -321,12 +351,16 @@ export function renderRule(rule) {
   return `**${rule.text.replace(/\.$/, '')}.** ${bits.join(' ')} \`${rule.id}\``;
 }
 
+// Returns null when the markers are broken (one missing, out of order, repeated): someone edited
+// the block by hand, and rewriting it could delete their text.
 function replaceBlock(text, block) {
   const start = text.indexOf(MARK_START);
   const end = text.indexOf(MARK_END);
-  if (start >= 0 && end > start) {
+  const once = (m) => text.split(m).length === 2;
+  if (start >= 0 || end >= 0) {
+    if (!once(MARK_START) || !once(MARK_END) || end < start) return null;
     const before = text.slice(0, start).replace(/\n*$/, '');
-    const after = text.slice(end + MARK_END.length).replace(/^\n*/, '');
+    const after = text.slice(end + MARK_END.length).replace(/^\n*/, '').replace(/\n*$/, '');
     return [before, block, after].filter(Boolean).join('\n\n') + (block || after ? '\n' : '');
   }
   if (!block) return text;
@@ -353,7 +387,8 @@ export function renderViews(root, store) {
   const claudeMd = path.join(root, 'CLAUDE.md');
   const current = fs.existsSync(claudeMd) ? fs.readFileSync(claudeMd, 'utf8') : '';
   const next = replaceBlock(current, block);
-  if (next !== current && (next.trim() || current)) writeAtomic(claudeMd, next);
+  if (next === null) process.stderr.write(`never-say-it-twice: the managed block in ${claudeMd} is broken; not rewriting it\n`);
+  else if (next !== current && (next.trim() || current)) writeAtomic(claudeMd, next);
 
   // Folder rules: path-scoped rule files, loaded by Claude Code only for matching files.
   const rulesDir = path.join(root, '.claude', 'rules');

@@ -123,7 +123,7 @@ export function sessionStart(input, root) {
 
 const DECISION = /\b(always|never|from now on|going forward|in (the )?future|we (agreed|decided)|agreed|decided|decision|until|leave .{1,60}? alone|don'?t|do not|stop (using|doing)|instead of|prefer|must|should|rule|remember|convention|because|the reason)\b/i;
 const CORRECTION = /^\s*(no[,.! ]|nope|wrong|actually|that's not|thats not)/i;
-const REPEATED = /\b(i told you|i already (said|told)|i said (that )?before|again\b|how many times|said it before|keep (doing|running|breaking)|for the (second|third|last) time)\b/i;
+const REPEATED = /\b(i told you|i already (said|told)|i said (that )?before|how many times|said it before|(you )?keep (doing|running|breaking|using)|for the (second|third|last) time|(did|doing) it again)\b/i;
 
 // The distinctive words in a rule's paths: `src/pages/checkout/**` -> checkout.
 const GENERIC_PATH_WORDS = new Set(['src', 'lib', 'app', 'apps', 'pages', 'page', 'components', 'component', 'packages', 'index', 'test', 'tests', 'spec', 'utils', 'util', 'common', 'shared', 'core', 'main', 'js', 'ts', 'tsx', 'jsx', 'md', 'json', 'web', 'api', 'docs', 'public', 'assets', 'styles', 'server', 'client']);
@@ -160,11 +160,18 @@ export function userPrompt(input, root) {
 // ---------- before a tool runs ----------
 
 // Only our own command, in its exact documented shape, is let through without a prompt.
+// The program must be `nsit` (the plugin's bin/ is on PATH) or this plugin's own bin/nsit: never
+// another file that happens to be called nsit.
 export function isOwnCommand(command) {
   const lines = String(command).trim().split('\n');
-  const first = lines[0].trim().match(/^(?:nsit|"?[^\s"';|&`$]*\/bin\/nsit"?)\s+(add|list|retire|check|verify)\s*(?:<<-?\s*'([A-Za-z_]+)')?\s*$/);
-  if (!first) return false;
-  const delimiter = first[2];
+  const m = lines[0].trim().match(/^("[^"]+"|'[^']+'|\S+)\s+(add|list|retire|check|verify)\s*(?:<<-?\s*'([A-Za-z_]+)')?\s*$/);
+  if (!m) return false;
+  const program = m[1].replace(/^(["'])(.*)\1$/, '$2');
+  // Literal comparison only: no $, backticks or .. that the shell could turn into another program.
+  if (!/^[\w./ -]+$/.test(program) || program.split('/').includes('..')) return false;
+  const ours = process.env.CLAUDE_PLUGIN_ROOT && program === path.join(process.env.CLAUDE_PLUGIN_ROOT, 'bin', 'nsit');
+  if (program !== 'nsit' && !ours) return false;
+  const delimiter = m[3];
   if (!delimiter) return lines.length === 1;
   return lines.length >= 2 && lines[lines.length - 1].trim() === delimiter &&
     lines.slice(1, -1).every((l) => l.trim() !== delimiter);
@@ -173,6 +180,10 @@ export function isOwnCommand(command) {
 const deny = (reason) => ({
   hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
 });
+
+function readOr(file) {
+  try { return fs.readFileSync(file, 'utf8'); } catch { return ''; }
+}
 
 function relativePath(root, file) {
   if (!file) return null;
@@ -207,10 +218,13 @@ export function preTool(input, root) {
 
   // 1b. Rules backed by a check: an edit that adds the forbidden text is blocked.
   const newText = String(ti.content ?? ti.new_string ?? (ti.edits || []).map((e) => e.new_string).join('\n') ?? '');
+  const oldText = () => String(ti.old_string ?? (ti.edits ? ti.edits.map((e) => e.old_string).join('\n') : readOr(path.join(root, file))));
+  const count = (text, needle) => text.split(needle).length - 1;
   if (file && newText) {
     for (const r of rules.filter((x) => x.check)) {
+      if (file.startsWith('.claude/') || path.basename(file) === 'CLAUDE.md') continue; // instructions may name the forbidden text
       if (r.check.paths.length && !pathMatches(file, r.check.paths)) continue;
-      if (!newText.includes(r.check.forbid)) continue;
+      if (count(newText, r.check.forbid) <= count(oldText(), r.check.forbid)) continue; // only edits that add it
       markUsed(state, [r], 'blocked');
       saveState(root, state);
       return deny(`Blocked by never-say-it-twice: this edit adds \`${r.check.forbid}\` to ${file}, which the project rule "${r.text}" (${r.id}) forbids. Why: ${r.why}. Write it the way the rule says.`);
@@ -233,17 +247,22 @@ export function preTool(input, root) {
     }
   }
 
-  // 2. Written "never/don't" rules in the instructions: blocked; conditional ones reminded once, then blocked.
+  // 2. Written "never/don't" rules in the instructions: blocked. Conditional ones ("not without the tests")
+  // can be followed correctly, so they are only reminded, once per session.
   for (const p of writtenProhibitions(root)) {
     const hit = p.kind === 'command'
       ? (command !== null && commandMatches(command, [p.pattern]))
       : (file && pathMatches(file, [p.pattern]));
     if (!hit) continue;
-    const count = bump(p.key);
-    if (!p.conditional || count > 1) {
-      return deny(`Blocked by never-say-it-twice: this breaks a written rule in ${p.where}: "${p.line}"${count > 1 ? ` (it has been broken ${count - 1} time${count > 2 ? 's' : ''} before)` : ''}. Follow the rule instead. If the person explicitly asks for an exception, they can change the rule.`);
+    if (p.conditional) {
+      const reminded = session.reminded || [];
+      if (reminded.includes(p.key)) continue;
+      session.reminded = [...reminded, p.key];
+      saveSession(input.session_id, session);
+      return context('PreToolUse', `never-say-it-twice: careful, ${p.where} says: "${p.line}". Make sure this follows it; if it doesn't, stop and do it the way the rule says.`);
     }
-    return context('PreToolUse', `never-say-it-twice: careful, ${p.where} says: "${p.line}". Make sure this follows it; if it doesn't, stop and do it the way the rule says. Next time it will be blocked.`);
+    const broken = bump(p.key);
+    return deny(`Blocked by never-say-it-twice: this breaks a written rule in ${p.where}: "${p.line}"${broken > 1 ? ` (it has been tried ${broken - 1} time${broken > 2 ? 's' : ''} before)` : ''}. Follow the rule instead. If the person explicitly asks for an exception, they can change the rule.`);
   }
 
   // 3. Rules scoped to this file or command: bring them up now, once per session.
@@ -269,14 +288,17 @@ function errorSignature(input, root) {
   const text = typeof raw === 'string' ? raw : JSON.stringify(raw);
   const line = text.split('\n').map((l) => l.trim()).find((l) => /error|not found|cannot|can't|unknown|failed|missing|denied|invalid|no such/i.test(l)) ||
     text.split('\n').map((l) => l.trim()).find(Boolean) || 'it failed';
-  return redact(line.slice(0, 200), root);
+  return redact(line, root).slice(0, 200);
 }
 
 // The command that matters in a shell line: `cd web && npm test | tail` -> `npm test`.
-export function mainCommand(command) {
+const READ_ONLY = /^(cd|echo|tail|head|grep|cat|less|ls|true|set|export|wc|sort|pwd|which|find)\b/;
+
+// The command that matters in a chain, secrets removed before it is cut short (a cut can split a token).
+export function mainCommand(command, root) {
   const segs = commandSegments(command);
-  const real = segs.filter((s) => !/^(cd|echo|tail|head|grep|cat|ls|true|set|export|wc|sort)\b/.test(s));
-  return (real[0] || segs[0] || '').slice(0, 120);
+  const real = segs.filter((s) => !READ_ONLY.test(s));
+  return redact(real[0] || segs[0] || '', root).slice(0, 120);
 }
 
 const failureKey = (main, error) => `${main}|${error.slice(0, 80)}`;
@@ -313,7 +335,7 @@ export function postToolFailure(input, root) {
   if (!command || isOwnCommand(command)) return null;
   const session = loadSession(input.session_id);
   const error = errorSignature(input, root);
-  const main = redact(mainCommand(command), root);
+  const main = mainCommand(command, root);
   session.failures = [...(session.failures || []).slice(-4), { command: redact(command, root).slice(0, 300), main, error }];
   saveSession(input.session_id, session);
   const state = loadState(root);
@@ -336,14 +358,13 @@ export function postTool(input, root) {
   const session = loadSession(input.session_id);
   const failures = session.failures || [];
   if (failures.length) {
-    const main = mainCommand(command);
-    const related = failures.find((f) => firstWord(f.main || f.command) === firstWord(main) || scriptName(f.command) === scriptName(command) ||
-      f.command.split(/\s+/).some((w) => w.length > 3 && command.includes(w)));
+    const main = mainCommand(command, root);
+    // A fix is a real command from the same tool or script family, not `cat build.log`.
+    const related = !READ_ONLY.test(main) && failures.find((f) => firstWord(f.main || f.command) === firstWord(main) || scriptName(f.command) === scriptName(command));
     if (related) {
       const state = loadState(root);
       const f = related.main && state.failures[failureKey(related.main, related.error)];
-      const fix = mainCommand(command);
-      if (f && fix && fix !== related.main) { f.fix = redact(fix, root); saveState(root, state); }
+      if (f && main !== related.main) { f.fix = main; saveState(root, state); }
       parts.push(`never-say-it-twice: \`${command.slice(0, 120)}\` worked after \`${related.command.slice(0, 120)}\` failed (${related.error}). If this is how the project really works, record the lesson now (nsit add, "kind":"lesson", "why": the error; "replaces_line" if an instruction said otherwise).`);
       session.failures = failures.filter((f) => f !== related);
       saveSession(input.session_id, session);

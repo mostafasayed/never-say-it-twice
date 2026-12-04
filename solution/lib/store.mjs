@@ -18,6 +18,13 @@ export function git(args, cwd) {
   }
 }
 
+export function defaultBranch(root) {
+  const head = git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], root);
+  if (head) return head;
+  for (const b of ['main', 'master']) if (git(['rev-parse', '--verify', '--quiet', b], root)) return b;
+  return 'HEAD';
+}
+
 export function projectRoot(cwd = process.cwd()) {
   return process.env.CLAUDE_PROJECT_DIR || git(['rev-parse', '--show-toplevel'], cwd) || cwd;
 }
@@ -184,8 +191,8 @@ export function addRule(root, store, input, { who, sessions = 0 } = {}) {
   const scope = normalizeScope(input.scope);
   const until = parseUntil(input.until);
   if (until?.type === 'branch-merged') {
-    until.tipAtCreation = git(['rev-parse', '--verify', '--quiet', until.value], root) ||
-      git(['rev-parse', '--verify', '--quiet', `origin/${until.value}`], root);
+    // Where the default branch was when the rule was made: merged means "in it now, but not then".
+    until.baseAtCreation = git(['rev-parse', '--verify', '--quiet', defaultBranch(root)], root);
   }
   const rule = {
     id: `r${store.nextId++}`,

@@ -2,16 +2,9 @@
 // does a command or file path break a written rule.
 import fs from 'node:fs';
 import path from 'node:path';
-import { git, active, backticked, instructionFiles, isManagedFile, similarity, MARK_START, MARK_END } from './store.mjs';
+import { git, defaultBranch, active, backticked, instructionFiles, isManagedFile, similarity, MARK_START, MARK_END } from './store.mjs';
 
 // ---------- end conditions ----------
-
-function defaultBranch(root) {
-  const head = git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], root);
-  if (head) return head;
-  for (const b of ['main', 'master']) if (git(['rev-parse', '--verify', '--quiet', b], root)) return b;
-  return 'HEAD';
-}
 
 const semver = (v) => String(v).replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
 export function versionAtLeast(have, want) {
@@ -25,7 +18,7 @@ function packageVersion(root) {
   try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version || null; } catch { return null; }
 }
 
-function branchMerged(root, branch, tipAtCreation) {
+function branchMerged(root, branch, baseAtCreation) {
   const base = defaultBranch(root);
   const escaped = branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // A merge commit on the default branch that names the branch.
@@ -34,8 +27,9 @@ function branchMerged(root, branch, tipAtCreation) {
   for (const ref of [branch, `origin/${branch}`]) {
     const tip = git(['rev-parse', '--verify', '--quiet', ref], root);
     if (!tip) continue;
-    if (ref === base || tip === tipAtCreation) continue; // a fresh branch is trivially "contained"
-    if (git(['merge-base', '--is-ancestor', ref, base], root) !== null) return true;
+    if (ref === base || git(['merge-base', '--is-ancestor', ref, base], root) === null) continue;
+    // Contained now. A branch that was already contained when the rule was made (fresh, no commits) is not "merged".
+    if (!baseAtCreation || git(['merge-base', '--is-ancestor', ref, baseAtCreation], root) === null) return true;
   }
   return false;
 }
@@ -58,7 +52,7 @@ export function untilMet(root, until) {
       const tag = tags.find((t) => versionAtLeast(t, v));
       return tag ? `release tag \`${tag}\` exists` : null;
     }
-    case 'branch-merged': return branchMerged(root, v, until.tipAtCreation) ? `branch \`${v}\` was merged` : null;
+    case 'branch-merged': return branchMerged(root, v, until.baseAtCreation) ? `branch \`${v}\` was merged` : null;
     default: return null;
   }
 }

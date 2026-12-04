@@ -237,3 +237,14 @@ test('extension: a rule backed by a check blocks the edit and nsit verify finds 
   assert.equal(p.hook('pre-tool', { tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, 'src/ok.js'), old_string: 'x', new_string: "import { format } from 'date-fns';" } }), null);
   assert.throws(() => p.run(['verify']), (err) => /src\/old\.js:1\s+breaks r1/.test(err.stdout));
 });
+
+test('job 2: a fast-forward merge of a branch that already had commits ends the rule', () => {
+  const p = project({ 'src/checkout.js': 'x' });
+  p.sh('checkout', '-qb', 'redesign');
+  fs.writeFileSync(path.join(p.dir, 'src/checkout.js'), 'new');
+  p.sh('commit', '-qam', 'redesign');
+  p.sh('checkout', '-q', 'main');
+  add(p, { text: 'Leave checkout alone', scope: { paths: ['src/checkout.js'] }, until: 'branch-merged:redesign' });
+  p.sh('merge', '-q', '--ff-only', 'redesign');
+  assert.match(ctx(p.hook('post-tool', { tool_name: 'Bash', tool_input: { command: 'git merge redesign' } })), /just ended/);
+});

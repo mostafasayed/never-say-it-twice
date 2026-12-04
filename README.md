@@ -79,7 +79,7 @@ solution/
 
 ```bash
 ./try-plugin ~/some-project      # Claude in that project with only this plugin
-node --test test/*.test.mjs      # 18 tests: each job, each extension, secrets, the permission shape, fail-open
+node --test test/*.test.mjs      # 19 tests: each job, each extension, secrets, the permission shape, fail-open
 ```
 
 The tests build throwaway git projects and drive the hooks the way Claude Code does. During the build I also ran real headless sessions on a small demo shop, loaded like `try-plugin`: record a decision, recall it in the next session, block an edit to a frozen folder, end the freeze after `git merge`, replace stale CLAUDE.md lines, learn from a failing `pnpm` (and stop it the next session), and back a "never moment" rule with a check that `nsit verify` runs.

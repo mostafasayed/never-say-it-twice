@@ -103,9 +103,10 @@ async function main() {
             text = fs.readFileSync(full, 'utf8');
           } catch { continue; }
           text.split('\n').forEach((line, i) => {
-            if (!line.includes(r.check.forbid)) return;
+            const hit = store.forbidden(r).find((t) => line.includes(t));
+            if (!hit) return;
             broken++;
-            console.log(`${f}:${i + 1}  breaks ${r.id} "${r.text}" (contains \`${r.check.forbid}\`)`);
+            console.log(`${f}:${i + 1}  breaks ${r.id} "${r.text}" (contains \`${hit}\`)`);
           });
         }
       }

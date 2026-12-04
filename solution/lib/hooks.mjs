@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  load, save, renderViews, retireRule, addRule, active, loadState, saveState, redact, isProjectWide, renderRule,
+  load, save, renderViews, retireRule, addRule, active, loadState, saveState, redact, isProjectWide, renderRule, forbidden,
 } from './store.mjs';
 import {
   untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions,
@@ -80,7 +80,7 @@ Optional fields:
 - "enforce": {"commands":["npm install"]} or {"paths":["src/generated/"]} for a never/don't rule that must be blocked, not just remembered.
 - "kind": "lesson" for something learned from a failure. "why" then holds the error.
 - "replaces": "<id>" to update a rule (ids: ${NSIT} list). "replaces_line": the exact text of a hand-written CLAUDE.md line that is outdated or contradicted: it gets removed. Never leave two lines that disagree; never add a duplicate.
-- "check": {"forbid":"from 'moment'","paths":["src/**"]} backs a rule with a check: edits that add that text to matching files are blocked, and \`nsit verify\` lists where the code already breaks it. Add one when a rule can be checked by plain text.
+- "check": {"forbid":["from 'moment'","from \\"moment\\"","require('moment')","require(\\"moment\\")"],"paths":["src/**"]} backs a rule with a check: edits that add any of those texts to matching files are blocked, and \`nsit verify\` lists where the code already breaks it. Add one when a rule can be checked by plain text, and list every way the forbidden thing can be written (import and require, both quote styles).
 - "who": leave out when the person said it (their git name is used). Set "Claude" when you worked it out yourself (e.g. checked against the code), or a name when someone else said it.
 End a rule early: ${NSIT} retire <<'EOF'
 {"id":"r3","reason":"the person said it no longer applies"}
@@ -224,10 +224,11 @@ export function preTool(input, root) {
     for (const r of rules.filter((x) => x.check)) {
       if (file.startsWith('.claude/') || path.basename(file) === 'CLAUDE.md') continue; // instructions may name the forbidden text
       if (r.check.paths.length && !pathMatches(file, r.check.paths)) continue;
-      if (count(newText, r.check.forbid) <= count(oldText(), r.check.forbid)) continue; // only edits that add it
+      const added = forbidden(r).find((t) => count(newText, t) > count(oldText(), t)); // only edits that add it
+      if (!added) continue;
       markUsed(state, [r], 'blocked');
       saveState(root, state);
-      return deny(`Blocked by never-say-it-twice: this edit adds \`${r.check.forbid}\` to ${file}, which the project rule "${r.text}" (${r.id}) forbids. Why: ${r.why}. Write it the way the rule says.`);
+      return deny(`Blocked by never-say-it-twice: this edit adds \`${added}\` to ${file}, which the project rule "${r.text}" (${r.id}) forbids. Why: ${r.why}. Write it the way the rule says.`);
     }
   }
 

@@ -265,6 +265,16 @@ test('extension: a rule backed by a check blocks the edit and nsit verify finds 
   assert.throws(() => p.run(['verify']), (err) => /src\/old\.js:1\s+breaks r1/.test(err.stdout));
 });
 
+test('extension: a check with several forbidden texts catches require as well as import', () => {
+  const p = project({ 'src/old.js': "const moment = require('moment');\n", 'src/ok.js': 'x' });
+  add(p, { text: 'Use date-fns, not moment', why: 'moment is deprecated', check: { forbid: ["from 'moment'", "require('moment')"], paths: ['src/**'] } });
+  assert.match(p.read('CLAUDE.md'), /must not contain `from 'moment'` or `require\('moment'\)`/);
+  const edit = (code) => decision(p.hook('pre-tool', { tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, 'src/ok.js'), old_string: 'x', new_string: code } }));
+  assert.equal(edit("const m = require('moment');"), 'deny');
+  assert.equal(edit("import m from 'moment';"), 'deny');
+  assert.throws(() => p.run(['verify']), (err) => /src\/old\.js:1\s+breaks r1 .*require\('moment'\)/.test(err.stdout));
+});
+
 test('job 2: a fast-forward merge of a branch that already had commits ends the rule', () => {
   const p = project({ 'src/checkout.js': 'x' });
   p.sh('checkout', '-qb', 'redesign');

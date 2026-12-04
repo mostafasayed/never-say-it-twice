@@ -163,6 +163,9 @@ export function parseUntil(until) {
 
 const list = (v) => (Array.isArray(v) ? v : v ? [v] : []).map(String).map((s) => s.trim()).filter(Boolean);
 
+// A check's forbidden texts. A list, or one string in rules kept before lists were allowed.
+export const forbidden = (rule) => list(rule.check?.forbid);
+
 export function normalizeScope(scope = {}) {
   return { paths: list(scope.paths), commands: list(scope.commands), keywords: list(scope.keywords) };
 }
@@ -230,7 +233,7 @@ export function addRule(root, store, input, { who, sessions = 0 } = {}) {
     scope: { paths: scope.paths.map(clean), commands: scope.commands.map(clean), keywords: scope.keywords.map(clean) },
     until: until ? { ...until, value: clean(until.value) } : undefined,
     enforce: enforceOf(input.enforce, clean),
-    check: input.check?.forbid ? { forbid: clean(String(input.check.forbid)), paths: (list(input.check.paths).length ? list(input.check.paths) : scope.paths).map(clean) } : undefined,
+    check: list(input.check?.forbid).length ? { forbid: list(input.check.forbid).map(clean), paths: (list(input.check.paths).length ? list(input.check.paths) : scope.paths).map(clean) } : undefined,
     status: 'active',
     createdSession: sessions,
   };
@@ -346,7 +349,7 @@ export function renderRule(rule) {
   ];
   if (rule.until) bits.push(`*Ends:* ${describeUntil(rule.until)}.`);
   if (rule.enforce) bits.push('*Enforced:* breaking it is blocked.');
-  if (rule.check) bits.push(`*Checked:* ${rule.check.paths.length ? rule.check.paths.map((p) => `\`${p}\``).join(', ') : 'files'} must not contain \`${rule.check.forbid}\` (\`nsit verify\`).`);
+  if (rule.check) bits.push(`*Checked:* ${rule.check.paths.length ? rule.check.paths.map((p) => `\`${p}\``).join(', ') : 'files'} must not contain ${forbidden(rule).map((t) => `\`${t}\``).join(' or ')} (\`nsit verify\`).`);
   if (rule.stale) bits.push(`*Possibly stale:* ${rule.stale}.`);
   return `**${rule.text.replace(/\.$/, '')}.** ${bits.join(' ')} \`${rule.id}\``;
 }

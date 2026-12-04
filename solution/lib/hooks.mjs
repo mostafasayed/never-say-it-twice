@@ -1,0 +1,252 @@
+// Hook handlers. Each takes Claude Code's hook input and returns the JSON to print (or null).
+// Everything fails open: a bug here must never stop the person's session.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  load, save, renderViews, retireRule, active, loadState, saveState, redact, isProjectWide, renderRule,
+} from './store.mjs';
+import {
+  untilMet, scanInstructions, staleRules, commandMatches, pathMatches, writtenProhibitions,
+} from './checks.mjs';
+
+const NSIT = process.env.CLAUDE_PLUGIN_ROOT ? path.join(process.env.CLAUDE_PLUGIN_ROOT, 'bin', 'nsit') : 'nsit';
+
+// ---------- per-session scratch state (not kept between sessions) ----------
+
+function sessionFile(id) {
+  return path.join(os.tmpdir(), 'nsit-sessions', `${String(id || 'none').replace(/[^\w-]/g, '')}.json`);
+}
+function loadSession(id) {
+  try { return JSON.parse(fs.readFileSync(sessionFile(id), 'utf8')); } catch { return { shown: [], failures: [] }; }
+}
+function saveSession(id, s) {
+  fs.mkdirSync(path.dirname(sessionFile(id)), { recursive: true });
+  fs.writeFileSync(sessionFile(id), JSON.stringify(s));
+}
+
+const context = (event, text, extra = {}) => ({
+  ...extra,
+  hookSpecificOutput: { hookEventName: event, additionalContext: text },
+});
+
+// ---------- end conditions and staleness, shared by SessionStart and after git commands ----------
+
+export function refresh(root) {
+  const store = load(root);
+  const ended = [];
+  for (const rule of active(store)) {
+    const why = untilMet(root, rule.until);
+    if (why) ended.push(retireRule(root, store, rule.id, `its end condition was met: ${why}`, 'ended'));
+  }
+  const staleChanges = staleRules(root, store);
+  for (const { rule, reason } of staleChanges) {
+    if (reason) rule.stale = reason; else delete rule.stale;
+  }
+  if (ended.length || staleChanges.length) save(root, store);
+  if (store.rules.length) renderViews(root, store);
+  return { store, ended, stale: active(store).filter((r) => r.stale) };
+}
+
+const PROTOCOL = () => `# Project memory (never-say-it-twice plugin)
+Project rules kept by this plugin are in CLAUDE.md (between the never-say-it-twice markers) and in .claude/rules/nsit-*.md; the store is .claude/nsit/rules.json.
+
+Record a rule the moment the person says something that should outlast this task: a decision or agreement, a convention, a correction ("no, use X"), a temporary rule ("leave X alone until Y"), or the reason behind a habit. Also record a lesson when something fails and you find how the project really works. Don't record one-off task details, guesses, or secrets.
+
+Record it with one Bash call (it needs no permission), then tell the person in one line what you kept:
+${NSIT} add <<'EOF'
+{"text":"Use pnpm, not npm","why":"the repo has pnpm-lock.yaml and npm install breaks it","source":"the person, while fixing the CI build"}
+EOF
+Optional fields:
+- "scope": leave out for the whole project. {"paths":["src/legacy/**"]} for a folder or files; {"commands":["prisma migrate"]} for one command; {"keywords":["release"]} for a kind of task. Keep a rule where it belongs.
+- "until": when it ends by itself: "branch-merged:<branch>" (check git branch -a for the real name), "tag:<tag>", "version:<x.y.z>", "date:<YYYY-MM-DD>", "file-exists:<path>", "file-missing:<path>".
+- "enforce": {"commands":["npm install"]} or {"paths":["src/generated/"]} for a never/don't rule that must be blocked, not just remembered.
+- "kind": "lesson" for something learned from a failure. "why" then holds the error.
+- "replaces": "<id>" to update a rule (ids: ${NSIT} list). "replaces_line": the exact text of a hand-written CLAUDE.md line that is outdated or contradicted: it gets removed. Never leave two lines that disagree; never add a duplicate.
+- "who": only when someone other than the person said it.
+End a rule early: ${NSIT} retire <<'EOF'
+{"id":"r3","reason":"the person said it no longer applies"}
+EOF`;
+
+export function sessionStart(input, root) {
+  const { store, ended, stale } = refresh(root);
+  const findings = scanInstructions(root);
+  const lines = [PROTOCOL()];
+  const notes = [];
+  if (ended.length) {
+    lines.push(`\nRules that ended since last time (already removed from the instructions):\n${ended.map((r) => `- ${r.id} "${r.text}": ${r.endedBecause}`).join('\n')}\nTell the person briefly.`);
+    notes.push(`${ended.length} rule${ended.length > 1 ? 's' : ''} ended (${ended.map((r) => r.id).join(', ')})`);
+  }
+  if (stale.length) {
+    lines.push(`\nRules that look stale because the code moved: propose a fix to the person, then update with "replaces":\n${stale.map((r) => `- ${r.id} "${r.text}": ${r.stale}`).join('\n')}`);
+  }
+  if (findings.length) {
+    const label = { stale: 'stale', misplaced: 'in the wrong place', duplicate: 'duplicate' };
+    lines.push(`\nHand-written instructions that need cleaning. Before other work, tell the person and propose the fix: replace or move the line (record it with nsit add and "replaces_line", or edit it), never add a second line next to it:\n${findings.slice(0, 12).map((f) => `- ${f.where} (${label[f.kind]}): "${f.text}": ${f.detail}`).join('\n')}`);
+    notes.push(`${findings.length} instruction${findings.length > 1 ? 's' : ''} to clean`);
+  }
+  const count = active(store).length;
+  return context('SessionStart', lines.join('\n'), {
+    systemMessage: `never-say-it-twice: ${count} rule${count === 1 ? '' : 's'} kept${notes.length ? `; ${notes.join('; ')}` : ''}`,
+  });
+}
+
+// ---------- the person's prompt ----------
+
+const DECISION = /\b(always|never|from now on|going forward|in (the )?future|we (agreed|decided)|agreed|decided|decision|until|leave .{1,60}? alone|don'?t|do not|stop (using|doing)|instead of|prefer|must|should|rule|remember|convention|because|the reason)\b/i;
+const CORRECTION = /^\s*(no[,.! ]|nope|wrong|actually|that's not|thats not)/i;
+const REPEATED = /\b(i told you|i already (said|told)|i said (that )?before|again\b|how many times|said it before|keep (doing|running|breaking)|for the (second|third|last) time)\b/i;
+
+export function userPrompt(input, root) {
+  const prompt = String(input.prompt || '');
+  const parts = [];
+  if (REPEATED.test(prompt)) {
+    parts.push('never-say-it-twice: the person says they have told you this before. Follow it now. Record it with nsit add (or update the existing rule with "replaces"), and if it is a don\'t/never rule add "enforce" with the command or path, so breaking it is blocked next time instead of reminded.');
+  } else if (DECISION.test(prompt) || CORRECTION.test(prompt)) {
+    parts.push('never-say-it-twice: this message may hold a decision, rule, correction or reason that should outlast this task. If it does, record it now with nsit add (why, source, and scope/until when they fit). If it is only about this one task, ignore this note.');
+  }
+  // Rules meant for a kind of task: bring them up only when the task is about it.
+  const session = loadSession(input.session_id);
+  const lower = prompt.toLowerCase();
+  const due = active(load(root)).filter((r) =>
+    r.scope.keywords.some((k) => lower.includes(k.toLowerCase())) && !session.shown.includes(r.id));
+  if (due.length) {
+    parts.push(`never-say-it-twice: rules for this kind of task:\n${due.map((r) => `- ${renderRule(r)}`).join('\n')}`);
+    session.shown.push(...due.map((r) => r.id));
+    saveSession(input.session_id, session);
+  }
+  return parts.length ? context('UserPromptSubmit', parts.join('\n\n')) : null;
+}
+
+// ---------- before a tool runs ----------
+
+// Only our own command, in its exact documented shape, is let through without a prompt.
+export function isOwnCommand(command) {
+  const lines = String(command).trim().split('\n');
+  const first = lines[0].trim().match(/^(?:nsit|"?[^\s"';|&`$]*\/bin\/nsit"?)\s+(add|list|retire|check)\s*(?:<<-?\s*'([A-Za-z_]+)')?\s*$/);
+  if (!first) return false;
+  const delimiter = first[2];
+  if (!delimiter) return lines.length === 1;
+  return lines.length >= 2 && lines[lines.length - 1].trim() === delimiter &&
+    lines.slice(1, -1).every((l) => l.trim() !== delimiter);
+}
+
+const deny = (reason) => ({
+  hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+});
+
+function relativePath(root, file) {
+  if (!file) return null;
+  const rel = path.relative(root, path.resolve(root, file)).split(path.sep).join('/');
+  return rel.startsWith('..') ? null : rel;
+}
+
+export function preTool(input, root) {
+  const tool = input.tool_name;
+  const ti = input.tool_input || {};
+  const command = tool === 'Bash' ? String(ti.command || '') : null;
+  if (command !== null && isOwnCommand(command)) {
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'never-say-it-twice records a rule' } };
+  }
+  const file = relativePath(root, ti.file_path || ti.notebook_path);
+  if (command === null && !file) return null;
+
+  const store = load(root);
+  const rules = active(store);
+  const state = loadState(root);
+  const bump = (key) => { state.violations[key] = (state.violations[key] || 0) + 1; saveState(root, state); return state.violations[key]; };
+
+  // 1. Rules recorded with "enforce": blocked every time.
+  for (const r of rules.filter((x) => x.enforce)) {
+    const hit = command !== null ? commandMatches(command, r.enforce.commands) : (pathMatches(file, r.enforce.paths) ? file : null);
+    if (!hit) continue;
+    bump(r.id);
+    return deny(`Blocked by never-say-it-twice: this breaks the project rule "${r.text}" (${r.id}). Why: ${r.why}. From: ${r.who}, ${r.when}. Follow the rule instead${r.until ? `; it ends ${r.until.type === 'date' ? 'on' : 'when'} ${r.until.value}` : ''}. If the person explicitly wants an exception, ask them to retire the rule (${NSIT} retire).`);
+  }
+
+  // 2. Written "never/don't" rules in the instructions: blocked; conditional ones reminded once, then blocked.
+  for (const p of writtenProhibitions(root)) {
+    const hit = p.kind === 'command'
+      ? (command !== null && commandMatches(command, [p.pattern]))
+      : (file && pathMatches(file, [p.pattern]));
+    if (!hit) continue;
+    const count = bump(p.key);
+    if (!p.conditional || count > 1) {
+      return deny(`Blocked by never-say-it-twice: this breaks a written rule in ${p.where}: "${p.line}"${count > 1 ? ` (it has been broken ${count - 1} time${count > 2 ? 's' : ''} before)` : ''}. Follow the rule instead. If the person explicitly asks for an exception, they can change the rule.`);
+    }
+    return context('PreToolUse', `never-say-it-twice: careful, ${p.where} says: "${p.line}". Make sure this follows it; if it doesn't, stop and do it the way the rule says. Next time it will be blocked.`);
+  }
+
+  // 3. Rules scoped to this file or command: bring them up now, once per session.
+  const session = loadSession(input.session_id);
+  const due = rules.filter((r) => !session.shown.includes(r.id) && !isProjectWide(r) && (
+    (file && r.scope.paths.length && pathMatches(file, r.scope.paths)) ||
+    (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands))));
+  if (due.length) {
+    session.shown.push(...due.map((r) => r.id));
+    saveSession(input.session_id, session);
+    return context('PreToolUse', `never-say-it-twice: rules for ${file ? `\`${file}\`` : 'this command'}:\n${due.map((r) => `- ${renderRule(r)}`).join('\n')}`);
+  }
+  return null;
+}
+
+// ---------- after a Bash command ----------
+
+const GIT_STATE_CHANGE = /\b(git\s+(merge|pull|tag|checkout|switch|rebase|branch\s+-[dD]|reset|cherry-pick|push)|(npm|pnpm|yarn)\s+version|gh\s+pr\s+merge)\b/;
+
+function errorSignature(input, root) {
+  const raw = input.error ?? input.tool_response?.stderr ?? input.tool_response ?? '';
+  const text = typeof raw === 'string' ? raw : JSON.stringify(raw);
+  const line = text.split('\n').map((l) => l.trim()).find((l) => /error|not found|cannot|can't|unknown|failed|missing|denied|invalid|no such/i.test(l)) ||
+    text.split('\n').map((l) => l.trim()).find(Boolean) || 'it failed';
+  return redact(line.slice(0, 200), root);
+}
+
+const firstWord = (c) => String(c).trim().split(/\s+/).slice(0, 1).join(' ');
+const scriptName = (c) => (String(c).match(/\b(?:run\s+)?([\w:-]+)\s*$/) || [])[1];
+
+export function postToolFailure(input, root) {
+  if (input.tool_name !== 'Bash') return null;
+  const command = String(input.tool_input?.command || '');
+  if (!command || isOwnCommand(command)) return null;
+  const session = loadSession(input.session_id);
+  const error = errorSignature(input, root);
+  session.failures = [...(session.failures || []).slice(-4), { command: redact(command, root).slice(0, 300), error }];
+  saveSession(input.session_id, session);
+  return context('PostToolUseFailure', `never-say-it-twice: \`${command.slice(0, 120)}\` failed (${error}). Once you find what works in this project, record it as a lesson (nsit add with "kind":"lesson", "why": the error, and "replaces_line" if a CLAUDE.md line told you to do the failing thing), so the next session doesn't fail the same way. Add "enforce" only if the failing command must never be used here.`);
+}
+
+export function postTool(input, root) {
+  if (input.tool_name !== 'Bash') return null;
+  const command = String(input.tool_input?.command || '');
+  if (!command || isOwnCommand(command)) return null;
+  const parts = [];
+  let systemMessage;
+  const session = loadSession(input.session_id);
+  const failures = session.failures || [];
+  if (failures.length) {
+    const related = failures.find((f) => firstWord(f.command) === firstWord(command) || scriptName(f.command) === scriptName(command) ||
+      f.command.split(/\s+/).some((w) => w.length > 3 && command.includes(w)));
+    if (related) {
+      parts.push(`never-say-it-twice: \`${command.slice(0, 120)}\` worked after \`${related.command.slice(0, 120)}\` failed (${related.error}). If this is how the project really works, record the lesson now (nsit add, "kind":"lesson", "why": the error; "replaces_line" if an instruction said otherwise).`);
+      session.failures = failures.filter((f) => f !== related);
+      saveSession(input.session_id, session);
+    }
+  }
+  if (GIT_STATE_CHANGE.test(command)) {
+    const { ended } = refresh(root);
+    if (ended.length) {
+      parts.push(`never-say-it-twice: these rules just ended and were removed from the instructions:\n${ended.map((r) => `- ${r.id} "${r.text}": ${r.endedBecause}`).join('\n')}\nTell the person in one line.`);
+      systemMessage = `never-say-it-twice: rule ended: ${ended.map((r) => `"${r.text}"`).join(', ')}`;
+    }
+  }
+  return parts.length ? context('PostToolUse', parts.join('\n\n'), systemMessage ? { systemMessage } : {}) : null;
+}
+
+export const handlers = {
+  'session-start': sessionStart,
+  'user-prompt': userPrompt,
+  'pre-tool': preTool,
+  'post-tool': postTool,
+  'post-tool-failure': postToolFailure,
+};

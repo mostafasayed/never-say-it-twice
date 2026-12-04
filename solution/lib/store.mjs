@@ -1,0 +1,363 @@
+// The rule store: .claude/nsit/rules.json is the source of truth.
+// CLAUDE.md (managed block) and .claude/rules/nsit-*.md are generated from it, so Claude Code
+// loads project rules at startup and folder rules only when a matching file is touched.
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+export const STORE_DIR = path.join('.claude', 'nsit');
+export const MARK_START = '<!-- never-say-it-twice:start -->';
+export const MARK_END = '<!-- never-say-it-twice:end -->';
+const RULE_FILE_PREFIX = 'nsit-';
+
+export function git(args, cwd) {
+  try {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim();
+  } catch {
+    return null;
+  }
+}
+
+export function projectRoot(cwd = process.cwd()) {
+  return process.env.CLAUDE_PROJECT_DIR || git(['rev-parse', '--show-toplevel'], cwd) || cwd;
+}
+
+export const today = () => new Date().toISOString().slice(0, 10);
+
+export function whoIsUser(root) {
+  return git(['config', 'user.name'], root) || process.env.USER || 'the user';
+}
+
+// ---------- secrets: nothing kept between sessions may hold one ----------
+
+const SECRET_PATTERNS = [
+  /sk-(ant-)?[A-Za-z0-9_-]{20,}/g,
+  /(ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{30,}/g,
+  /github_pat_[A-Za-z0-9_]{30,}/g,
+  /npm_[A-Za-z0-9]{30,}/g,
+  /AKIA[0-9A-Z]{16}/g,
+  /xox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+  /[Bb]earer [A-Za-z0-9._~+/-]{20,}/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+];
+const KEY_VALUE = /\b([A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?)[A-Za-z0-9_]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi;
+const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^/\s@]+@/gi;
+
+function envValues(root) {
+  const values = [];
+  let names = [];
+  try {
+    names = fs.readdirSync(root).filter((n) => /^\.env(\..+)?$/.test(n) && !/\.(example|sample|template)$/.test(n));
+  } catch {
+    return values;
+  }
+  for (const name of names) {
+    let text = '';
+    try { text = fs.readFileSync(path.join(root, name), 'utf8'); } catch { continue; }
+    for (const line of text.split('\n')) {
+      const m = line.match(/^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*(.*)$/);
+      if (!m) continue;
+      const value = m[1].trim().replace(/^(["'])(.*)\1$/, '$2');
+      if (value.length >= 6) values.push(value);
+    }
+  }
+  return values;
+}
+
+export function redact(text, root) {
+  if (typeof text !== 'string' || !text) return text;
+  let out = text;
+  for (const value of envValues(root)) out = out.split(value).join('[redacted]');
+  for (const re of SECRET_PATTERNS) out = out.replace(re, '[redacted]');
+  out = out.replace(URL_PASSWORD, '$1[redacted]@');
+  out = out.replace(KEY_VALUE, (_, key, sep) => `${key}${sep}[redacted]`);
+  return out;
+}
+
+// ---------- load / save ----------
+
+const emptyStore = () => ({ version: 1, nextId: 1, rules: [] });
+
+export function load(root) {
+  const file = path.join(root, STORE_DIR, 'rules.json');
+  if (!fs.existsSync(file)) return emptyStore();
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(data.rules)) throw new Error('no rules array');
+    return { ...emptyStore(), ...data };
+  } catch {
+    // Never silently overwrite a store we cannot read: keep a copy, start fresh.
+    fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
+    return emptyStore();
+  }
+}
+
+export function writeAtomic(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
+export function save(root, store) {
+  writeAtomic(path.join(root, STORE_DIR, 'rules.json'), `${JSON.stringify(store, null, 2)}\n`);
+}
+
+export function appendHistory(root, entry) {
+  const file = path.join(root, STORE_DIR, 'history.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
+}
+
+// Small JSON state that outlives sessions: violation counts per rule.
+export function loadState(root) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, STORE_DIR, 'state.json'), 'utf8'));
+  } catch {
+    return { violations: {} };
+  }
+}
+
+export function saveState(root, state) {
+  writeAtomic(path.join(root, STORE_DIR, 'state.json'), `${JSON.stringify(state, null, 2)}\n`);
+}
+
+// ---------- rule shape ----------
+
+const UNTIL_TYPES = ['branch-merged', 'tag', 'version', 'date', 'file-exists', 'file-missing'];
+
+export function parseUntil(until) {
+  if (!until) return null;
+  if (typeof until === 'object' && until.type) return until;
+  const m = String(until).match(/^([a-z-]+):(.+)$/);
+  if (!m || !UNTIL_TYPES.includes(m[1])) {
+    throw new Error(`until must be one of ${UNTIL_TYPES.map((t) => `${t}:<value>`).join(', ')}`);
+  }
+  return { type: m[1], value: m[2].trim() };
+}
+
+const list = (v) => (Array.isArray(v) ? v : v ? [v] : []).map(String).map((s) => s.trim()).filter(Boolean);
+
+export function normalizeScope(scope = {}) {
+  return { paths: list(scope.paths), commands: list(scope.commands), keywords: list(scope.keywords) };
+}
+
+export const isProjectWide = (rule) =>
+  !rule.scope.paths.length && !rule.scope.commands.length && !rule.scope.keywords.length;
+
+// Backticked tokens in a rule's text: what the rule depends on still existing.
+export function backticked(text) {
+  return [...String(text).matchAll(/`([^`\n]+)`/g)].map((m) => m[1].trim());
+}
+
+const words = (s) => new Set(String(s).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 2));
+
+export function similarity(a, b) {
+  const A = words(a);
+  const B = words(b);
+  if (!A.size || !B.size) return 0;
+  let common = 0;
+  for (const w of A) if (B.has(w)) common++;
+  return common / (A.size + B.size - common);
+}
+
+export const active = (store) => store.rules.filter((r) => r.status === 'active');
+
+function sameScope(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+// Find the active rule a new one should replace rather than sit next to.
+function findReplaced(store, input, scope) {
+  if (input.replaces) return store.rules.find((r) => r.id === input.replaces && r.status === 'active') || null;
+  return active(store).find((r) =>
+    (input.topic && r.topic && r.topic === input.topic) ||
+    (sameScope(r.scope, scope) && similarity(r.text, input.text) >= 0.6)) || null;
+}
+
+export function addRule(root, store, input, { who } = {}) {
+  if (!input || typeof input.text !== 'string' || !input.text.trim()) throw new Error('text is required');
+  const clean = (v) => (typeof v === 'string' ? redact(v.trim(), root) : v);
+  const scope = normalizeScope(input.scope);
+  const until = parseUntil(input.until);
+  if (until?.type === 'branch-merged') {
+    until.tipAtCreation = git(['rev-parse', '--verify', '--quiet', until.value], root) ||
+      git(['rev-parse', '--verify', '--quiet', `origin/${until.value}`], root);
+  }
+  const rule = {
+    id: `r${store.nextId++}`,
+    text: clean(input.text),
+    why: clean(input.why) || 'not stated',
+    who: clean(input.who) || who || 'the user',
+    when: today(),
+    source: clean(input.source) || 'said in a Claude Code session',
+    kind: input.kind === 'lesson' ? 'lesson' : 'rule',
+    topic: clean(input.topic) || undefined,
+    scope,
+    until: until || undefined,
+    enforce: input.enforce ? { commands: list(input.enforce.commands), paths: list(input.enforce.paths) } : undefined,
+    status: 'active',
+  };
+  const notes = [];
+  const replaced = findReplaced(store, input, scope);
+  if (input.replaces && !replaced) notes.push(`no active rule ${input.replaces} to replace`);
+  if (replaced) {
+    replaced.status = 'superseded';
+    replaced.supersededBy = rule.id;
+    replaced.endedOn = today();
+    rule.replaces = replaced.id;
+    appendHistory(root, { action: 'superseded', id: replaced.id, by: rule.id, text: replaced.text });
+    notes.push(`replaced ${replaced.id} ("${replaced.text}")`);
+  }
+  if (input.replaces_line) {
+    const removed = removeInstructionLine(root, clean(input.replaces_line));
+    if (removed) {
+      rule.replacedLine = { file: removed.file, text: removed.text };
+      appendHistory(root, { action: 'line-replaced', id: rule.id, file: removed.file, text: removed.text });
+      notes.push(`removed the outdated line from ${removed.file}`);
+    } else {
+      notes.push('replaces_line not found in any CLAUDE.md: check it and fix by hand');
+    }
+  }
+  store.rules.push(rule);
+  appendHistory(root, { action: 'added', id: rule.id, text: rule.text, who: rule.who, why: rule.why });
+  return { rule, notes };
+}
+
+export function retireRule(root, store, id, reason, status = 'retired') {
+  const rule = store.rules.find((r) => r.id === id && r.status === 'active');
+  if (!rule) throw new Error(`no active rule ${id}`);
+  rule.status = status;
+  rule.endedOn = today();
+  rule.endedBecause = redact(reason || 'no reason given', root);
+  appendHistory(root, { action: status, id, text: rule.text, reason: rule.endedBecause });
+  return rule;
+}
+
+// ---------- instruction files ----------
+
+export function instructionFiles(root) {
+  const listed = git(['ls-files', '--cached', '--others', '--exclude-standard', '--', '*CLAUDE.md', 'CLAUDE.local.md', '.claude/rules/*.md'], root);
+  const files = new Set(listed ? listed.split('\n').filter(Boolean) : []);
+  for (const f of ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md']) if (fs.existsSync(path.join(root, f))) files.add(f);
+  try {
+    for (const f of fs.readdirSync(path.join(root, '.claude', 'rules'))) if (f.endsWith('.md')) files.add(`.claude/rules/${f}`);
+  } catch { /* no rules folder */ }
+  return [...files].filter((f) => !f.includes('node_modules/') && fs.existsSync(path.join(root, f))).sort();
+}
+
+export const isManagedFile = (f) => path.basename(f).startsWith(RULE_FILE_PREFIX) && f.startsWith('.claude/rules/');
+
+const stripBullet = (s) => s.trim().replace(/^[-*+]\s+(\[[ x]\]\s+)?/, '').trim();
+
+function removeInstructionLine(root, wanted) {
+  const target = stripBullet(wanted);
+  if (!target) return null;
+  for (const file of instructionFiles(root).filter((f) => !isManagedFile(f))) {
+    const full = path.join(root, file);
+    const lines = fs.readFileSync(full, 'utf8').split('\n');
+    let i = lines.findIndex((l) => stripBullet(l) === target);
+    if (i < 0) i = lines.findIndex((l) => stripBullet(l).length > 10 && similarity(stripBullet(l), target) >= 0.8);
+    if (i < 0) continue;
+    const [text] = lines.splice(i, 1);
+    writeAtomic(full, lines.join('\n'));
+    return { file, text: text.trim() };
+  }
+  return null;
+}
+
+// ---------- rendering ----------
+
+export function describeUntil(until) {
+  if (!until) return '';
+  const v = `\`${until.value}\``;
+  return {
+    'branch-merged': `when branch ${v} is merged`,
+    tag: `when tag ${v} exists`,
+    version: `when the version reaches ${v}`,
+    date: `on ${until.value}`,
+    'file-exists': `when ${v} exists`,
+    'file-missing': `when ${v} is gone`,
+  }[until.type];
+}
+
+export function describeScope(rule) {
+  const parts = [];
+  if (rule.scope.paths.length) parts.push(`files matching ${rule.scope.paths.map((p) => `\`${p}\``).join(', ')}`);
+  if (rule.scope.commands.length) parts.push(`when running ${rule.scope.commands.map((c) => `\`${c}\``).join(', ')}`);
+  if (rule.scope.keywords.length) parts.push(`tasks about ${rule.scope.keywords.join(', ')}`);
+  return parts.length ? parts.join('; ') : 'the whole project';
+}
+
+// One rule, said once, with why / where from / where it applies.
+export function renderRule(rule) {
+  const bits = [
+    `*Why:* ${rule.why}.`,
+    `*From:* ${rule.who}, ${rule.when}, ${rule.source}.`,
+    `*Applies:* ${describeScope(rule)}.`,
+  ];
+  if (rule.until) bits.push(`*Ends:* ${describeUntil(rule.until)}.`);
+  if (rule.enforce) bits.push('*Enforced:* breaking it is blocked.');
+  if (rule.stale) bits.push(`*Possibly stale:* ${rule.stale}.`);
+  return `**${rule.text.replace(/\.$/, '')}.** ${bits.join(' ')} \`${rule.id}\``;
+}
+
+function replaceBlock(text, block) {
+  const start = text.indexOf(MARK_START);
+  const end = text.indexOf(MARK_END);
+  if (start >= 0 && end > start) {
+    const before = text.slice(0, start).replace(/\n*$/, '');
+    const after = text.slice(end + MARK_END.length).replace(/^\n*/, '');
+    return [before, block, after].filter(Boolean).join('\n\n') + (block || after ? '\n' : '');
+  }
+  if (!block) return text;
+  return `${text.replace(/\n*$/, '')}${text.trim() ? '\n\n' : ''}${block}\n`;
+}
+
+const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+
+export function renderViews(root, store) {
+  const rules = active(store);
+  // Project-wide rules: one managed block in the root CLAUDE.md.
+  const project = rules.filter(isProjectWide);
+  const block = project.length
+    ? [
+        MARK_START,
+        '## Project memory',
+        '',
+        'Kept by the never-say-it-twice plugin from what was agreed and learned while working. Each rule says why, who said it and when, and where it applies.',
+        '',
+        ...project.map((r) => `- ${renderRule(r)}`),
+        MARK_END,
+      ].join('\n')
+    : '';
+  const claudeMd = path.join(root, 'CLAUDE.md');
+  const current = fs.existsSync(claudeMd) ? fs.readFileSync(claudeMd, 'utf8') : '';
+  const next = replaceBlock(current, block);
+  if (next !== current && (next.trim() || current)) writeAtomic(claudeMd, next);
+
+  // Folder rules: path-scoped rule files, loaded by Claude Code only for matching files.
+  const rulesDir = path.join(root, '.claude', 'rules');
+  const wanted = new Map();
+  for (const r of rules.filter((x) => x.scope.paths.length)) {
+    const name = `${RULE_FILE_PREFIX}${r.id}-${slug(r.text)}.md`;
+    wanted.set(name, [
+      '---',
+      'paths:',
+      ...r.scope.paths.map((p) => `  - "${p}"`),
+      '---',
+      '',
+      `<!-- managed by the never-say-it-twice plugin: change it with nsit, not by hand -->`,
+      `- ${renderRule(r)}`,
+      '',
+    ].join('\n'));
+  }
+  let existing = [];
+  try { existing = fs.readdirSync(rulesDir).filter((f) => f.startsWith(RULE_FILE_PREFIX)); } catch { /* none */ }
+  for (const f of existing) if (!wanted.has(f)) fs.rmSync(path.join(rulesDir, f));
+  for (const [name, text] of wanted) {
+    const file = path.join(rulesDir, name);
+    if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) writeAtomic(file, text);
+  }
+}

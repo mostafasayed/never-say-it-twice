@@ -1,0 +1,93 @@
+#!/usr/bin/env node
+// nsit: the never-say-it-twice command. Claude runs it to record and retire project rules;
+// the plugin's hooks run `nsit hook <event>`.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const lib = path.join(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))), '..', 'lib');
+const store = await import(pathToFileURL(path.join(lib, 'store.mjs')));
+const checks = await import(pathToFileURL(path.join(lib, 'checks.mjs')));
+const hooks = await import(pathToFileURL(path.join(lib, 'hooks.mjs')));
+
+const readStdin = () => {
+  try { return fs.readFileSync(0, 'utf8'); } catch { return ''; }
+};
+
+function parseJson(text, what) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${what}: expected JSON on stdin, e.g. nsit add <<'EOF'\n{"text":"…","why":"…"}\nEOF`);
+  }
+}
+
+const [cmd, arg] = process.argv.slice(2);
+const root = store.projectRoot();
+
+async function main() {
+  switch (cmd) {
+    case 'hook': {
+      // Fail open: any error here is logged and the session goes on untouched.
+      try {
+        const input = parseJson(readStdin() || '{}', 'hook');
+        const handler = hooks.handlers[arg];
+        const out = handler ? handler(input, store.projectRoot(input.cwd)) : null;
+        if (out) process.stdout.write(JSON.stringify(out));
+      } catch (err) {
+        fs.appendFileSync(path.join(os.tmpdir(), 'nsit-errors.log'), `${new Date().toISOString()} ${arg}: ${err.stack}\n`);
+      }
+      return;
+    }
+    case 'add': {
+      const input = parseJson(readStdin(), 'add');
+      const s = store.load(root);
+      const who = store.whoIsUser(root);
+      const results = (Array.isArray(input) ? input : [input]).map((i) => store.addRule(root, s, i, { who }));
+      store.save(root, s);
+      store.renderViews(root, s);
+      for (const { rule, notes } of results) {
+        const where = rule.scope.paths.length ? `.claude/rules/nsit-${rule.id}-*.md` : store.isProjectWide(rule) ? 'CLAUDE.md' : '.claude/nsit/rules.json (brought up at the moment it applies)';
+        console.log(`kept ${rule.id}: "${rule.text}" — applies to ${store.describeScope(rule)}${rule.until ? `, ends ${store.describeUntil(rule.until)}` : ''}${rule.enforce ? ', enforced' : ''}. Written to ${where}.`);
+        for (const n of notes) console.log(`  ${n}`);
+      }
+      return;
+    }
+    case 'retire': {
+      const input = parseJson(readStdin(), 'retire');
+      const s = store.load(root);
+      const rule = store.retireRule(root, s, input.id, input.reason);
+      store.save(root, s);
+      store.renderViews(root, s);
+      console.log(`retired ${rule.id}: "${rule.text}" (${rule.endedBecause})`);
+      return;
+    }
+    case 'list': {
+      const s = store.load(root);
+      const live = store.active(s);
+      if (!live.length) console.log('No rules kept yet.');
+      for (const r of live) console.log(`${r.id}  ${r.text}\n     applies: ${store.describeScope(r)}${r.until ? ` · ends ${store.describeUntil(r.until)}` : ''}${r.enforce ? ' · enforced' : ''}${r.stale ? ` · possibly stale: ${r.stale}` : ''}`);
+      const ended = s.rules.filter((r) => r.status !== 'active').slice(-5);
+      if (ended.length) console.log(`\nRecently ended:\n${ended.map((r) => `${r.id}  ${r.text} (${r.status}${r.endedBecause ? `: ${r.endedBecause}` : r.supersededBy ? ` by ${r.supersededBy}` : ''})`).join('\n')}`);
+      return;
+    }
+    case 'check': {
+      const { ended, stale } = hooks.refresh(root);
+      const findings = checks.scanInstructions(root);
+      for (const r of ended) console.log(`ended   ${r.id} "${r.text}": ${r.endedBecause}`);
+      for (const r of stale) console.log(`stale   ${r.id} "${r.text}": ${r.stale}`);
+      for (const f of findings) console.log(`${f.kind.padEnd(8)}${f.where} "${f.text}": ${f.detail}`);
+      if (!ended.length && !stale.length && !findings.length) console.log('All instructions look current.');
+      return;
+    }
+    default:
+      console.log('usage: nsit add|retire|list|check   (add and retire read JSON on stdin)');
+      process.exitCode = cmd ? 2 : 0;
+  }
+}
+
+main().catch((err) => {
+  console.error(`nsit: ${err.message}`);
+  process.exitCode = 1;
+});

@@ -1,5 +1,9 @@
 {
   "name": "never-say-it-twice",
   "version": "0.1.0",
-  "description": "My entry for the Never say it twice challenge."
+  "description": "Gives Claude a project memory: keeps rules with who, when and why, ends them when their condition is met, brings them up only where they apply, and blocks a rule that keeps getting broken.",
+  "author": { "name": "mostafasayed" },
+  "repository": "https://github.com/mostafasayed/never-say-it-twice",
+  "license": "MIT",
+  "keywords": ["memory", "rules", "claude-md", "hooks"]
 }

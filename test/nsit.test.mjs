@@ -388,3 +388,22 @@ test('job 5: a CLAUDE.md over 200 lines is flagged as too long', () => {
   assert.match(ctx(p.hook('session-start', {})), /CLAUDE\.md \(too long\): "210 lines"/);
   assert.doesNotMatch(ctx(project({ 'CLAUDE.md': '- short\n' }).hook('session-start', {})), /too long/);
 });
+
+test('extension: replay runs a task with and without a rule and keeps it only if the outcome changes', () => {
+  const p = project({ 'package.json': '{}' });
+  add(p, { text: 'Use pnpm, never npm install', why: 'pnpm lockfile', enforce: { commands: ['npm install'] } });
+  const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude.mjs');
+  const replay = (env, ...args) => execFileSync('node', [NSIT, 'replay', ...args], {
+    cwd: p.dir, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: p.dir, NSIT_CLAUDE: fake, ...env },
+  });
+  const out = replay({}, 'r1', 'add dayjs', '--retire');
+  assert.match(out, /without the rule: BROKE IT\n\s+tried: npm install dayjs\n\s+edited: package.json\n/);
+  assert.match(out, /with the rule: kept it\n\s+tried: pnpm add dayjs/);
+  assert.match(out, /Verdict: the rule changes the outcome/);
+  const rule = JSON.parse(p.read('.claude/nsit/rules.json')).rules[0];
+  assert.equal(rule.status, 'active', 'a rule that matters is kept');
+  assert.equal(rule.replays[0].changed, true);
+  assert.equal(p.sh('worktree', 'list').trim().split('\n').length, 1, 'throwaway copies are removed');
+  assert.match(replay({ FAKE_ALWAYS_RIGHT: '1' }, 'r1', 'add dayjs', '--retire'), /may not be needed[\s\S]*Retired r1/);
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].status, 'retired', 'a rule that makes no difference goes');
+});

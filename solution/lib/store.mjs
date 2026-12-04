@@ -356,7 +356,7 @@ export function renderRule(rule) {
 
 // Returns null when the markers are broken (one missing, out of order, repeated): someone edited
 // the block by hand, and rewriting it could delete their text.
-function replaceBlock(text, block) {
+export function replaceBlock(text, block) {
   const start = text.indexOf(MARK_START);
   const end = text.indexOf(MARK_END);
   const once = (m) => text.split(m).length === 2;

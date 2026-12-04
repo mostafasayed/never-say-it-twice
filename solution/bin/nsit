@@ -114,8 +114,40 @@ async function main() {
       process.exitCode = broken ? 1 : 0;
       return;
     }
+    case 'replay': {
+      // nsit replay <id> "<task>" [--model <m>] [--retire]: run the task with and without the rule (calls the claude CLI).
+      const args = process.argv.slice(3);
+      const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? args.splice(i, name === '--retire' ? 1 : 2).slice(1)[0] ?? true : undefined; };
+      const model = flag('--model');
+      const retire = flag('--retire');
+      const [id, task] = args;
+      if (!id || !task) throw new Error('usage: nsit replay <rule id> "<the task to try>" [--model <model>] [--retire]');
+      const s = store.load(root);
+      const rule = store.active(s).find((r) => r.id === id);
+      if (!rule) throw new Error(`no active rule ${id}`);
+      console.log(`Replaying "${task}" without and with ${id} ("${rule.text}"). Two claude runs, a few minutes...`);
+      const { replay } = await import(pathToFileURL(path.join(lib, 'replay.mjs')));
+      const result = replay(root, rule, task, { model });
+      for (const side of ['without', 'with']) {
+        const r = result[side];
+        console.log(`\n${side} the rule${r.broke === null ? '' : r.broke ? ': BROKE IT' : ': kept it'}`);
+        for (const c of r.run.commands) console.log(`  tried: ${store.redact(c, root)}`);
+        for (const e of r.run.edits) console.log(`  edited: ${e.file}`);
+        if (!r.run.commands.length && !r.run.edits.length) console.log('  (no commands or edits)');
+      }
+      console.log(`\nVerdict: ${result.verdict}.`);
+      rule.replays = [...(rule.replays || []), { date: new Date().toISOString().slice(0, 10), task: store.redact(task, root), changed: result.changed }];
+      store.appendHistory(root, { action: 'replayed', id, task: store.redact(task, root), changed: result.changed, verdict: result.verdict });
+      if (retire && !result.changed) {
+        store.retireRule(root, s, id, `replay showed no difference for "${store.redact(task, root)}"`);
+        console.log(`Retired ${id}: it made no difference.`);
+      }
+      store.save(root, s);
+      store.renderViews(root, s);
+      return;
+    }
     default:
-      console.log('usage: nsit add|retire|list|check|verify   (add and retire read JSON on stdin)');
+      console.log('usage: nsit add|retire|list|check|verify|replay   (add and retire read JSON on stdin)');
       process.exitCode = cmd ? 2 : 0;
   }
 }

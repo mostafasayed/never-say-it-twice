@@ -43,4 +43,6 @@ nsit list     # rules with ids, scope and end conditions
 nsit check    # end conditions, stale and duplicated instructions
 ```
 
+Only when the person asks whether a rule still matters: `nsit replay <id> "<a task where it would apply>"` tries the task with and without the rule (two `claude -p` runs on their account, a few minutes) and says whether it changes the outcome; add `--retire` to retire it if not.
+
 Never store secrets: no `.env` values, keys or tokens, and no raw command output. Values that look like secrets are replaced with `[redacted]`.

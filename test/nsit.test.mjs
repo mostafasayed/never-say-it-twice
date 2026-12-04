@@ -381,3 +381,10 @@ test('review: a bare filename in a subfolder is not stale; reading a log is not 
   p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm run build' }, error: 'npm error build failed' });
   assert.equal(p.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'cat build.log' } }), null);
 });
+
+test('job 5: a CLAUDE.md over 200 lines is flagged as too long', () => {
+  const body = Array.from({ length: 210 }, (_, i) => `- Note number ${i} about item ${i * 7}`).join('\n');
+  const p = project({ 'CLAUDE.md': body + '\n' });
+  assert.match(ctx(p.hook('session-start', {})), /CLAUDE\.md \(too long\): "210 lines"/);
+  assert.doesNotMatch(ctx(project({ 'CLAUDE.md': '- short\n' }).hook('session-start', {})), /too long/);
+});

@@ -105,8 +105,8 @@ export function sessionStart(input, root) {
     lines.push(`\nRules that look stale because the code moved: check them and update them with "replaces" (or retire them), then tell the person in one line:\n${stale.map((r) => `- ${r.id} "${r.text}": ${r.stale}`).join('\n')}`);
   }
   if (findings.length) {
-    const label = { stale: 'stale', misplaced: 'in the wrong place', duplicate: 'duplicate' };
-    lines.push(`\nHand-written instructions that need cleaning. Check each against the code; if it is wrong, fix it in this session without waiting to be asked: record the corrected rule with nsit add and "replaces_line" (the old line is removed), or edit the line in place for a move. Never add a second line next to it. Then tell the person in one line what you changed:\n${findings.slice(0, 12).map((f) => `- ${f.where} (${label[f.kind]}): "${f.text}": ${f.detail}`).join('\n')}`);
+    const label = { stale: 'stale', misplaced: 'in the wrong place', duplicate: 'duplicate', long: 'too long' };
+    lines.push(`\nHand-written instructions that need cleaning. Check each against the code; if it is wrong, fix it in this session without waiting to be asked: record the corrected rule with nsit add and "replaces_line" (the old line is removed), or edit the line in place for a move; shorten a file that is too long the way its note says. Never add a second line next to it. Then tell the person in one line what you changed:\n${findings.slice(0, 12).map((f) => `- ${f.where} (${label[f.kind]}): "${f.text}": ${f.detail}`).join('\n')}`);
     notes.push(`${findings.length} instruction${findings.length > 1 ? 's' : ''} to clean`);
   }
   if (unused.length) {

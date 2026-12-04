@@ -146,6 +146,8 @@ function sharedFolder(paths) {
   return common.join('/');
 }
 
+const MAX_INSTRUCTION_LINES = 200; // Claude Code's memory docs suggest staying under about 200 lines
+
 // Hand-written instruction lines that point at things the code no longer has.
 export function scanInstructions(root) {
   const findings = [];
@@ -192,6 +194,11 @@ export function scanInstructions(root) {
         else seen.push({ text: words, where });
       }
     });
+    // Claude Code reads these files whole every session: long ones bury the rules that matter.
+    const written = lines.filter((l) => l.trim()).length;
+    if (written > MAX_INSTRUCTION_LINES) {
+      findings.unshift({ kind: 'long', where: file, text: `${written} lines`, detail: `over ${MAX_INSTRUCTION_LINES}: move folder-only rules into \`.claude/rules/\` with paths, and drop lines Claude would follow anyway` });
+    }
   }
   return findings;
 }

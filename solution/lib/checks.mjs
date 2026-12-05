@@ -225,12 +225,17 @@ export function scanInstructions(root) {
       // The same instruction twice, or two that disagree ("Use pnpm" and "Use npm for installs").
       const words = line.trim();
       if (/^\s*[|#]/.test(line)) return;
-      const dup = words.split(/\s+/).length >= 4 && seen.find((s) => s.text === words || similarity(s.text, words) >= 0.85);
-      const rel = !dup && seen.map((s) => ({ s, r: relation(words, s.text, ctx.deps) })).find((x) => x.r);
+      // Only lines that govern the same place: `packages/web/CLAUDE.md` and `packages/api/CLAUDE.md` may say the same thing,
+      // each for its own package; the root file and a package file both apply in that package.
+      const folder = ruleDir(file) || '';
+      const overlaps = (s) => !s.folder || !folder || s.folder === folder || folder.startsWith(`${s.folder}/`) || s.folder.startsWith(`${folder}/`);
+      const near = seen.filter(overlaps);
+      const dup = words.split(/\s+/).length >= 4 && near.find((s) => s.text === words || similarity(s.text, words) >= 0.85);
+      const rel = !dup && near.map((s) => ({ s, r: relation(words, s.text, ctx.deps) })).find((x) => x.r);
       if (dup) findings.push({ kind: 'duplicate', where, text: words, detail: `says the same as ${dup.where}` });
       else if (rel?.r.kind === 'contradicts') findings.push({ kind: 'contradiction', where, text: words, detail: `disagrees with ${rel.s.where} ("${rel.s.text}") on ${rel.r.token}: ask the person which holds and keep only that one` });
       else if (rel?.r.kind === 'duplicates') findings.push({ kind: 'duplicate', where, text: words, detail: `says the same as ${rel.s.where} ("${rel.s.text}"): keep one` });
-      seen.push({ text: words, where });
+      seen.push({ text: words, where, folder });
     });
     // Claude Code reads these files whole every session: long ones bury the rules that matter.
     const written = lines.filter((l) => l.trim()).length;

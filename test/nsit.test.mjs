@@ -845,3 +845,40 @@ test('fourth review: a replay whose runs fail is inconclusive and retires nothin
   assert.match(out, /Verdict: inconclusive/);
   assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].status, 'active');
 });
+
+// ---------- fifth review ----------
+
+test('fifth review: a retire reason must be text, and .env files at any depth are read', () => {
+  const p = project({ 'services/shop/deploy/overlays/local/api/.env': 'DATABASE_PASSWORD=deepPw2024x\n' });
+  add(p, { text: 'Use the local overlay', why: 'its database password is deepPw2024x' });
+  assert.throws(() => p.run(['retire'], JSON.stringify({ id: 'r1', reason: { note: 'deepPw2024x' } })), /"reason" must be text/);
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].status, 'active', 'nothing changed');
+  assert.ok(!keptFiles(p).includes('deepPw2024x'));
+});
+
+test('fifth review: an ended check rule stops blocking at once', () => {
+  const p = project({ 'src/schema.ts': 'x' });
+  add(p, { text: 'No new columns until the migration is ready', why: 'migration in flight', check: { forbid: ['column('], paths: ['src/**'] }, until: 'file-exists:migration.ready' });
+  const edit = () => decision(p.hook('pre-tool', { tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, 'src/schema.ts'), old_string: 'x', new_string: 'column("a")' } }));
+  assert.equal(edit(), 'deny');
+  fs.writeFileSync(path.join(p.dir, 'migration.ready'), '');
+  assert.notEqual(edit(), 'deny');
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].status, 'ended');
+});
+
+test('fifth review: folder rules stay in their folder for reminders and cleanup', () => {
+  const same = '- Run the unit tests before every commit in this package\n';
+  const p = project({ 'packages/web/CLAUDE.md': same, 'packages/api/CLAUDE.md': same });
+  add(p, { text: 'Web tests need the mock server running', why: 'they call it', scope: { paths: ['packages/web/**'], commands: ['npm test'] } });
+  const pre = (command) => ctx(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  assert.doesNotMatch(pre('cd packages/api && npm test'), /mock server/);
+  assert.match(pre('cd packages/web && npm test'), /mock server/);
+  assert.doesNotMatch(p.run(['check']), /duplicate/);
+});
+
+test('fifth review: punctuation keeps two agreements apart', () => {
+  const p = project();
+  add(p, { text: 'Require review for C changes', why: 'safety' });
+  add(p, { text: 'Require review for C++ changes', why: 'safety' });
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules.filter((r) => r.status === 'active').length, 2);
+});

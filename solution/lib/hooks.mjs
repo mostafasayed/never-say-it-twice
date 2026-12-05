@@ -265,6 +265,15 @@ export function preTool(input, root) {
   const rules = active(store);
   const state = loadState(root);
   const bump = (key) => { state.violations[key] = (state.violations[key] || 0) + 1; saveState(root, state); return state.violations[key]; };
+  // A rule's end condition may have come since the session started (`touch migration.ready`): end it now, don't block.
+  const endsNow = (r) => {
+    const why = !store.corrupt && r.until && untilMet(root, r.until);
+    if (!why) return false;
+    retireRule(root, store, r.id, `its end condition was met: ${why}`, 'ended');
+    save(root, store);
+    renderViews(root, store);
+    return true;
+  };
   const tried = (n) => (n > 1 ? ` It has been tried ${n - 1} time${n > 2 ? 's' : ''} before.` : '');
 
   // 1. Rules recorded with "enforce": blocked every time, except the forms "unless" allows.
@@ -273,15 +282,7 @@ export function preTool(input, root) {
     if (allowed) continue;
     const hit = (command !== null && commandMatches(command, r.enforce.commands) && commandHere(r, command, cwdRel)) ||
       touched.find((f) => pathMatches(f, r.enforce.paths));
-    if (!hit) continue;
-    // Its end condition may have come since the session started (`touch migration.ready`): end it now, don't block.
-    const ended = !store.corrupt && r.until && untilMet(root, r.until);
-    if (ended) {
-      retireRule(root, store, r.id, `its end condition was met: ${ended}`, 'ended');
-      save(root, store);
-      renderViews(root, store);
-      continue;
-    }
+    if (!hit || endsNow(r)) continue;
     const n = bump(r.id);
     markUsed(state, [r], 'blocked');
     saveState(root, state);
@@ -298,7 +299,7 @@ export function preTool(input, root) {
       if (r.check.paths.length && !pathMatches(file, r.check.paths)) continue;
       if (r.check.exclude && pathMatches(file, r.check.exclude)) continue;
       const added = forbidden(r).find((t) => count(newText, t) > count(oldText(), t)); // only edits that add it
-      if (!added) continue;
+      if (!added || endsNow(r)) continue;
       markUsed(state, [r], 'blocked');
       saveState(root, state);
       return deny(`Blocked by never-say-it-twice: this edit adds \`${added}\` to ${file}, which the project rule "${r.text}" (${r.id}) forbids. Why: ${r.why.replace(/[.\s]+$/, '')}. Write it the way the rule says.`);
@@ -367,7 +368,7 @@ export function preTool(input, root) {
   // 3. Rules scoped to this file or command: bring them up now, once per session.
   const due = rules.filter((r) => !session.shown.includes(r.id) && !isProjectWide(r) && (
     (r.scope.paths.length && touched.some((f) => pathMatches(f, r.scope.paths))) ||
-    (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands))));
+    (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands) && commandHere(r, command, cwdRel))));
   if (due.length) {
     session.shown.push(...due.map((r) => r.id));
     saveSession(input.session_id, session);

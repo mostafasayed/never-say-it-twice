@@ -90,24 +90,35 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', 'vend
 // Every .env* file in the project (subfolders too: `apps/api/.env`), except examples.
 function envFiles(root) {
   const found = [];
-  let budget = 3000; // ponytail: bounded walk; a huge tree past this many folders only checks what it reached
-  const walk = (dir, depth) => {
+  // Any depth (`services/shop/deploy/overlays/local/api/.env`). ponytail: bounded by folder count; past it the scan
+  // says so, and adding a rule tells Claude to check the text by hand.
+  let budget = ENV_SCAN_FOLDERS;
+  const walk = (dir) => {
     let entries = [];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
       if (e.isFile() && /^\.env(\..+)?$/.test(e.name) && !/\.(example|sample|template|dist|defaults)$/.test(e.name)) found.push(path.join(dir, e.name));
-      else if (e.isDirectory() && depth < 5 && !SKIP_DIRS.has(e.name) && --budget > 0) walk(path.join(dir, e.name), depth + 1);
+      else if (e.isDirectory() && !e.isSymbolicLink() && !SKIP_DIRS.has(e.name)) {
+        if (--budget <= 0) { found.incomplete = true; return; }
+        walk(path.join(dir, e.name));
+      }
     }
   };
-  walk(root, 0);
+  walk(root);
   return found;
 }
 
+const ENV_SCAN_FOLDERS = 20000;
 const envCache = new Map();
+const envIncomplete = new Set();
+// True when the .env scan stopped early in this project (a very large tree): redaction may miss a value.
+export const envScanIncomplete = (root) => { envValues(root); return envIncomplete.has(root); };
 function envValues(root) {
   if (envCache.has(root)) return envCache.get(root);
   const values = new Set();
-  for (const file of envFiles(root)) {
+  const files = envFiles(root);
+  if (files.incomplete) envIncomplete.add(root);
+  for (const file of files) {
     let text = '';
     try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
     for (const line of text.split('\n')) {
@@ -522,7 +533,9 @@ function sameScope(a, b) {
 // Find the active rule a new one should replace rather than sit next to.
 // Only when asked: an id, the same topic, or the very same words. A rule that is only worded alike
 // ("…to staging" and "…to production") can be a second agreement, so it is a note, never a replacement.
-const sameWords = (a, b) => a.toLowerCase().replace(/[^a-z0-9`]+/g, ' ').trim() === b.toLowerCase().replace(/[^a-z0-9`]+/g, ' ').trim();
+// Case, spacing and a closing full stop don't matter; other punctuation does ("C changes" is not "C++ changes").
+const asWritten = (t) => t.toLowerCase().replace(/\s+/g, ' ').replace(/[\s.!]+$/, '').trim();
+const sameWords = (a, b) => asWritten(a) === asWritten(b);
 function findReplaced(store, input, scope) {
   if (input.replaces) return store.rules.find((r) => r.id === input.replaces && r.status === 'active') || null;
   return active(store).find((r) => (input.topic && r.topic && r.topic === input.topic) ||
@@ -624,6 +637,7 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   const seen = globs.filter((g) => files.some((f) => matchesGlob(f, g)));
   if (globs.length) rule.seenPaths = seen;
   const notes = [];
+  if (envScanIncomplete(root)) notes.push(`the project has over ${ENV_SCAN_FOLDERS} folders, so not every .env file was read: check this rule holds no password or key, and retire it at once if it does`);
   const replaced = findReplaced(store, input, scope);
   if (input.replaces && !replaced) notes.push(`no active rule ${input.replaces} to replace`);
   if (replaced) {
@@ -669,6 +683,9 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
 }
 
 export function retireRule(root, store, id, reason, status = 'retired') {
+  // Text only, checked before anything changes: anything else could carry a value past redaction into the files.
+  if (typeof id !== 'string') throw new Error('"id" must be a rule id such as "r3"');
+  if (reason != null && typeof reason !== 'string') throw new Error('"reason" must be text');
   const rule = store.rules.find((r) => r.id === id && r.status === 'active');
   if (!rule) throw new Error(`no active rule ${id}`);
   rule.status = status;

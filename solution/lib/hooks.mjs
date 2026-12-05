@@ -1,11 +1,12 @@
 // Hook handlers. Each takes Claude Code's hook input and returns the JSON to print (or null).
 // Everything fails open: a bug here must never stop the person's session.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
   load, save, renderViews, retireRule, addRule, active, loadState, saveState, redact, isProjectWide, renderRule, forbidden, similarity, git,
-  appendHistory, bannedCommands, envScanIncomplete, defaultBranch, describeUntil, repoTop,
+  appendHistory, bannedCommands, envScanIncomplete, defaultBranch, describeUntil, repoTop, governs,
 } from './store.mjs';
 import {
   untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, bashRemovedSources, bashCopySources, CONDITIONAL,
@@ -20,15 +21,17 @@ const NSIT = /\s/.test(NSIT_PATH) ? `"${NSIT_PATH}"` : NSIT_PATH;
 
 // ---------- per-session scratch state (not kept between sessions) ----------
 
-function sessionFile(id) {
-  return path.join(os.tmpdir(), 'nsit-sessions', `${String(id || 'none').replace(/[^\w-]/g, '')}.json`);
+// Per session and per store: two stores in one repo (`packages/a`, `packages/b`) each have an `r1`.
+function sessionFile(id, root) {
+  const store = crypto.createHash('sha1').update(path.resolve(root)).digest('hex').slice(0, 8);
+  return path.join(os.tmpdir(), 'nsit-sessions', `${String(id || 'none').replace(/[^\w-]/g, '')}-${store}.json`);
 }
-function loadSession(id) {
-  try { return JSON.parse(fs.readFileSync(sessionFile(id), 'utf8')); } catch { return { shown: [], failures: [] }; }
+function loadSession(id, root) {
+  try { return JSON.parse(fs.readFileSync(sessionFile(id, root), 'utf8')); } catch { return { shown: [], failures: [] }; }
 }
-function saveSession(id, s) {
-  fs.mkdirSync(path.dirname(sessionFile(id)), { recursive: true });
-  fs.writeFileSync(sessionFile(id), JSON.stringify(s));
+function saveSession(id, s, root) {
+  fs.mkdirSync(path.dirname(sessionFile(id, root)), { recursive: true });
+  fs.writeFileSync(sessionFile(id, root), JSON.stringify(s));
 }
 
 // Rule health: when each rule was last brought up or blocked something.
@@ -207,7 +210,7 @@ export function userPrompt(input, root) {
     parts.push('never-say-it-twice: this message may hold a decision, rule, correction or reason that should outlast this task. If it does, record it now with nsit add (why, source, and scope/until when they fit). If it is only about this one task, ignore this note.');
   }
   // Rules meant for a kind of task, or for a folder the task names: bring them up only then.
-  const session = loadSession(input.session_id);
+  const session = loadSession(input.session_id, root);
   const lower = prompt.toLowerCase();
   const promptWords = new Set(lower.split(/[^a-z0-9_-]+/).filter(Boolean));
   const due = active(store).filter((r) => !session.shown.includes(r.id) && (
@@ -227,7 +230,7 @@ export function userPrompt(input, root) {
     saveState(root, state);
     parts.push(`never-say-it-twice: rules for this kind of task:\n${due.map((r) => `- ${renderRule(r)}`).join('\n')}`);
     session.shown.push(...due.map((r) => r.id));
-    saveSession(input.session_id, session);
+    saveSession(input.session_id, session, root);
   }
   return parts.length ? context('UserPromptSubmit', parts.join('\n\n')) : null;
 }
@@ -304,10 +307,12 @@ function namedIn(rule, c) {
 const NEGATED = /\b(never|don'?t|do not|must not|mustn'?t|no|not|avoid|stop)\b/;
 // A scope command the text recommends ("…; use pnpm install"): named, with no negation before it in its clause.
 const recommends = (rule, c) => { const n = namedIn(rule, c); return Boolean(n && !NEGATED.test(n.before)); };
+// Only where the negation governs the command itself ("Never run `git push`"), not a condition before it
+// ("Never push directly to main with `git push`" limits pushes, it doesn't ban them).
 function bannedWhole(rule, command) {
   return rule.scope.commands.filter((c) => {
     const n = namedIn(rule, c);
-    return n && NEGATED.test(n.before) && !n.after.trim() && commandMatches(command, [c]);
+    return n && governs(n.before) && !n.after.trim() && commandMatches(command, [c]);
   });
 }
 
@@ -411,7 +416,7 @@ export function preTool(input, root) {
   // 1c. A command the plugin saw fail in several sessions, or one a "never …" rule is about: stop the first
   // try in a session and say why. A second try goes through (the environment may be fixed, or the rule followed).
   // (Lessons like "migrate before seeding" are only brought up, in step 3: they may already be followed.)
-  const session = loadSession(input.session_id);
+  const session = loadSession(input.session_id, root);
   if (command !== null && !store.corrupt) {
     // Stopped once in an earlier session and run again anyway, now again after this session's stop: reminding
     // does not work, so the command the rule names is blocked from now on. Only a command the rule bans whole
@@ -437,7 +442,7 @@ export function preTool(input, root) {
     if (stop) {
       session.lessonsShown = [...(session.lessonsShown || []), stop.id];
       session.shown = [...new Set([...session.shown, stop.id])];
-      saveSession(input.session_id, session);
+      saveSession(input.session_id, session, root);
       markUsed(state, [stop], 'blocked');
       state.usage[stop.id].stoppedIn ??= state.sessions;
       saveState(root, state);
@@ -493,7 +498,7 @@ export function preTool(input, root) {
   }
   if (reminder) {
     session.reminded = [...(session.reminded || []), reminder.key];
-    saveSession(input.session_id, session);
+    saveSession(input.session_id, session, root);
     return context('PreToolUse', `never-say-it-twice: careful, ${reminder.where} says: "${reminder.line}". Make sure this follows it; if it doesn't, stop and do it the way the rule says.`);
   }
 
@@ -504,7 +509,7 @@ export function preTool(input, root) {
     !endsNow(r));
   if (due.length) {
     session.shown.push(...due.map((r) => r.id));
-    saveSession(input.session_id, session);
+    saveSession(input.session_id, session, root);
     markUsed(state, due, 'shown');
     saveState(root, state);
     return context('PreToolUse', `never-say-it-twice: rules for ${file ? `\`${file}\`` : 'this command'}:\n${due.map((r) => `- ${renderRule(r)}`).join('\n')}`);
@@ -682,9 +687,9 @@ export function postToolFailure(input, root) {
   if (envScanIncomplete(root)) return note;
   const dir = packageDir(root, input.cwd, command);
   if (dir === null) return null;
-  const session = loadSession(input.session_id);
+  const session = loadSession(input.session_id, root);
   session.failures = [...(session.failures || []).slice(-4), { main, kind, dir }]; // the name only: never the arguments
-  saveSession(input.session_id, session);
+  saveSession(input.session_id, session, root);
   const state = loadState(root);
   const f = (state.failures[failureKey(root, main, kind, dir)] ||= { command: main, kind, ...(dir && { dir }), sessions: [] });
   if (!f.sessions.includes(input.session_id)) f.sessions = [...f.sessions, input.session_id].slice(-5);
@@ -702,7 +707,7 @@ export function postTool(input, root) {
   if (!command || isOwnCommand(command)) return null;
   const parts = [];
   let systemMessage;
-  const session = loadSession(input.session_id);
+  const session = loadSession(input.session_id, root);
   const failures = session.failures || [];
   // A lesson the plugin learned by itself ("`npm start` fails here") whose command now works is retired:
   // the project changed, and stopping it every session would be wrong from now on.
@@ -737,7 +742,7 @@ export function postTool(input, root) {
       if (f && main !== related.main) { f.fix = main; saveState(root, state); }
       parts.push(`never-say-it-twice: \`${command.slice(0, 120)}\` worked after \`${related.main}\` failed (${related.kind}). If this is how the project really works, record the lesson now (nsit add, "kind":"lesson", "why": what went wrong in your own words, not the raw error; "replaces_line" if an instruction said otherwise).`);
       session.failures = failures.filter((f) => f !== related);
-      saveSession(input.session_id, session);
+      saveSession(input.session_id, session, root);
     }
   }
   if (GIT_STATE_CHANGE.test(command)) {

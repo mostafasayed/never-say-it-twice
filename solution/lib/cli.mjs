@@ -123,6 +123,7 @@ async function main() {
       }
       const files = listed.split('\n').filter(Boolean);
       let broken = 0;
+      const skipped = new Set();
       for (const r of checked) {
         const inScope = (x) => !x.startsWith('.claude/') && !['CLAUDE.md', 'AGENTS.md'].includes(path.basename(x)) &&
           (!r.check.paths.length || checks.pathMatches(x, r.check.paths)) && !(r.check.exclude && checks.pathMatches(x, r.check.exclude));
@@ -130,7 +131,7 @@ async function main() {
           let text = '';
           try {
             const full = path.join(root, f);
-            if (fs.statSync(full).size > 1_000_000) continue;
+            if (fs.statSync(full).size > 50_000_000) { skipped.add(f); continue; } // too big to read: said, not passed
             text = fs.readFileSync(full, 'utf8');
           } catch { continue; }
           text.split('\n').forEach((line, i) => {
@@ -142,7 +143,8 @@ async function main() {
         }
       }
       console.log(checked.length ? (broken ? `${broken} place${broken > 1 ? 's' : ''} break a checked rule.` : `All ${checked.length} checked rule${checked.length > 1 ? 's' : ''} pass.`) : 'No rule has a check yet.');
-      process.exitCode = broken ? 1 : 0;
+      if (skipped.size) console.log(`Not checked (over 50 MB): ${[...skipped].join(', ')}.`);
+      process.exitCode = broken ? 1 : skipped.size ? 2 : 0;
       return;
     }
     case 'replay': {

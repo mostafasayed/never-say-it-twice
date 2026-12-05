@@ -300,7 +300,8 @@ function uniqueIds(store) {
 export function load(root) {
   const file = path.join(root, STORE_DIR, 'rules.json');
   if (!fs.existsSync(file)) return emptyStore();
-  const text = fs.readFileSync(file, 'utf8');
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return { ...emptyStore(), corrupt: path.join(STORE_DIR, 'rules.json') }; } // unreadable: never overwritten
   try {
     const data = JSON.parse(text);
     if (!Array.isArray(data.rules)) throw new Error('no rules array');
@@ -588,8 +589,13 @@ export function bannedCommands(text, extra) {
   text = String(text).replace(WHOLE_PROJECT, ' ');
   const avoided = [...stances(text, extra)].filter(([, side]) => side < 0).map(([t]) => t);
   const parts = clauses(text).map((c) => c.toLowerCase().replace(/`/g, '').trim());
-  return avoided.filter((t) => parts.some((c) => c === t || c.endsWith(` ${t}`)));
+  return avoided.filter((t) => parts.some((c) => (c === t || c.endsWith(` ${t}`)) && (c === t || governs(c.slice(0, c.length - t.length)))));
 }
+
+// The words before a tool or command put it under a negation directly: "not ", "never use ", "instead of ",
+// "don't use npm or " (a list). "never push directly to main with " does not: the ban is on something else.
+export const governs = (before) =>
+  /(^|\b)(never|not|don'?t|do not|must not|mustn'?t|no|avoid|stop|instead of|rather than)\s+((run|use|call|execute|invoke|using)\s+)?([\w.@/-]+\s+(or|and|nor)\s+)*$/i.test(before);
 
 // How two instructions relate: they take opposite sides on something, or the same side on everything they share.
 // `loose`: one saying all the other says on the same side counts as the same ("Always use pnpm" and

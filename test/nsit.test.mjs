@@ -1631,3 +1631,11 @@ test('post-Fable: package stores keep separate counters with no path in them; de
   fs.writeFileSync(path.join(p.dir, '.claude/nsit/rules.json'), '{"rules": [');
   assert.throws(() => p.run(['verify']), (err) => err.status === 2 && /cannot be read/.test(err.stdout));
 });
+
+test('post-Fable: a ban on pushing to main never becomes a ban on every push', () => {
+  const p = project();
+  add(p, { text: 'Never push directly to main with `git push`', why: 'PRs only', scope: { commands: ['git push'] } });
+  const run = (sid) => decision(p.hook('pre-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'git push origin feature/cart' } }));
+  for (const sid of [`sw-a-${RUN}`, `sw-b-${RUN}`]) { p.hook('session-start', { source: 'startup' }); run(sid); run(sid); }
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].enforce, undefined);
+});

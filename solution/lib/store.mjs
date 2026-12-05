@@ -76,6 +76,7 @@ const SECRET_PATTERNS = [
   /hooks\.slack\.com\/services\/\S+/g,
   /\bBasic [A-Za-z0-9+/=]{12,}/g,
   /(?<=\s-u\s?)[^\s:]+:\S+/g, // curl -u user:pass
+  /(?<=--user[= ]["']?)[^\s"':]+:[^\s"']+/g, // curl --user user:pass
   /(?<=--(?:token|password|secret|api-key|apikey)[= ])\S+/gi,
   /(?<=\bmysql\b.*\s-p)\S{4,}/g,
 ];
@@ -125,11 +126,20 @@ function envFiles(root) {
   };
   walk(root);
   // A project inside a bigger repo (`packages/api` in a monorepo) also uses the .env files above it, up to the repo top.
-  for (let d = path.resolve(root); !fs.existsSync(path.join(d, '.git')) && path.dirname(d) !== d && d !== os.homedir();) {
+  // Only inside a repo: a standalone folder has no business with its parents' files.
+  const top = repoTop(root);
+  for (let d = path.resolve(root); top && d !== top && path.dirname(d) !== d;) {
     d = path.dirname(d);
     try { for (const e of fs.readdirSync(d, { withFileTypes: true })) if ((e.isFile() || e.isSymbolicLink()) && isEnvFile(e.name)) found.push(path.join(d, e.name)); } catch { break; }
   }
   return found;
+}
+// The folder holding `.git` (a folder, or a worktree's file) at or above `dir`, or null outside git. No git process.
+export function repoTop(dir) {
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    if (path.dirname(d) === d) return null;
+  }
 }
 const isEnvFile = (name) => /^\.env(\..+)?$|^\.envrc$|.\.env$/.test(name) && !/(example|sample|template|dist|defaults)(\.env)?$/.test(name);
 
@@ -802,13 +812,15 @@ export function instructionFiles(root) {
   try {
     for (const f of fs.readdirSync(path.join(root, '.claude', 'rules'))) if (f.endsWith('.md')) files.add(`.claude/rules/${f}`);
   } catch { /* no rules folder */ }
-  // One file under two names (`CLAUDE.md` a symlink to `AGENTS.md`) is read once.
+  // One file under two names in one folder (`CLAUDE.md` a symlink to `AGENTS.md`) is read once. The same policy linked
+  // into two packages stays in both: each applies it to its own folder.
   const seen = new Set();
   return [...files].filter((f) => !f.includes('node_modules/') && fs.existsSync(path.join(root, f))).sort().filter((f) => {
     let real = f;
     try { real = fs.realpathSync(path.join(root, f)); } catch { /* keep */ }
-    if (seen.has(real)) return false;
-    seen.add(real);
+    const key = `${path.dirname(f)}\0${real}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
     return true;
   });
 }

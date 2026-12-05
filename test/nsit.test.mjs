@@ -1594,3 +1594,25 @@ test('post-Fable: help output is no fix; a symlinked CLAUDE.md is one file; a fi
   p.sh('commit', '-qam', 'ts');
   assert.match(ctx(p.hook('session-start', { source: 'startup' })), /src\/\*\*\/\*\.js` matches no file/);
 });
+
+test('post-Fable: curl --user, package stores keep their own failure counts, piped fixes, unstaged renames', () => {
+  const p = project({ 'packages/a/package.json': '{"scripts":{"dev":"vite"}}', 'packages/b/package.json': '{"scripts":{}}', 'src/a.js': 'x' });
+  add(p, { text: 'Call the CI API with curl', why: 'curl --user ci:orchard-lantern' });
+  assert.ok(!keptFiles(p).includes('orchard-lantern'));
+  const hookIn = (pkg, event, input) => {
+    const dir = path.join(p.dir, pkg);
+    const out = execFileSync('node', [NSIT, 'hook', event], { cwd: dir, encoding: 'utf8', input: JSON.stringify({ cwd: dir, ...input }), env: { ...process.env, CLAUDE_PROJECT_DIR: dir } });
+    return out ? JSON.parse(out) : null;
+  };
+  const missing = { tool_name: 'Bash', tool_input: { command: 'npm start' }, error: 'npm error Missing script: "start"' };
+  hookIn('packages/a', 'post-tool-failure', { session_id: `su-a-${RUN}`, ...missing });
+  hookIn('packages/a', 'post-tool', { session_id: `su-a-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm run dev' } });
+  const b = hookIn('packages/b', 'post-tool-failure', { session_id: `su-b-${RUN}`, ...missing });
+  assert.doesNotMatch(b.systemMessage || '', /learned/, 'package b has its own evidence');
+  const sid = `su-c-${RUN}`;
+  p.hook('post-tool-failure', { session_id: sid, ...missing });
+  assert.equal(p.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm run dev 2>&1 | tee dev.log' } }), null);
+  add(p, { text: 'Keep JS files small', why: 'review', scope: { paths: ['src/**/*.js'] } });
+  fs.renameSync(path.join(p.dir, 'src/a.js'), path.join(p.dir, 'src/a.ts'));
+  assert.match(ctx(p.hook('session-start', { source: 'startup' })), /src\/\*\*\/\*\.js` matches no file/);
+});

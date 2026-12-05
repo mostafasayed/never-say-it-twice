@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   load, save, renderViews, retireRule, addRule, active, loadState, saveState, redact, isProjectWide, renderRule, forbidden, similarity, git,
-  appendHistory, bannedCommands, envScanIncomplete, defaultBranch, describeUntil,
+  appendHistory, bannedCommands, envScanIncomplete, defaultBranch, describeUntil, repoTop,
 } from './store.mjs';
 import {
   untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, bashRemovedSources, bashCopySources, CONDITIONAL,
@@ -603,7 +603,12 @@ export function commandName(segment) {
   return out.join(' ') || words[0].slice(0, 40).replace(/[^\w.-]/g, '');
 }
 
-const failureKey = (main, kind, dir = '') => `${dir ? `${dir}:` : ''}${main}|${kind}`;
+// Keyed by the store's folder in the repo too: package stores (`packages/a`, `packages/b`) share one state file but not evidence.
+const failureKey = (root, main, kind, dir = '') => {
+  const top = repoTop(root);
+  const ns = top ? path.relative(top, root).split(path.sep).join('/') : '';
+  return `${ns ? `${ns}#` : ''}${dir ? `${dir}:` : ''}${main}|${kind}`;
+};
 
 // The package a command ran in (`cd packages/api && npm start` -> packages/api): the nearest folder with its own
 // manifest. A missing script there says nothing about packages/web. '' for the project root.
@@ -625,7 +630,7 @@ function packageDir(root, cwd, command) {
 
 // The same command failing in separate sessions becomes a lesson without anyone asking.
 function learnFromRepeatedFailure(root, state, main, kind, dir) {
-  const f = state.failures[failureKey(main, kind, dir)];
+  const f = state.failures[failureKey(root, main, kind, dir)];
   if (!f || f.lesson || f.sessions.length < 2) return null;
   // A bare program (`python`, its module or arguments dropped) is only learned when the program itself is missing:
   // otherwise one failing use would stop every other one.
@@ -686,7 +691,7 @@ export function postToolFailure(input, root) {
   session.failures = [...(session.failures || []).slice(-4), { main, kind, dir }]; // the name only: never the arguments
   saveSession(input.session_id, session);
   const state = loadState(root);
-  const f = (state.failures[failureKey(main, kind, dir)] ||= { command: main, kind, ...(dir && { dir }), sessions: [] });
+  const f = (state.failures[failureKey(root, main, kind, dir)] ||= { command: main, kind, ...(dir && { dir }), sessions: [] });
   if (!f.sessions.includes(input.session_id)) f.sessions = [...f.sessions, input.session_id].slice(-5);
   const lesson = learnFromRepeatedFailure(root, state, main, kind, dir);
   saveState(root, state);
@@ -725,7 +730,7 @@ export function postTool(input, root) {
     }
   }
   // `npm run dev || true` succeeds whether or not `npm run dev` did: no proof of a fix.
-  if (failures.length && !/\|\|/.test(command) && !/\s(--help|-h|--version)\b/.test(command) && !input.tool_input?.run_in_background) {
+  if (failures.length && !/[;|\n]/.test(command) && !/\s(--help|-h|--version)\b/.test(command) && !input.tool_input?.run_in_background) {
     const main = mainCommand(command, root);
     const here = packageDir(root, input.cwd, command);
     // A fix is a real command from the same tool or script family, in the same package, not `cat build.log`.
@@ -733,7 +738,7 @@ export function postTool(input, root) {
       failures.find((f) => f.main && f.main !== main && (f.dir || '') === here && doesSameJob(f.main, main));
     if (related) {
       const state = loadState(root);
-      const f = related.main && state.failures[failureKey(related.main, related.kind, related.dir)];
+      const f = related.main && state.failures[failureKey(root, related.main, related.kind, related.dir)];
       if (f && main !== related.main) { f.fix = main; saveState(root, state); }
       parts.push(`never-say-it-twice: \`${command.slice(0, 120)}\` worked after \`${related.main}\` failed (${related.kind}). If this is how the project really works, record the lesson now (nsit add, "kind":"lesson", "why": what went wrong in your own words, not the raw error; "replaces_line" if an instruction said otherwise).`);
       session.failures = failures.filter((f) => f !== related);

@@ -298,7 +298,10 @@ export function scanInstructions(root) {
 
 function projectFiles(root) {
   const out = git(['ls-files', '--cached', '--others', '--exclude-standard'], root);
-  return out ? out.split('\n').filter(Boolean) : null;
+  if (!out) return null;
+  // A file renamed or deleted but not staged yet is still in the index: it is gone all the same.
+  const deleted = new Set((git(['ls-files', '--deleted'], root) || '').split('\n').filter(Boolean));
+  return out.split('\n').filter((f) => f && !deleted.has(f));
 }
 
 // A rule's paths (scope, enforce, check) that match no file any more: the folder moved

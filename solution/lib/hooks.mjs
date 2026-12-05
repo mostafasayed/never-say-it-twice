@@ -396,7 +396,10 @@ export function preTool(input, root) {
     // Not a task rule (keywords): breaking it outside that task is no proof it was ignored.
     for (const r of rules.filter((x) => !x.enforce && !x.autoLearned && !x.scope.keywords.length && seenBefore(x))) {
       if (!commandHere(r, command, cwdRel)) continue;
-      const banned = bannedCommands(r.text).filter((c) => commandMatches(command, [c]));
+      // A rule scoped to some commands ("Use pnpm, not npm" for `npm publish`) is enforced for those only, not all of npm.
+      const tools = bannedCommands(r.text);
+      const forms = r.scope.commands.length ? r.scope.commands.filter((c) => tools.some((t) => commandMatches(c, [t]))) : tools;
+      const banned = forms.filter((c) => commandMatches(command, [c]));
       if (!banned.length || endsNow(r)) continue;
       r.enforce = { commands: banned, paths: [] };
       save(root, store);

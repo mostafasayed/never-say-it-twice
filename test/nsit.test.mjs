@@ -1404,3 +1404,14 @@ test('nineteenth review: failures in a scratch folder outside the project teach 
   assert.equal(nb({ edit_mode: 'insert', new_source: 'import legacy_api' }), 'deny');
   assert.notEqual(nb({ cell_id: 'c1', new_source: 'import pandas' }), 'deny');
 });
+
+test('nineteenth review: a command-scoped rule is escalated only for its commands', () => {
+  const p = project();
+  add(p, { text: 'Use pnpm, not npm', why: 'the registry token is set up for pnpm', scope: { commands: ['npm publish', 'pnpm publish'] } });
+  p.hook('pre-tool', { session_id: `s19-d-${RUN}`, tool_name: 'Bash', tool_input: { command: 'pnpm publish' } });
+  p.hook('session-start', { source: 'startup' });
+  const bash = (command) => decision(p.hook('pre-tool', { session_id: `s19-e-${RUN}-${command}`, tool_name: 'Bash', tool_input: { command } }));
+  assert.notEqual(bash('npm test'), 'deny');
+  assert.equal(bash('npm publish'), 'deny');
+  assert.deepEqual(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].enforce.commands, ['npm publish']);
+});

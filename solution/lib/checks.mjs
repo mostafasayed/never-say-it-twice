@@ -3,7 +3,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { WHOLE_PROJECT, git, defaultBranch, active, backticked, clauses, instructionFiles, isManagedFile, similarity, relation, projectWords, MARK_START, MARK_END } from './store.mjs';
+import { WHOLE_PROJECT, TOOL_WORDS, today, git, defaultBranch, active, backticked, clauses, instructionFiles, isManagedFile, similarity, relation, projectWords, MARK_START, MARK_END } from './store.mjs';
 
 // ---------- end conditions ----------
 
@@ -34,7 +34,7 @@ function branchMerged(root, branch, opts = {}) {
   // Measured from where that copy was when the rule was made (it may have been ahead of local main then).
   const upstream = !opts.base && opts.upstreamAtCreation && git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], root);
   // A tip already in either copy when the rule was made (a fresh branch) is not "merged" when local main catches up.
-  const baselines = [opts.baseAtCreation, opts.upstreamAtCreation].filter(Boolean);
+  const baselines = [opts.baseAtCreation, opts.upstreamAtCreation, opts.seenAt].filter(Boolean);
   return mergedInto(root, branch, base, { ...opts, baselines }) ||
     Boolean(upstream && mergedInto(root, branch, `origin/${base}`, { ...opts, baselines, baseAtCreation: opts.upstreamAtCreation }));
 }
@@ -76,7 +76,7 @@ export function untilMet(root, until) {
   if (!until) return null;
   const v = until.value;
   switch (until.type) {
-    case 'date': return new Date().toISOString().slice(0, 10) >= v ? `the date ${v} has come` : null;
+    case 'date': return today() >= v ? `the date ${v} has come` : null;
     case 'file-exists': return fs.existsSync(path.join(root, v)) ? `\`${v}\` now exists` : null;
     case 'file-missing': return fs.existsSync(path.join(root, v)) ? null : `\`${v}\` is gone`;
     case 'tag': {
@@ -90,7 +90,7 @@ export function untilMet(root, until) {
       const tag = tags.find((t) => versionAtLeast(t, v));
       return tag ? `release tag \`${tag}\` exists` : null;
     }
-    case 'branch-merged': return branchMerged(root, v, until) ? `branch \`${v}\` was merged` : null;
+    case 'branch-merged': return !until.pending && branchMerged(root, v, until) ? `branch \`${v}\` was merged` : null; // pending: not made yet
     default: return null;
   }
 }
@@ -169,9 +169,12 @@ export function staleReason(root, token, fileDir, ctx) {
     const viaRun = run[1].endsWith('run');
     if (pm === 'bun' && !viaRun) return null; // `bun test` is bun's own runner
     if (!viaRun && PM_BUILTINS.has(script) && !['test', 't', 'start'].includes(script)) return null;
-    const scripts = nearestPackageScripts(root, fileDir);
+    // `pnpm vitest run`, `yarn tsc`: a bare pnpm/yarn word can be a package's binary, not a script.
+    if (!viaRun && pm !== 'npm' && (ctx.deps?.has(script) || TOOL_WORDS.has(script) || fs.existsSync(path.join(root, 'node_modules', '.bin', script)))) return null;
     const name = script === 't' ? 'test' : script;
-    if (scripts && !(name in scripts)) return `there is no \`${name}\` script in package.json`;
+    // The script may live in a package the line names ("run `pnpm dev` in `apps/web`").
+    const has = (dir) => { const scripts = nearestPackageScripts(root, dir); return !scripts || name in scripts; };
+    if (!has(fileDir) && !(ctx.dirs || []).some((d) => has(path.join(root, d)))) return `there is no \`${name}\` script in package.json`;
     return null;
   }
   const make = token.match(/^make\s+([\w.-]+)/);
@@ -221,7 +224,10 @@ export function scanInstructions(root) {
       if (/^\s*```/.test(line)) inFence = !inFence;
       if (inBlock || inFence || !line.trim()) return;
       const where = `${file}:${i + 1}`;
-      const lineCtx = { ...ctx, line, lineMentions: (pm) => new RegExp(`\\b${pm}\\b`).test(line) };
+      // Package folders the line names, backticked or not (`apps/web`): their scripts count too.
+      const dirs = [...new Set([...backticked(line), ...(line.match(/[\w.-]+\/[\w./-]*/g) || [])].map((t) => t.replace(/\/+$/, '')))]
+        .filter((t) => !t.startsWith('.') && fs.existsSync(path.join(root, t, 'package.json')));
+      const lineCtx = { ...ctx, line, dirs, lineMentions: (pm) => new RegExp(`\\b${pm}\\b`).test(line) };
       // "`e2e/` was removed in phase 9": the line already says the path is gone.
       const saysGone = SAYS_GONE.test(line);
       for (const token of saysGone ? [] : backticked(line).filter((t) => !rejected(line, t))) {
@@ -297,7 +303,7 @@ function scopeGone(root, rule, files) {
 
 // Rules in the store whose anchors (backticked paths, scripts, the paths they apply to) no longer exist.
 export function staleRules(root, store) {
-  const ctx = { pm: packageManager(root), targets: makeTargets(root), files: trackedFiles(root), allFiles: projectFiles(root), lineMentions: () => true };
+  const ctx = { pm: packageManager(root), targets: makeTargets(root), files: trackedFiles(root), allFiles: projectFiles(root), deps: projectWords(root), lineMentions: () => true };
   const out = [];
   for (const r of active(store)) {
     let reason = null;

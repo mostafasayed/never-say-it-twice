@@ -229,7 +229,7 @@ test('extension: a command failing in two sessions becomes a lesson by itself, w
   p.hook('post-tool', { session_id: `s-a-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm run dev' } });
   const out = fail(`s-b-${RUN}`);
   assert.match(out.systemMessage, /learned from a repeated failure: Use `npm run dev` instead of `npm start`/);
-  assert.match(p.run(['list']), /Use `npm run dev` instead of `npm start`\n\s+applies: when running `npm start`/);
+  assert.match(p.run(['list']), /Use `npm run dev` instead of `npm start`\n\s+why: .*\n\s+applies: when running `npm start`/);
   // Next session: the failing command is stopped once, with the lesson; a second try goes through.
   const pre = () => p.hook('pre-tool', { session_id: `s-c-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm start' } });
   assert.equal(decision(pre()), 'deny');
@@ -427,7 +427,7 @@ test('secrets: the error text of a failed command is never kept, only what kind 
   const p = project({ 'package.json': '{"scripts":{}}' });
   const fail = (sid) => p.hook('post-tool-failure', {
     session_id: sid, tool_name: 'Bash', tool_input: { command: 'node scripts/sync.js' },
-    error: `Error: cannot find module './config' while calling https://api.example.com/v1?key=${leaks[0]}\n${leaks[1]}\n${leaks[2]}`,
+    error: `Error: cannot find module 'config-loader' while calling https://api.example.com/v1?key=${leaks[0]}\n${leaks[1]}\n${leaks[2]}`,
   });
   fail(`s-leak-a-${RUN}`);
   const out = fail(`s-leak-b-${RUN}`);
@@ -909,7 +909,8 @@ test('sixth review: an ended "never run" rule stops blocking the first try at on
   fs.writeFileSync(path.join(p.dir, 'release.ready'), '');
   const after = pre();
   assert.notEqual(decision(after), 'deny');
-  assert.doesNotMatch(ctx(after), /release job/, 'not brought up either');
+  assert.doesNotMatch(ctx(after), /rules for/, 'not brought up either');
+  assert.match(ctx(after), /just ended/, 'Claude is told it ended');
   assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].status, 'ended');
 });
 
@@ -1422,4 +1423,74 @@ test('nineteenth review: a command-scoped rule is escalated only for its command
   assert.equal(qbash('npm install'), 'deny');
   assert.equal(qbash('npm publish'), 'deny', 'the other form the rule covers is enforced too');
   assert.notEqual(qbash('npm test'), 'deny');
+});
+
+// ---------- Fable review ----------
+
+test('Fable review: failing tests, type errors and broken imports never become lessons; a lesson whose command works again is retired', () => {
+  const p = project({ 'package.json': '{"scripts":{"test":"jest","build":"webpack","dev":"vite"}}' });
+  const errors = ["Cannot find module './cart' from 'src/cart.test.js'\nTest Suites: 1 failed", "error TS2339: Property 'total' does not exist on type 'Cart'", "Module not found: Can't resolve './a'", 'GET /x 404 Not Found'];
+  for (const sid of [`sf-a-${RUN}`, `sf-b-${RUN}`]) {
+    for (const error of errors) assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm test' }, error }), null);
+  }
+  assert.notEqual(decision(p.hook('pre-tool', { session_id: `sf-c-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm test' } })), 'deny');
+  for (const sid of [`sf-d-${RUN}`, `sf-e-${RUN}`]) {
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm start' }, error: 'npm error Missing script: "start"' });
+  }
+  assert.match(p.run(['list']), /npm start/);
+  p.hook('post-tool', { session_id: `sf-f-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm start' } });
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].status, 'ended');
+});
+
+test('Fable review: .envrc, *.env, short mixed values, JSON and multi-line values are redacted', () => {
+  const p = project({
+    '.env': 'STRIPE=hunter2\nAPP_NAME=shop\nCFG={"k":"innerSecret"}\nCERT="line1secretAAA\nline2secretBBB\nend"\n',
+    'secrets.env': 'X=fromSecretsEnv\n', '.envrc': 'export Y=fromEnvrcFile\n',
+  });
+  add(p, { text: 'Use the shop config', why: 'hunter2 innerSecret line2secretBBB fromSecretsEnv fromEnvrcFile' });
+  const kept = keptFiles(p);
+  for (const s of ['hunter2', 'innerSecret', 'line2secretBBB', 'fromSecretsEnv', 'fromEnvrcFile']) assert.ok(!kept.includes(s), `kept ${s}`);
+  assert.match(kept, /Use the shop config/);
+});
+
+test('Fable review: "pnpm instead of npm" bans npm; pnpm binaries and package-folder scripts are not stale', () => {
+  const p = project({
+    'pnpm-lock.yaml': '', 'package.json': '{"scripts":{},"devDependencies":{"vitest":"1"}}', 'apps/web/package.json': '{"scripts":{"dev":"vite"}}',
+    'CLAUDE.md': '- Run tests with `pnpm vitest run`\n- Run `pnpm dev` in `apps/web`\n',
+  });
+  assert.doesNotMatch(p.run(['check']), /stale/);
+  add(p, { text: 'Use pnpm instead of npm', why: 'pnpm lockfile' });
+  p.hook('session-start', { source: 'startup' });
+  assert.equal(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npm install' } })), 'deny');
+  assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npm --version' } })), 'deny');
+});
+
+test('Fable review: a command-scoped never-rule run again after an earlier stop is enforced', () => {
+  const p = project();
+  add(p, { text: 'Never run prisma migrate reset', why: 'it wipes the shared dev database', scope: { commands: ['prisma migrate reset'] } });
+  const run = (sid) => decision(p.hook('pre-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npx prisma migrate reset' } }));
+  p.hook('session-start', { source: 'startup' });
+  assert.equal(run(`sg-a-${RUN}`), 'deny');
+  assert.notEqual(run(`sg-a-${RUN}`), 'deny', 'the retry in the first session goes through');
+  p.hook('session-start', { source: 'startup' });
+  assert.equal(run(`sg-b-${RUN}`), 'deny');
+  assert.equal(run(`sg-b-${RUN}`), 'deny', 'broken again after an earlier stop: now enforced');
+  assert.deepEqual(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].enforce.commands, ['prisma migrate reset']);
+});
+
+test('Fable review: a rule can wait on a branch that is not made yet; it ends only after that branch is merged', () => {
+  const p = project({ 'src/checkout.js': 'x' });
+  const out = add(p, { text: 'Leave the checkout page alone', why: 'redesign', scope: { paths: ['src/checkout.js'] }, until: 'branch-merged:redesign' });
+  assert.match(out, /doesn't exist yet/);
+  fs.writeFileSync(path.join(p.dir, 'README.md'), 'moved on');
+  p.sh('add', '-A');
+  p.sh('commit', '-qm', 'main moves');
+  p.sh('checkout', '-qb', 'redesign');
+  p.hook('post-tool', { tool_name: 'Bash', tool_input: { command: 'git checkout -b redesign' } });
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].status, 'active', 'a fresh branch is not merged');
+  fs.writeFileSync(path.join(p.dir, 'src/checkout.js'), 'new');
+  p.sh('commit', '-qam', 'redesign');
+  p.sh('checkout', '-q', 'main');
+  p.sh('merge', '-q', '--no-ff', '-m', "Merge branch 'redesign'", 'redesign');
+  assert.match(ctx(p.hook('post-tool', { tool_name: 'Bash', tool_input: { command: 'git merge redesign' } })), /just ended/);
 });

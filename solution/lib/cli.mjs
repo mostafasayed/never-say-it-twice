@@ -87,7 +87,7 @@ async function main() {
       for (const r of live) {
         const u = usage[r.id];
         const health = store.isProjectWide(r) ? 'always loaded' : u ? `brought up ${u.shown}×, blocked ${u.blocked}×` : 'not brought up yet';
-        console.log(`${r.id}  ${r.text}\n     applies: ${store.describeScope(r)}${r.until ? ` · ends ${store.describeUntil(r.until)}` : ''}${r.enforce ? ' · enforced' : ''}${r.check ? ' · checked' : ''}${r.stale ? ` · possibly stale: ${r.stale}` : ''} · ${health}`);
+        console.log(`${r.id}  ${r.text}\n     why: ${r.why} · from: ${r.who}, ${r.when}${r.source ? ` (${r.source})` : ''}\n     applies: ${store.describeScope(r)}${r.until ? ` · ends ${store.describeUntil(r.until)}` : ''}${r.enforce ? ' · enforced' : ''}${r.check ? ' · checked' : ''}${r.stale ? ` · possibly stale: ${r.stale}` : ''} · ${health}`);
       }
       const ended = s.rules.filter((r) => r.status !== 'active').slice(-5);
       if (ended.length) console.log(`\nRecently ended:\n${ended.map((r) => `${r.id}  ${r.text} (${r.status}${r.endedBecause ? `: ${r.endedBecause}` : r.supersededBy ? ` by ${r.supersededBy}` : ''})`).join('\n')}`);
@@ -168,7 +168,7 @@ async function main() {
         const now = store.load(root);
         const kept = store.active(now).find((r) => r.id === id);
         if (!kept) return;
-        kept.replays = [...(kept.replays || []), { date: new Date().toISOString().slice(0, 10), task: taskText, changed: result.changed }];
+        kept.replays = [...(kept.replays || []), { date: store.today(), task: taskText, changed: result.changed }];
         store.appendHistory(root, { action: 'replayed', id, task: taskText, changed: result.changed, verdict: result.verdict });
         if (retire && result.changed === false) { // never on an inconclusive replay
           store.retireRule(root, now, id, `replay showed no difference for "${taskText}"`);

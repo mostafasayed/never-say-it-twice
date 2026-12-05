@@ -33,6 +33,12 @@ export function defaultBranch(root) {
 // Outside git, walk up to the folder that already holds the store (or a .claude folder / CLAUDE.md),
 // so `cd sub && nsit add` doesn't start a second store in sub/.
 export function projectRoot(cwd = process.cwd()) {
+  // An existing store wins, from here up to the repo's top: the hooks (given the project folder) and `nsit add`
+  // (run wherever Claude's shell is) then use the same store, even when Claude was started in a subfolder.
+  for (let d = path.resolve(cwd); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, STORE_DIR, 'rules.json'))) return d;
+    if (fs.existsSync(path.join(d, '.git')) || d === os.homedir() || path.dirname(d) === d) break;
+  }
   if (process.env.CLAUDE_PROJECT_DIR) return process.env.CLAUDE_PROJECT_DIR;
   const top = git(['rev-parse', '--show-toplevel'], cwd);
   if (top) return top;
@@ -45,7 +51,8 @@ export function projectRoot(cwd = process.cwd()) {
   return cwd;
 }
 
-export const today = () => new Date().toISOString().slice(0, 10);
+// The local date (`sv` formats as YYYY-MM-DD): a rule made after midnight here is dated today, not yesterday in UTC.
+export const today = () => new Date().toLocaleDateString('sv');
 
 export function whoIsUser(root) {
   return git(['config', 'user.name'], root) || process.env.USER || 'the user';
@@ -99,7 +106,7 @@ const PLAIN_VALUE = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|development|production|
 const SHORT_NUMBER = /^\d{1,7}(\.\d+)*$/;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', 'vendor', '.venv', 'venv', '.next', '.turbo', 'coverage', 'target', '.cache']);
 
-// Every .env* file in the project (subfolders too: `apps/api/.env`), except examples.
+// Every .env file in the project (subfolders too: `apps/api/.env`): `.env*`, `*.env` (`secrets.env`) and `.envrc`, except examples.
 function envFiles(root) {
   const found = [];
   // Any depth (`services/shop/deploy/overlays/local/api/.env`). ponytail: bounded by folder count; past it the scan
@@ -109,7 +116,7 @@ function envFiles(root) {
     let entries = [];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
-      if ((e.isFile() || e.isSymbolicLink()) && /^\.env(\..+)?$/.test(e.name) && !/\.(example|sample|template|dist|defaults)$/.test(e.name)) found.push(path.join(dir, e.name));
+      if ((e.isFile() || e.isSymbolicLink()) && /^\.env(\..+)?$|^\.envrc$|.\.env$/.test(e.name) && !/(example|sample|template|dist|defaults)(\.env)?$/.test(e.name)) found.push(path.join(dir, e.name));
       else if (e.isDirectory() && !e.isSymbolicLink() && !SKIP_DIRS.has(e.name)) {
         if (--budget <= 0) { found.incomplete = true; return; }
         walk(path.join(dir, e.name));
@@ -135,7 +142,8 @@ function envValues(root) {
   for (const file of files) {
     let text = '';
     try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    for (const line of text.split(/\r?\n/)) { // a .env saved on Windows ends its lines with \r\n
+    const lines = text.split(/\r?\n/); // a .env saved on Windows ends its lines with \r\n
+    for (const [i, line] of lines.entries()) {
       const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[=:]\s*(.*)$/);
       if (!m) continue;
       // A quoted value ends at its closing quote (a # inside it is part of it); only an unquoted one has comments.
@@ -145,6 +153,14 @@ function envValues(root) {
       // A quote that doesn't close on this line opens a value over several lines: its first line is still a value.
       const bare = raw.replace(/^["'`]/, '');
       const candidates = quoted ? [quoted[2]] : [bare.replace(/\s+#.*$/, ''), bare.replace(/#.*$/, '').trim()];
+      // The rest of a value over several lines (a quote not closed on its own line): every line of it.
+      const open = !quoted && raw.match(/^(["'`])/)?.[1];
+      for (let j = i + 1; open && j < lines.length; j++) {
+        candidates.push(lines[j].split(open)[0].trim());
+        if (lines[j].includes(open)) break;
+      }
+      // Quoted strings inside a value (`CFG={"key":"…"}`) can be said on their own.
+      for (const v of [...candidates]) for (const q of v.matchAll(/"([^"]{6,})"|'([^']{6,})'/g)) candidates.push(q[1] ?? q[2]);
       const secretKey = SECRET_NAME.test(m[1]);
       // The password inside a connection string (user, colon, password, @ host) can be said on its own.
       const fromUrl = new Set();
@@ -162,8 +178,11 @@ function envValues(root) {
           (value.length < 8 || PLAIN_VALUE.test(value) ? words : values).add(value);
           continue;
         }
-        // Any other value long enough to be one (`APP_NAME=shop`, `PORT=3000` stay readable).
-        if (value.length >= 8 && !PLAIN_VALUE.test(value) && !SHORT_NUMBER.test(value)) values.add(value);
+        // Any other value long enough to be one (`APP_NAME=shop`, `PORT=3000` stay readable); a shorter one that mixes
+        // letters with digits or symbols (`hunter2`) as a whole word.
+        if (PLAIN_VALUE.test(value) || SHORT_NUMBER.test(value)) continue;
+        if (value.length >= 8) values.add(value);
+        else if (value.length >= 4 && /[a-z]/i.test(value) && /[^a-z]/i.test(value)) words.add(value);
       }
     }
   }
@@ -469,7 +488,7 @@ const matchesGlob = (f, g) => pathMatches(f, [g]);
 // ---------- what a rule is for and against ----------
 
 // Tools a rule can be for or against, besides anything backticked and the project's own dependencies.
-const TOOL_WORDS = new Set(('npm pnpm yarn bun npx pip pipenv poetry uv conda cargo go gradle maven mvn make cmake docker podman ' +
+export const TOOL_WORDS = new Set(('npm pnpm yarn bun npx pip pipenv poetry uv conda cargo go gradle maven mvn make cmake docker podman ' +
   'node deno jest vitest mocha jasmine ava playwright cypress puppeteer pytest unittest rspec prettier eslint biome ' +
   'tslint standard rome black ruff flake8 pylint mypy isort tsc babel swc esbuild webpack vite rollup parcel turbo nx lerna ' +
   'moment dayjs date-fns luxon lodash underscore ramda axios fetch got superagent redux zustand mobx recoil jotai ' +
@@ -506,7 +525,8 @@ export function stances(text, extra = new Set()) {
     const words = (lower.replace(/`[^`]*`/g, ' ').match(/[a-z@][\w.@/-]*/g) || []).filter((w) => TOOL_WORDS.has(w) || extra.has(w));
     for (const t of new Set([...named.filter((n) => n.includes(' ') || TOOL_WORDS.has(n) || extra.has(n) || /[/.]/.test(n)), ...words])) {
       if (out.has(t)) continue;
-      const at = lower.indexOf(t);
+      // As a whole word: `npm` inside "pnpm" is not npm ("Use pnpm instead of npm" is against npm).
+      const at = lower.search(new RegExp(`(?<![\\w@/.-])${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`));
       out.set(t, AGAINST.test(lower.slice(0, at < 0 ? 0 : at)) ? -1 : 1);
     }
   }
@@ -655,9 +675,13 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
     const tip = git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], root) ||
       git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], root);
     if (!tip && git(['rev-parse', '--git-dir'], root)) {
+      // A name close to an existing branch is likely a typo: refused, so the rule can't wait forever on a misspelling.
       const names = [...new Set(branchNames(root))];
       const close = names.filter((b) => b.includes(branch) || branch.includes(b) || editDistance(b, branch) <= Math.max(2, Math.floor(branch.length / 4)));
-      throw new Error(`there is no branch \`${branch}\` (local or origin), so this rule would never end${close.length ? `. Did you mean ${close.slice(0, 3).map((b) => `\`${b}\``).join(' or ')}?` : `. Branches: ${names.slice(0, 8).join(', ') || 'none'}`} Use the exact name, or another "until" type.`);
+      if (close.length) throw new Error(`there is no branch \`${branch}\` (local or origin). Did you mean ${close.slice(0, 3).map((b) => `\`${b}\``).join(' or ')}? Use the exact name, or another "until" type`);
+      // Otherwise the branch isn't made yet ("until the redesign branch is merged", before it exists): kept, and it is
+      // watched from when it first appears.
+      until.pending = true;
     }
     // Where the default branch and the branch were when the rule was made: merged means "in it now, but not then".
     // Short SHAs: enough for git, and no long hex string in a file a secret scanner reads.
@@ -696,6 +720,7 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   const seen = globs.filter((g) => files.some((f) => matchesGlob(f, g)));
   if (globs.length) rule.seenPaths = seen;
   const notes = [];
+  if (rule.until?.pending) notes.push(`branch \`${rule.until.value}\` doesn't exist yet: the rule ends once it is created and then merged (check the name with git branch -a)`);
   const replaced = findReplaced(store, input, scope);
   if (input.replaces && !replaced) notes.push(`no active rule ${input.replaces} to replace`);
   if (replaced) {

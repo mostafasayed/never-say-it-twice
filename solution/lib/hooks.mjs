@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   load, save, renderViews, retireRule, addRule, active, loadState, saveState, redact, isProjectWide, renderRule, forbidden, similarity, git,
-  appendHistory, bannedCommands, envScanIncomplete,
+  appendHistory, bannedCommands, envScanIncomplete, defaultBranch, describeUntil,
 } from './store.mjs';
 import {
   untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, bashRemovedSources, bashCopySources, CONDITIONAL,
@@ -36,7 +36,7 @@ function markUsed(state, rules, kind) {
   for (const r of rules) {
     const u = (state.usage[r.id] ||= { shown: 0, blocked: 0 });
     u[kind] += 1;
-    if (kind === 'shown') u.firstShown ??= state.sessions;
+    u.firstShown ??= state.sessions; // seen by Claude: brought up, or stopped
     u.lastSession = state.sessions;
   }
 }
@@ -68,11 +68,21 @@ export function refresh(root) {
   if (store.corrupt) return { store, ended: [], stale: [] };
   if (store.mergedConflict) save(root, store); // both sides of a git conflict, kept
   const ended = [];
+  let seenBranch = false;
   const state = loadState(root);
   for (const rule of active(store)) {
     // Remember where the branch was last seen, so a squash merge followed by deleting it still counts.
     if (rule.until?.type === 'branch-merged') {
       const tip = git(['rev-parse', '--verify', '--quiet', `refs/heads/${rule.until.value}`], root);
+      // A branch that didn't exist when the rule was made, seen for the first time: what is in main now was there before it.
+      const anyTip = tip || git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${rule.until.value}`], root);
+      if (rule.until.pending && anyTip) {
+        const base = defaultBranch(root);
+        rule.until.seenAt = base ? git(['rev-parse', '--verify', '--quiet', base], root)?.slice(0, 12) : undefined;
+        rule.until.tipAtCreation = anyTip.slice(0, 12);
+        delete rule.until.pending;
+        seenBranch = true;
+      }
       if (tip) state.tips = { ...state.tips, [rule.id]: tip.slice(0, 12) };
       rule.until.lastTip = state.tips?.[rule.id];
     }
@@ -89,6 +99,7 @@ export function refresh(root) {
     if (now.length) { rule.seenPaths.push(...now); seenChanged = true; }
   }
   const staleChanges = staleRules(root, store);
+  const newlyStale = staleChanges.filter((x) => x.reason).map((x) => x.rule);
   for (const { rule, reason } of staleChanges) {
     // The reason names paths from the tree (where a file moved to): redacted like everything else that is kept.
     // Not every .env file was read (a huge tree): a path could hold a password redaction misses, so none is named.
@@ -96,9 +107,9 @@ export function refresh(root) {
     else delete rule.stale;
   }
   if (state.tips) saveState(root, state);
-  if (ended.length || staleChanges.length || seenChanged) save(root, store);
+  if (ended.length || staleChanges.length || seenChanged || seenBranch) save(root, store);
   if (store.rules.length) renderViews(root, store);
-  return { store, ended, stale: active(store).filter((r) => r.stale) };
+  return { store, ended, newlyStale, stale: active(store).filter((r) => r.stale) };
 }
 
 const PROTOCOL = () => `# Project memory (never-say-it-twice plugin)
@@ -199,7 +210,8 @@ export function userPrompt(input, root) {
   const lower = prompt.toLowerCase();
   const promptWords = new Set(lower.split(/[^a-z0-9_-]+/).filter(Boolean));
   const due = active(store).filter((r) => !session.shown.includes(r.id) && (
-    r.scope.keywords.some((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(lower)) ||
+    // A whole word (plural too): keyword `ci` is not "circuit".
+    r.scope.keywords.some((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(e?s)?\\b`).test(lower)) ||
     pathWords(r.scope.paths).some((w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, ''))) ||
     // The folder named outright ("what applies in packages/api?"), even when its words are generic.
     // Whole path parts only: `packages/api-client` is not `packages/api`.
@@ -277,6 +289,19 @@ function commandHere(rule, command, cwdRel) {
 }
 
 // "Never …", "Don't …": a rule that forbids, as opposed to one that says what to do first.
+// The rule's commands this call runs that the rule bans whole: named in its text with nothing qualifying them
+// in that clause ("Never run npm install, use pnpm" -> npm install; "Don't use npm for installs" -> none).
+function bannedWhole(rule, command) {
+  const lower = rule.text.toLowerCase().replace(/`/g, '');
+  return rule.scope.commands.filter((c) => {
+    const at = lower.indexOf(c.toLowerCase().replace(/\$$/, ''));
+    return at >= 0 && commandMatches(command, [c]) && !lower.slice(at + c.replace(/\$$/, '').length).split(/[,;.:!?()—–]/)[0].trim();
+  });
+}
+
+// `npm --version`, `npm help`: asking about a tool, not using it. Never blocked or escalated.
+const ASKS_ABOUT = /^\S+\s+(-v|-h|--version|--help|version|help)\s*$/;
+
 // The package a learned lesson is about: its folder, or '' for the project root (not every package under it).
 const lessonDir = (r) => (r.scope.paths[0] || '').replace(/\/\*\*$/, '');
 // A rule applies to this command here. A learned lesson only in its own package; other rules by their folder.
@@ -316,13 +341,14 @@ export function preTool(input, root) {
   const state = loadState(root);
   const bump = (key) => { state.violations[key] = (state.violations[key] || 0) + 1; saveState(root, state); return state.violations[key]; };
   // A rule's end condition may have come since the session started (`touch migration.ready`): end it now, don't block.
-  const endsNow = (r) => endedNow(root, store, r);
+  const endedHere = []; // rules whose end condition came just now: said once, at the end, if nothing else is
+  const endsNow = (r) => endedNow(root, store, r) && endedHere.push(r) > 0;
   const tried = (n) => (n > 1 ? ` It has been tried ${n - 1} time${n > 2 ? 's' : ''} before.` : '');
 
   // 1. Rules recorded with "enforce": blocked every time, except the forms "unless" allows.
   for (const r of rules.filter((x) => x.enforce)) {
     // Each command in a chain on its own: `pnpm e2e --grep smoke && pnpm e2e` still runs the forbidden form.
-    const forbiddenSeg = (s) => commandMatches(s, r.enforce.commands) && !(r.enforce.unless && commandMatches(s, r.enforce.unless));
+    const forbiddenSeg = (s) => !ASKS_ABOUT.test(s) && commandMatches(s, r.enforce.commands) && !(r.enforce.unless && commandMatches(s, r.enforce.unless));
     const segs = command !== null ? commandSegments(command) : [];
     const allowed = r.enforce.unless && (command !== null ? !segs.some(forbiddenSeg) && commandMatches(command, r.enforce.unless) : pathMatches(file, r.enforce.unless));
     if (allowed) continue;
@@ -332,7 +358,7 @@ export function preTool(input, root) {
     const n = bump(r.id);
     markUsed(state, [r], 'blocked');
     saveState(root, state);
-    return deny(`Blocked by never-say-it-twice: this breaks the project rule "${r.text}" (${r.id}). Why: ${r.why.replace(/[.\s]+$/, '')}. From: ${r.who}, ${r.when}.${tried(n)} Follow the rule instead${r.until ? `; it ends ${r.until.type === 'date' ? 'on' : 'when'} ${r.until.value}` : ''}.${r.enforce.unless ? ` Allowed: ${r.enforce.unless.map((u) => `\`${u}\``).join(', ')}.` : ''} If the person explicitly wants an exception, ask them to retire the rule (${NSIT} retire).`);
+    return deny(`Blocked by never-say-it-twice: this breaks the project rule "${r.text}" (${r.id}). Why: ${r.why.replace(/[.\s]+$/, '')}. From: ${r.who}, ${r.when}.${tried(n)} Follow the rule instead${r.until ? `; it ends ${describeUntil(r.until)}` : ''}.${r.enforce.unless ? ` Allowed: ${r.enforce.unless.map((u) => `\`${u}\``).join(', ')}.` : ''} If the person explicitly wants an exception, ask them to retire the rule (${NSIT} retire).`);
   }
 
   // 1b. Rules backed by a check: an edit that adds the forbidden text is blocked.
@@ -371,6 +397,23 @@ export function preTool(input, root) {
   // try in a session and say why. A second try goes through (the environment may be fixed, or the rule followed).
   // (Lessons like "migrate before seeding" are only brought up, in step 3: they may already be followed.)
   const session = loadSession(input.session_id);
+  if (command !== null && !store.corrupt) {
+    // Stopped once in an earlier session and run again anyway, now again after this session's stop: reminding
+    // does not work, so the command the rule names is blocked from now on. Only a command the rule bans whole
+    // ("Never run `npm install`"), not one it limits ("Don't use npm for installs").
+    const again = rules.find((r) => !r.enforce && !r.autoLearned && r.scope.commands.length && PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text) &&
+      (session.lessonsShown || []).includes(r.id) && (state.usage[r.id]?.stoppedIn ?? state.sessions) < state.sessions &&
+      bannedWhole(r, command).length && appliesHere(r, root, input, command, cwdRel) && !endsNow(r));
+    if (again) {
+      again.enforce = { commands: bannedWhole(again, command), paths: [] };
+      save(root, store);
+      renderViews(root, store);
+      appendHistory(root, { action: 'escalated', id: again.id, enforce: again.enforce.commands, reason: 'run again after it was stopped in an earlier session' });
+      markUsed(state, [again], 'blocked');
+      saveState(root, state);
+      return deny(`Blocked by never-say-it-twice: the project rule "${again.text}" (${again.id}) was already stopped in an earlier session and is being broken again, so it is now enforced: ${again.enforce.commands.map((c) => `\`${c}\``).join(', ')} is blocked every time. Why: ${again.why.replace(/[.\s]+$/, '')}. From: ${again.who}, ${again.when}. Do it the way the rule says, and tell the person in one line that ${again.id} is now enforced.`);
+    }
+  }
   if (command !== null) {
     const stop = rules.find((r) => !r.enforce && r.scope.commands.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
       commandMatches(command, r.scope.commands) && appliesHere(r, root, input, command, cwdRel) &&
@@ -380,6 +423,7 @@ export function preTool(input, root) {
       session.shown = [...new Set([...session.shown, stop.id])];
       saveSession(input.session_id, session);
       markUsed(state, [stop], 'blocked');
+      state.usage[stop.id].stoppedIn ??= state.sessions;
       saveState(root, state);
       return deny(stop.autoLearned
         ? `Stopped by never-say-it-twice before it fails again: lesson ${stop.id} says "${stop.text}". Why: ${stop.why}. Do it the way the lesson says. If you have reason to think the command works now, run it again: it won't be stopped a second time this session.`
@@ -399,7 +443,9 @@ export function preTool(input, root) {
       // A rule scoped to some commands ("Use pnpm, not npm" for `npm publish`) is enforced for those only, not all of npm.
       const tools = bannedCommands(r.text);
       const forms = r.scope.commands.length ? r.scope.commands.filter((c) => tools.some((t) => commandMatches(c, [t]))) : tools;
-      const banned = forms.filter((c) => commandMatches(command, [c]));
+      // `npm --version` or `npm help` asks about the tool, it doesn't use it.
+      const asksAbout = commandSegments(command).every((s) => ASKS_ABOUT.test(s) || !forms.some((c) => commandMatches(s, [c])));
+      const banned = asksAbout ? [] : forms.filter((c) => commandMatches(command, [c]));
       if (!banned.length || endsNow(r)) continue;
       r.enforce = { commands: forms, paths: [] }; // every form the rule bans, not only the one broken now
       save(root, store);
@@ -407,7 +453,7 @@ export function preTool(input, root) {
       appendHistory(root, { action: 'escalated', id: r.id, enforce: forms, reason: 'broken after it was given in an earlier session' });
       markUsed(state, [r], 'blocked');
       saveState(root, state);
-      return deny(`Blocked by never-say-it-twice: the project rule "${r.text}" (${r.id}) was given in an earlier session, and this breaks it again. Why: ${r.why.replace(/[.\s]+$/, '')}. From: ${r.who}, ${r.when}. Reminding was not enough, so it is now enforced: ${forms.map((c) => `\`${c}\``).join(', ')} ${forms.length > 1 ? 'are' : 'is'} blocked every time. Do it the way the rule says, and tell the person in one line that ${r.id} is now enforced. If they want an exception, ask them to retire or replace the rule.`);
+      return deny(`Blocked by never-say-it-twice: the project rule "${r.text}" (${r.id}) was given in an earlier session, and this breaks it. Why: ${r.why.replace(/[.\s]+$/, '')}. From: ${r.who}, ${r.when}. Reminding was not enough, so it is now enforced: ${forms.map((c) => `\`${c}\``).join(', ')} ${forms.length > 1 ? 'are' : 'is'} blocked every time. Do it the way the rule says, and tell the person in one line that ${r.id} is now enforced. If they want an exception, ask them to retire or replace the rule.`);
     }
   }
 
@@ -447,29 +493,36 @@ export function preTool(input, root) {
     saveState(root, state);
     return context('PreToolUse', `never-say-it-twice: rules for ${file ? `\`${file}\`` : 'this command'}:\n${due.map((r) => `- ${renderRule(r)}`).join('\n')}`);
   }
+  if (endedHere.length) {
+    return context('PreToolUse', `never-say-it-twice: ${endedHere.map((r) => `${r.id} "${r.text}" just ended (${r.endedBecause}) and no longer applies`).join('; ')}. Tell the person in one line.`);
+  }
   return null;
 }
 
 // ---------- after a Bash command ----------
 
-const GIT_STATE_CHANGE = /\b(git\s+(merge|pull|tag|checkout|switch|rebase|branch\s+-[dD]|reset|cherry-pick|push)|(npm|pnpm|yarn)\s+version|gh\s+pr\s+merge)\b/;
+const GIT_STATE_CHANGE = /\b(git\s+(merge|pull|fetch|tag|checkout|switch|rebase|branch|reset|cherry-pick|push|mv|rm)|(npm|pnpm|yarn)\s+version|gh\s+pr\s+merge)\b/;
 
 // What kind of failure this was, from a fixed list. The error text itself is never kept: it can hold
 // anything (a key in a URL, a token in a header), and redaction can only catch the shapes it knows.
+// First match wins, so the code's own state (failing tests, type errors, lint) is checked before the setup kinds:
+// a test that prints "Cannot find module './cart'" is a failing test, not a missing module in the project.
 const FAILURE_KINDS = [
+  ['tests failed', /\d+ (failed|failing)|tests? failed|\bFAIL\b|Test Suites?:/],
+  ['type error', /error TS\d+|type error|is not assignable/i],
+  ['lint failed', /\d+ problems?|lint(ing)? (error|failed)|eslint/i],
+  // A relative import that doesn't resolve (`./cart`) is the code's state; a missing package (`dotenv`) is setup.
+  ['import error', /cannot find module ['"]\.{0,2}\/|can't resolve|could not resolve ['"]\.{0,2}\/|failed to compile|build failed/i],
   ['auth', /\b(401|403)\b|unauthori[sz]ed|forbidden|authentication|not logged in|login required|permission denied \(publickey\)|invalid (api )?(key|token|credentials)|expired token/i],
   ['network', /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|getaddrinfo|network|could not resolve host|connection (refused|reset|timed out)|socket hang up|\b50[234]\b/i],
   ['timeout', /timed? ?out|ETIMEDOUT|deadline exceeded/i],
   ['killed', /\bkilled\b|SIGKILL|SIGTERM|SIGINT|exit code (130|137|143)\b|interrupted/i],
   ['missing script', /missing script|no script named|script .* not found|unknown script|command ".*" not found/i],
-  ['command not found', /command not found|is not recognized as|not found: \w|no such command|unknown command/i],
+  ['command not found', /command not found|is not recognized as|\bsh: \d+: \S+: not found|no such command|unknown command/i],
   ['module not found', /cannot find module|module not found|modulenotfounderror|no module named|cannot find package|could not resolve/i],
-  ['missing file', /no such file or directory|ENOENT|does not exist|not found/i],
+  ['missing file', /no such file or directory|ENOENT|file not found|cannot open file/i],
   ['database', /relation .* does not exist|no such table|migration|database .* does not exist|P\d{4}\b/i],
-  ['type error', /error TS\d+|type error|is not assignable/i],
   ['syntax error', /syntax ?error|unexpected token|parse error/i],
-  ['tests failed', /\d+ (failed|failing)|tests? failed|\bFAIL\b/],
-  ['lint failed', /\d+ problems?|lint(ing)? (error|failed)|eslint/i],
   ['lockfile', /lockfile|frozen-lockfile|lock file/i],
   ['permission denied', /permission denied|EACCES|EPERM|operation not permitted/i],
   ['already exists', /already exists|EEXIST|address already in use|EADDRINUSE/i],
@@ -633,6 +686,20 @@ export function postTool(input, root) {
   let systemMessage;
   const session = loadSession(input.session_id);
   const failures = session.failures || [];
+  // A lesson the plugin learned by itself ("`npm start` fails here") whose command now works is retired:
+  // the project changed, and stopping it every session would be wrong from now on.
+  if (!/\|\|/.test(command)) {
+    const store = load(root);
+    const worked = mainCommand(command, root, { failed: true });
+    const fixed = worked && !store.corrupt && active(store).filter((r) => r.autoLearned && commandMatches(worked, r.scope.commands) &&
+      appliesHere(r, root, input, command, ''));
+    for (const r of fixed || []) retireRule(root, store, r.id, `\`${worked}\` worked again`, 'ended');
+    if (fixed?.length) {
+      save(root, store);
+      renderViews(root, store);
+      parts.push(`never-say-it-twice: \`${worked}\` works now, so the lesson that stopped it (${fixed.map((r) => r.id).join(', ')}) was retired.`);
+    }
+  }
   // `npm run dev || true` succeeds whether or not `npm run dev` did: no proof of a fix.
   if (failures.length && !/\|\|/.test(command)) {
     const main = mainCommand(command, root);
@@ -650,7 +717,10 @@ export function postTool(input, root) {
     }
   }
   if (GIT_STATE_CHANGE.test(command)) {
-    const { ended } = refresh(root);
+    const { ended, newlyStale } = refresh(root);
+    if (newlyStale.length) {
+      parts.push(`never-say-it-twice: after this, these rules point at something that moved: check them and update them with "replaces" (or retire them):\n${newlyStale.map((r) => `- ${r.id} "${r.text}": ${r.stale}`).join('\n')}`);
+    }
     if (ended.length) {
       parts.push(`never-say-it-twice: these rules just ended and were removed from the instructions:\n${ended.map((r) => `- ${r.id} "${r.text}": ${r.endedBecause}`).join('\n')}\nTell the person in one line.`);
       systemMessage = `never-say-it-twice: rule ended: ${ended.map((r) => `"${r.text}"`).join(', ')}`;

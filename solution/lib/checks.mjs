@@ -152,7 +152,9 @@ export function looksLikePath(t, root) {
 
 function trackedFiles(root) {
   const out = git(['ls-files'], root);
-  return out ? out.split('\n') : [];
+  if (!out) return [];
+  const deleted = new Set((git(['ls-files', '--deleted'], root) || '').split('\n').filter(Boolean)); // removed, not staged yet
+  return out.split('\n').filter((f) => !deleted.has(f));
 }
 
 // Ignored by git, as a file or as a folder (`dist/` in .gitignore only matches a folder, which may not exist yet).

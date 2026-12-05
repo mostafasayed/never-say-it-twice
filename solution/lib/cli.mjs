@@ -107,8 +107,14 @@ async function main() {
     }
     case 'verify': {
       // Rules backed by a check, run over the code: like a lint rule, exits 1 when the code breaks one.
+      const loaded = store.load(root);
+      if (loaded.corrupt) {
+        console.log(`${loaded.corrupt} cannot be read, so no rule was checked: fix the JSON (or the git conflict) first.`);
+        process.exitCode = 2;
+        return;
+      }
       // A rule whose end condition has come is over, even before the next session retires it.
-      const checked = store.active(store.load(root)).filter((r) => r.check && !checks.untilMet(root, r.until));
+      const checked = store.active(loaded).filter((r) => r.check && !checks.untilMet(root, r.until));
       const listed = checked.length ? store.git(['ls-files', '--cached', '--others', '--exclude-standard'], root) : '';
       if (listed === null) {
         console.log('Could not list the project files (git ls-files failed, or this is not a git repository), so nothing was checked.');

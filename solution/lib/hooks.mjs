@@ -603,12 +603,7 @@ export function commandName(segment) {
   return out.join(' ') || words[0].slice(0, 40).replace(/[^\w.-]/g, '');
 }
 
-// Keyed by the store's folder in the repo too: package stores (`packages/a`, `packages/b`) share one state file but not evidence.
-const failureKey = (root, main, kind, dir = '') => {
-  const top = repoTop(root);
-  const ns = top ? path.relative(top, root).split(path.sep).join('/') : '';
-  return `${ns ? `${ns}#` : ''}${dir ? `${dir}:` : ''}${main}|${kind}`;
-};
+const failureKey = (root, main, kind, dir = '') => `${dir ? `${dir}:` : ''}${main}|${kind}`;
 
 // The package a command ran in (`cd packages/api && npm start` -> packages/api): the nearest folder with its own
 // manifest. A missing script there says nothing about packages/web. '' for the project root.

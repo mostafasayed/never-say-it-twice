@@ -28,7 +28,7 @@ Three kinds of places. **In the project**, as plain files you can read, review i
 | `.claude/nsit/.gitattributes` | One line, so `history.jsonl` merges without conflicts. |
 | `CLAUDE.md` (or `AGENTS.md`, see [other agents](#working-with-other-agents-and-branches)) | One managed block (between `never-say-it-twice:start/end` markers) with the project-wide rules. Outdated hand-written lines are removed only through `replaces_line`. |
 | `.claude/rules/nsit-<id>-<slug>.md` | One file per folder rule, with `paths:` frontmatter. |
-| `.git/nsit/state.json` | Counters, not committed: sessions seen, how often each written rule was broken, how often each rule was brought up or blocked, and commands that failed in several sessions (the command and the kind of failure). Outside git: `.claude/nsit/state.json`. |
+| `.git/nsit/state.json` | Counters, not committed: sessions seen, how often each written rule was broken, how often each rule was brought up or blocked, and commands that failed in several sessions (the command and the kind of failure). A second store in the same repo (`packages/api/.claude/nsit`) uses its own `state-<id>.json`. Outside git: `.claude/nsit/state.json`. |
 | `$TMPDIR/nsit-sessions/<session>.json` | Scratch state for one session (rules already shown, recent failures). Not used by later sessions. |
 | `$TMPDIR/nsit-locks/`, `$TMPDIR/nsit-errors.log` | The write lock, and hook errors. The hooks fail open: an error never blocks your session. |
 
@@ -115,7 +115,7 @@ solution/
 
 ```bash
 ./try-plugin ~/some-project      # Claude in that project with only this plugin
-node --test test/*.test.mjs      # 137 tests: each job, each extension, secrets, robustness, and every review finding
+node --test test/*.test.mjs      # 138 tests: each job, each extension, secrets, robustness, and every review finding
 ```
 
 The tests build throwaway git projects and drive the hooks the way Claude Code does. During the build I also ran real headless sessions on a small demo shop, loaded like `try-plugin`. They covered:

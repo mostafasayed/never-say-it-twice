@@ -368,9 +368,13 @@ function commonGitDir(root) {
 
 // Counters live in the shared git folder, so every worktree of a repo adds to the same counts
 // (a failure in two worktrees is two sessions) and they never show up as a change to commit.
+// A second store in the same repo (`packages/api` with its own .claude/nsit) gets its own counters, under an opaque name.
 export function stateFile(root) {
   const common = commonGitDir(root);
-  return common ? path.join(common, 'nsit', 'state.json') : path.join(root, STORE_DIR, 'state.json');
+  if (!common) return path.join(root, STORE_DIR, 'state.json');
+  const top = repoTop(root);
+  const ns = top ? path.relative(top, path.resolve(root)).split(path.sep).join('/') : '';
+  return path.join(common, 'nsit', ns ? `state-${crypto.createHash('sha1').update(ns).digest('hex').slice(0, 12)}.json` : 'state.json');
 }
 
 // Small JSON state that outlives sessions: how often rules were broken, shown and blocked,
@@ -458,7 +462,13 @@ export function backticked(text) {
   return [...String(text).matchAll(/`([^`\n]+)`/g)].map((m) => m[1].trim());
 }
 
-const words = (s) => new Set(String(s).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 2));
+// Memoized: the cleanup scan compares every instruction line with every other one.
+const wordCache = new Map();
+const words = (s) => {
+  let w = wordCache.get(s);
+  if (!w) wordCache.set(s, (w = new Set(String(s).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((x) => x.length > 2))));
+  return w;
+};
 
 export function similarity(a, b) {
   const A = words(a);
@@ -533,7 +543,15 @@ export function projectWords(root) {
 // "in this repo", "for everything", "anywhere": they name the whole project, so they limit nothing.
 export const WHOLE_PROJECT = /\b(for (everything|anything|all)|in (this|the|our) (repo(sitory)?|project|codebase|monorepo|app)|anywhere|everywhere|ever)\b/gi;
 
-export function stances(text, extra = new Set()) {
+const stanceCache = new WeakMap();
+const NO_EXTRA = new Set();
+export function stances(text, extra = NO_EXTRA) {
+  let cache = stanceCache.get(extra);
+  if (!cache) stanceCache.set(extra, (cache = new Map()));
+  if (!cache.has(text)) cache.set(text, stancesOf(text, extra));
+  return cache.get(text);
+}
+function stancesOf(text, extra) {
   const out = new Map();
   text = String(text).replace(WHOLE_PROJECT, ' ');
   // "Don't run `pnpm test` in watch mode in CI" bans one use, not pnpm: a qualified ban takes no side.

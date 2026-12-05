@@ -1616,3 +1616,18 @@ test('post-Fable: curl --user, package stores keep their own failure counts, pip
   fs.renameSync(path.join(p.dir, 'src/a.js'), path.join(p.dir, 'src/a.ts'));
   assert.match(ctx(p.hook('session-start', { source: 'startup' })), /src\/\*\*\/\*\.js` matches no file/);
 });
+
+test('post-Fable: package stores keep separate counters with no path in them; deleted files go stale unstaged; verify fails on a broken store', () => {
+  const p = project({ '.env': 'DB_PASSWORD=devsecret9\n', 'packages/devsecret9/package.json': '{"scripts":{}}', 'schema.json': '{}', 'CLAUDE.md': '- Validate every payload against `schema.json`\n' });
+  const dir = path.join(p.dir, 'packages/devsecret9');
+  execFileSync('node', [NSIT, 'hook', 'post-tool-failure'], { cwd: dir, encoding: 'utf8', input: JSON.stringify({ cwd: dir, session_id: `sv-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm start' }, error: 'npm error Missing script: "start"' }), env: { ...process.env, CLAUDE_PROJECT_DIR: dir } });
+  const nsitDir = path.join(p.dir, '.git/nsit');
+  const states = fs.readdirSync(nsitDir);
+  assert.ok(states.some((f) => /^state-[a-f0-9]{12}\.json$/.test(f)), 'its own counters');
+  assert.ok(!states.map((f) => fs.readFileSync(path.join(nsitDir, f), 'utf8')).join('').includes('devsecret9'));
+  fs.rmSync(path.join(p.dir, 'schema.json'));
+  assert.match(p.run(['check']), /stale .*schema\.json/);
+  add(p, { text: 'No moment', check: { forbid: ["from 'moment'"] } });
+  fs.writeFileSync(path.join(p.dir, '.claude/nsit/rules.json'), '{"rules": [');
+  assert.throws(() => p.run(['verify']), (err) => err.status === 2 && /cannot be read/.test(err.stdout));
+});

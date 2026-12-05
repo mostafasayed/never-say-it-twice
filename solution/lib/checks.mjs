@@ -27,9 +27,15 @@ function packageVersion(root) {
 // Did the branch's work land on the default branch after the rule was made? A merge commit naming it,
 // the branch (or its tip when the rule was made, if the branch was deleted since) now in the default
 // branch, or a squash merge: the same changes applied in one commit.
-function branchMerged(root, branch, { baseAtCreation, tipAtCreation, base: madeOn, lastTip } = {}) {
-  const base = madeOn || defaultBranch(root);
+function branchMerged(root, branch, opts = {}) {
+  const base = opts.base || defaultBranch(root);
   if (!base) return false; // no branch to be merged into: never guess
+  // The fetched copy too: a PR merged on the remote counts once fetched, though local main is behind (no network call).
+  const upstream = !opts.base && git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], root) ? `origin/${base}` : null;
+  return [base, upstream].filter(Boolean).some((b) => mergedInto(root, branch, b, opts));
+}
+
+function mergedInto(root, branch, base, { baseAtCreation, tipAtCreation, lastTip }) {
   const escaped = branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const range = baseAtCreation ? `${baseAtCreation}..${base}` : base;
   const merges = git(['log', range, '--merges', '--format=%s', '-n', '500'], root) || '';
@@ -189,8 +195,9 @@ export function scanInstructions(root) {
   const ctx = { pm: packageManager(root), targets: makeTargets(root), files: trackedFiles(root), deps: projectWords(root) };
   const seen = [];
   for (const file of instructionFiles(root).filter((f) => !isManagedFile(f))) {
-    const lines = fs.readFileSync(path.join(root, file), 'utf8').split('\n');
+    const lines = fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n').split('\n');
     const fileDir = path.dirname(path.join(root, file));
+    const onlyPaths = frontPaths(lines.join('\n').match(/^---\n([\s\S]*?)\n---/)?.[1]);
     let inBlock = false;
     let inFence = false;
     lines.forEach((line, i) => {
@@ -229,7 +236,8 @@ export function scanInstructions(root) {
       if (/^\s*[|#]/.test(line)) return;
       // Only lines that govern the same place: `packages/web/CLAUDE.md` and `packages/api/CLAUDE.md` may say the same thing,
       // each for its own package; the root file and a package file both apply in that package.
-      const folder = ruleDir(file) || '';
+      // A `.claude/rules` file with `paths:` governs that folder only (`packages/api/**` -> packages/api).
+      const folder = ruleDir(file) || (file.startsWith('.claude/rules/') ? (onlyPaths[0] || '').split(/[*?{[]/)[0].replace(/\/+$/, '') : '');
       const overlaps = (s) => !s.folder || !folder || s.folder === folder || folder.startsWith(`${s.folder}/`) || s.folder.startsWith(`${folder}/`);
       const near = seen.filter(overlaps);
       // "…must commit…" and "…must not commit…" are worded alike but disagree: a contradiction, not a duplicate.

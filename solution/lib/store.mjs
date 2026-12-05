@@ -79,8 +79,14 @@ const SECRET_KEY_NAME = String.raw`(?:[A-Za-z0-9]+[_-])*[A-Za-z0-9]*?${SECRET_WO
 // `API_TOKEN=abc123…`, `password: "hunter22"`, `api_key=abcdefghijklmno`: a value, not prose like "password: hashed with bcrypt".
 const KEY_VALUE = new RegExp(String.raw`\b(${SECRET_KEY_NAME}["']?)(\s*[=:]\s*)("[^"]+"|'[^']+'|(?=[^\s,;&]*\d)[^\s,;&]{6,}|[^\s,;&]{8,})`, 'gi');
 const SECRET_NAME = new RegExp(String.raw`(^|[_-])${SECRET_WORD}([_-]|$)|PRIVATE|DATABASE_URL|CONNECTION|CERT`, 'i');
-// An Authorization header's whole value, any scheme (`ApiKey x`), quoted JSON header names too: a known scheme word stays.
-const AUTH_HEADER = /(["']?authorization["']?\s*[:=]\s*["']?)(?:(bearer|basic|token|digest)\s+)?[^"'`\n,;]+/gi;
+// An Authorization or Cookie header's credential, any scheme (`ApiKey x`), quoted JSON header names too. Only a
+// credential-looking value (a known scheme, a digit, or 16+ characters): "Authorization: require a second reviewer" is a rule.
+const AUTH_HEADER = /(["']?(?:proxy-)?(?:authorization|set-cookie|cookie)["']?\s*[:=]\s*["']?)(?:([A-Za-z][\w-]*)\s+)?([^\s"'`,;]+)/gi;
+const authHeader = (m, head, scheme, cred) => {
+  const known = /^(bearer|basic|token|digest)$/i.test(scheme || '');
+  if (!known && !/\d/.test(cred) && cred.length < 16) return m;
+  return `${head}${scheme ? `${scheme} ` : ''}[redacted]`;
+};
 const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:)[^/\s@]+@/gi; // `redis://:pw@host` has no user
 const URL_SECRET_PARAM = /([?&][\w.-]*(?:key|token|secret|sig|signature|password|passwd|pass|auth|code|credential|session)[\w.-]*=)[^&\s#"']+/gi;
 // Values that are never secrets: they would only mangle rules if redacted.
@@ -189,7 +195,7 @@ export function redact(text, root) {
   for (const value of env.values) out = out.split(value).join('[redacted]');
   for (const word of env.words) out = out.replace(new RegExp(`(?<![\\w])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'g'), '[redacted]');
   for (const re of SECRET_PATTERNS) out = out.replace(re, '[redacted]');
-  out = out.replace(AUTH_HEADER, (_, head, scheme) => `${head}${scheme ? `${scheme} ` : ''}[redacted]`);
+  out = out.replace(AUTH_HEADER, authHeader);
   out = out.replace(URL_PASSWORD, '$1[redacted]@');
   out = out.replace(URL_SECRET_PARAM, '$1[redacted]');
   out = out.replace(KEY_VALUE, (_, key, sep) => `${key}${sep}[redacted]`);

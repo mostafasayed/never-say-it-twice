@@ -1195,3 +1195,51 @@ test('twelfth review: compose options, root lessons in packages, brace globs and
   assert.match(check, /contradiction/);
   assert.doesNotMatch(check, /duplicate/);
 });
+
+// ---------- thirteenth review ----------
+
+test('thirteenth review: cookies are redacted; an Authorization rule in plain words is kept', () => {
+  const p = project();
+  add(p, { text: 'Authorization: require a second reviewer for production access', why: 'audit; the old Cookie: sessionid=94b7b732-d80a-462d-a61f-abc123456789 leaked' });
+  const kept = keptFiles(p);
+  assert.ok(!kept.includes('94b7b732'));
+  assert.match(p.read('CLAUDE.md'), /Authorization: require a second reviewer for production access/);
+});
+
+test('thirteenth review: an allowed form in a chain does not let the forbidden form through', () => {
+  const p = project();
+  add(p, { text: 'Never run the whole e2e suite', why: 'it takes an hour', enforce: { commands: ['pnpm e2e'], unless: ['pnpm e2e --grep'] } });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  assert.equal(bash('pnpm e2e --grep smoke && pnpm e2e'), 'deny');
+  assert.notEqual(bash('pnpm e2e --grep smoke'), 'deny');
+});
+
+test('thirteenth review: a branch merged on the fetched origin/main ends the rule though local main is behind', () => {
+  const p = project({ 'src/checkout.js': 'x' });
+  const remote = fs.mkdtempSync(path.join(os.tmpdir(), 'nsit-remote-'));
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  p.sh('remote', 'add', 'origin', remote);
+  p.sh('push', '-q', 'origin', 'main');
+  p.sh('checkout', '-qb', 'redesign');
+  fs.writeFileSync(path.join(p.dir, 'src/checkout.js'), 'y');
+  p.sh('commit', '-qam', 'redesign');
+  p.sh('push', '-q', 'origin', 'redesign');
+  p.sh('checkout', '-q', 'main');
+  add(p, { text: 'Leave the checkout page alone', why: 'redesign', scope: { paths: ['src/checkout.js'] }, until: 'branch-merged:redesign' });
+  // The PR is merged on the remote: origin/main moves, local main does not.
+  p.sh('push', '-q', 'origin', 'redesign:main');
+  p.sh('fetch', '-q', 'origin');
+  assert.match(p.hook('session-start', { source: 'startup' }).systemMessage, /ended/);
+});
+
+test('thirteenth review: compose -f failures are not learned; rule files for different folders are not duplicates', () => {
+  const p = project({
+    '.claude/rules/api.md': '---\npaths: ["packages/api/**"]\n---\n- Run the integration tests against the local mock server\n',
+    '.claude/rules/web.md': '---\npaths: ["packages/web/**"]\n---\n- Run the integration tests against the local mock server\n',
+  });
+  for (const sid of [`s13-a-${RUN}`, `s13-b-${RUN}`]) {
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'docker compose -f compose.dev.yml up' }, error: 'open compose.dev.yml: no such file or directory' });
+  }
+  assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'docker compose up' } })), 'deny');
+  assert.doesNotMatch(p.run(['check']), /duplicate/);
+});

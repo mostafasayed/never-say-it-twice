@@ -292,9 +292,12 @@ export function preTool(input, root) {
 
   // 1. Rules recorded with "enforce": blocked every time, except the forms "unless" allows.
   for (const r of rules.filter((x) => x.enforce)) {
-    const allowed = r.enforce.unless && (command !== null ? commandMatches(command, r.enforce.unless) : pathMatches(file, r.enforce.unless));
+    // Each command in a chain on its own: `pnpm e2e --grep smoke && pnpm e2e` still runs the forbidden form.
+    const forbiddenSeg = (s) => commandMatches(s, r.enforce.commands) && !(r.enforce.unless && commandMatches(s, r.enforce.unless));
+    const segs = command !== null ? commandSegments(command) : [];
+    const allowed = r.enforce.unless && (command !== null ? !segs.some(forbiddenSeg) && commandMatches(command, r.enforce.unless) : pathMatches(file, r.enforce.unless));
     if (allowed) continue;
-    const hit = (command !== null && commandMatches(command, r.enforce.commands) && commandHere(r, command, cwdRel)) ||
+    const hit = (command !== null && segs.some(forbiddenSeg) && commandHere(r, command, cwdRel)) ||
       touched.find((f) => pathMatches(f, r.enforce.paths));
     if (!hit || endsNow(r)) continue;
     const n = bump(r.id);
@@ -469,11 +472,8 @@ const WITH_SUBCOMMAND = new Set(('npm pnpm yarn bun deno node python python3 rub
   'terraform prisma drizzle-kit next nuxt vite vitest jest playwright tsc turbo nx flutter dart pip pip3 poetry uv pipenv ' +
   'bundle rails rake composer gradle ./gradlew mvn dotnet mix swift supabase firebase vercel wrangler alembic django-admin').split(' '));
 export function commandName(segment) {
-  let words = String(segment).trim().split(/\s+/);
-  // `docker compose -f compose.dev.yml up`: the file and project options are not the operation.
-  if (['docker', 'podman'].includes(words[0]) && words[1] === 'compose') {
-    words = words.filter((w, i) => !(/^(-f|--file|-p|--project-name|--env-file|--profile)$/.test(w) || /^(-f|--file|-p|--project-name|--env-file|--profile)$/.test(words[i - 1]) || /^--(file|project-name|env-file|profile)=/.test(w)));
-  }
+  // `docker compose -f compose.dev.yml up` stops at the flag: a bare `docker compose`, which is never learned.
+  const words = String(segment).trim().split(/\s+/);
   if (/^python3?$/.test(words[0]) && words[1] === '-m' && /^[\w.]+$/.test(words[2] || '')) return words.slice(0, 3).join(' '); // `python -m pytest`
   const nested = (['npm', 'pnpm', 'yarn', 'bun'].includes(words[0]) && words[1] === 'run') || (['docker', 'podman'].includes(words[0]) && words[1] === 'compose');
   const max = !WITH_SUBCOMMAND.has(words[0]) ? 1 : nested ? 3 : 2; // `docker compose up`, not every `docker compose`

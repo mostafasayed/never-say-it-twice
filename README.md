@@ -6,22 +6,42 @@ Plain Node.js, no dependencies. **The hooks make no network calls and no model c
 
 ## Install
 
-```bash
-/plugin install never-say-it-twice --marketplace mostafasayed/never-say-it-twice
+In Claude Code:
+
+```
+/plugin marketplace add mostafasayed/never-say-it-twice
+/plugin install never-say-it-twice@never-say-it-twice
 ```
 
+On Claude Code 2.1.275 or newer this also works as one line: `/plugin install never-say-it-twice --marketplace mostafasayed/never-say-it-twice`.
+
 Requires Node.js 18 or newer on `PATH` (the hooks are Node scripts). If Node is missing, the plugin says so at session start and stays off.
+
+## What you see in a session
+
+```
+you:     From now on use pnpm, never npm: the lockfile is pnpm and npm install breaks it.
+claude:  Kept r1 "Use pnpm, never npm" (why: the lockfile is pnpm…), enforced.
+         It also replaces the old "Run npm install" line in CLAUDE.md.
+
+         … next week, a new session …
+⎿ never-say-it-twice: 4 rules kept; 1 instruction to clean
+claude:  (tries `npm install zod`)
+⎿ Blocked by never-say-it-twice: this breaks the project rule "Use pnpm, never npm" (r1).
+  Why: the lockfile is pnpm and npm install breaks it. From: Sara, 2026-12-04.
+claude:  Running `pnpm add zod` instead.
+```
 
 ## What it does
 
 | Job | How |
 |---|---|
-| **Remember what was agreed, and why** | When you say something that should outlast the task ("leave checkout alone until the redesign is merged, Sara is rewriting it"), Claude records it with one `nsit add` call. It needs no permission prompt; the plugin allows exactly that command shape and nothing chained to it. The rule keeps the reason, who said it (your git name, or "Claude" when Claude worked it out), the date and the moment. Next session it is back, because it is written where Claude Code loads it. |
-| **Know when a rule stops applying** | A rule can carry an end condition: `branch-merged:<b>`, `tag:<t>`, `version:<x.y.z>`, `date:<d>`, `file-exists:<p>`, `file-missing:<p>`. It is checked at session start and after git commands such as merge, pull and tag; when it holds, the rule is retired and taken out of the instructions. At session start every instruction (hand-written CLAUDE.md lines too) is checked against the code: paths that no longer exist (with where the file moved), `npm`/`pnpm`/`yarn` scripts and `make` targets that are gone, a package manager that contradicts the lockfile. |
-| **Apply a rule only where it belongs** | Project-wide rules go into CLAUDE.md. Folder rules go into `.claude/rules/nsit-*.md` with `paths:`, so Claude Code loads them only when a matching file is touched; they are also brought up when the prompt names that folder or a tool is about to touch it. Command rules come up just before that command runs, and task rules when the prompt is about that task. A root CLAUDE.md line that is only about one folder is reported as being in the wrong place. |
-| **Learn from what went wrong** | When a Bash command fails, the plugin remembers the error for that session. When a related command then works, it asks Claude to record the lesson ("start the app with `npm run dev`: there is no start script") and to remove the line that caused the failure. |
-| **Keep the instructions clean** | A new rule with the same topic or wording replaces the old one instead of sitting next to it. `replaces_line` removes an outdated hand-written line as its replacement is added. A new rule that names the same command or path as an existing one is flagged so Claude can retire or replace it. Duplicate lines across CLAUDE.md files are reported, and so is an instruction file over 200 lines (Claude is told to move folder-only rules into `.claude/rules/` and drop the rest). |
-| **Stop a rule being broken again** | Written "never/don't" rules in CLAUDE.md that name a command or path (``Never run `npm install` ``, ``Don't edit `src/generated/` ``) are blocked before the tool runs, with the rule and where it is written. Only a command or path right after the negation counts, so "never merge a PR that fails `npm run lint`" blocks nothing. Conditional ones ("…without running the tests first") can be followed correctly, so they get a reminder once per session, never a block. Rules recorded with `enforce` are blocked every time, quoting why and who agreed it. |
+| **Remember what was agreed, and why** | When you say something that should outlast the task ("leave checkout alone until the redesign is merged, Sara is rewriting it"), Claude records it with one `nsit add` call. It needs no permission prompt: the plugin allows exactly that command shape, with nothing chained to it. The rule keeps the reason, who said it (your git name, or "Claude" when Claude worked it out), the date and the moment. Next session it is back, because it is written where Claude Code loads it. |
+| **Know when a rule stops applying** | A rule can carry an end condition: `branch-merged:<b>`, `tag:<t>`, `version:<x.y.z>`, `date:<d>`, `file-exists:<p>`, `file-missing:<p>`. It is checked at session start and after git commands such as merge, pull and tag. When it holds, the rule is retired and taken out of the instructions. A merge counts whether it was a merge commit, a fast-forward (even after `git branch -d`) or a squash merge. A branch name that doesn't exist is refused, with the likely name, so a typo can't make a rule that never ends. `2.0.0-rc.1` does not end a rule waiting for `2.0.0`. A repo with no main or master branch measures merges against the branch the rule was made on, never a guess. At session start every instruction (hand-written CLAUDE.md and AGENTS.md lines too) is checked against the code: paths that no longer exist (with where the file moved), a rule whose folder moved (`src/pages/checkout/**` after `git mv` to `src/features/checkout`; a folder for work not started yet is not flagged), `npm`/`pnpm`/`yarn` scripts and `make` targets that are gone, and a package manager that contradicts the lockfile. Gitignored paths (`dist/`) and lines that already say something was removed are left alone. |
+| **Apply a rule only where it belongs** | Project-wide rules go into CLAUDE.md. Folder rules go into `.claude/rules/nsit-*.md` with `paths:`, so Claude Code loads them only when a matching file is touched. They are also brought up when the prompt names that folder or a tool is about to touch it. Command rules come up just before that command runs, and task rules when the prompt is about that task. A never-rule written in `packages/web/CLAUDE.md` applies only in `packages/web/` (its paths are read relative to it; its commands apply when run there), and one in a `.claude/rules` file with `paths:` only to those files. A root line that is only about one folder is reported as being in the wrong place; a table row mapping the folders is not. |
+| **Learn from what went wrong** | When a Bash command fails, the plugin notes what kind of failure it was (missing script, module not found, type error…). When a related command then works, it asks Claude to record the lesson ("start the app with `npm run dev`: there is no start script") and to remove the line that caused the failure. Only failures that say how the project is set up are learned from (missing script, command not found, module not found, missing file, database not migrated, lockfile, wrong version). Failing tests, type checks and lint are the code's state, and login, network and timeout problems say nothing about the project, so they are skipped. So is a pipe that ends in a filter (`npm test \| grep x` "fails" when grep finds nothing). |
+| **Keep the instructions clean** | A new rule with the same topic or wording replaces the old one instead of sitting next to it. `replaces_line` removes an outdated hand-written line as its replacement is added. A new rule that says the same as, or the opposite of, another rule or a hand-written line is flagged right away. This works by what each line is for and against: "Use pnpm, not npm", "Never use npm; pnpm only" and "Always use pnpm" say the same, and "Use npm for installs" contradicts them. A ban on one use ("don't run `pnpm test` in watch mode") takes no side. Claude is told to settle it so every rule is said once. Duplicate and contradicting lines across instruction files are reported, and so is an instruction file over 200 lines. Rule lines are short: no "not stated", no "whole project". |
+| **Stop a rule being broken again** | Written "never/don't" rules that name a command, long flag or path (``Never run `npm install` ``, ``Never use `--no-verify` ``, ``Don't edit `src/generated/` ``) are blocked before the tool runs, with the rule and where it is written. Edits through Bash count too (`rm -rf`, `sed -i`, `>`, `mv`, the target of `cp`). Only a command or path right after the negation counts, so "never merge a PR that fails `npm run lint`" blocks nothing. Rules that ban only some uses ("…without running the tests first", "…in watch mode") get a reminder once per session, never a block. A rule recorded with `enforce` is blocked every time, quoting why and who agreed it. `"flutter test$"` blocks only the bare command, and `"unless"` keeps some forms allowed. A "never" rule tied to a command stops its first call in each session (a qualified one, "…without `--run`", only reminds). When you say "I told you before" ("again?!", "we went over this", "how often do I have to tell you"), Claude is pointed at the rule it most likely broke and told to enforce it. |
 
 ## Extensions
 
@@ -29,12 +49,24 @@ Beyond the six jobs:
 
 | Extension | How |
 |---|---|
-| **A command that keeps failing becomes an instruction by itself** | When the same command fails the same way in two separate sessions, the plugin records the lesson itself, with no one asking. If a working command was seen after the failure, the lesson says to use it ("Use `npm run dev` instead of `npm start`"). Next time, the first try of the failing command in a session is stopped with the lesson; a second try goes through, in case the environment was fixed. |
+| **A command that keeps failing becomes an instruction by itself** | When the same command fails the same way in two separate sessions, the plugin records the lesson itself, with no one asking. If a working command was seen after the failure, the lesson says to use it ("Use `npm run dev` instead of `npm start`"). Next time, the first try of the failing command in a session is stopped with the lesson; a second try goes through, in case the environment was fixed. The counts are shared by all git worktrees of a repo, so a failure in two worktrees counts as two sessions. |
 | **Retire rules that never matter** | Every time a scoped rule is brought up or blocks something, it is counted (`nsit list` shows "brought up 21×, blocked 2×"). A folder, command or task rule that has not come up in 20 sessions is offered for retirement at session start, and Claude asks the person. |
-| **Back a rule with a check** | A rule can carry `"check": {"forbid": ["from 'moment'", "require('moment')"], "paths": ["src/**"]}` (one text or a list: every way the forbidden thing can be written). An edit that would add any of those texts to a matching file is blocked before it lands, and `nsit verify` lists every place the code already breaks it and exits 1, so it also works as a lint step in CI or a pre-commit hook. Claude is told to add a check when a rule can be checked by plain text. |
-| **Replay a moment with and without a rule** | `nsit replay r4 "Change the checkout page title to 'Pay now'" [--model sonnet] [--retire]` runs the task twice with `claude -p`, each in a throwaway git worktree of the project (your uncommitted changes included, the plugin's own rules stripped out). Only the second run gets the rule. Bash is offered but never approved, so a command Claude tries is denied, not run, and shows in the report; edits land only in the throwaway copy, which is deleted afterwards. A rule with `enforce` or a `check` is judged by whether each run broke it ("without the rule: BROKE IT · with the rule: kept it · the rule changes the outcome"); any other rule by whether the commands and edited files differ. The result is kept on the rule and in `history.jsonl`, and `--retire` retires a rule that made no difference. **This is the plugin's only model call**: it uses the `claude` CLI already on your machine, signed in as you, and only when you type the command. |
+| **Back a rule with a check** | A rule can carry `"check": {"forbid": ["from 'moment'", "require('moment')"], "paths": ["src/**"], "exclude": ["docs/**"]}` (one text or a list: every way the forbidden thing can be written). An edit that would add any of those texts to a matching file is blocked before it lands. `nsit verify` lists every place the code already breaks it and exits 1, so it also works as a lint step in CI or a pre-commit hook. Claude is told to add a check when a rule can be checked by plain text. |
+| **Replay a moment with and without a rule** | `nsit replay r4 "Change the checkout page title to 'Pay now'" [--model sonnet] [--retire]` runs the task twice with `claude -p`. Each run is in a throwaway git worktree of the project, with your uncommitted changes and without the plugin's own rules. Only the second run gets the rule. Bash is offered but never approved, so a command Claude tries is denied, not run, and shows in the report. Edits land only in the throwaway copy, which is deleted afterwards. A rule with `enforce` or a `check` is judged by whether each run broke it ("without the rule: BROKE IT · with the rule: kept it · the rule changes the outcome"). Any other rule is judged by whether the commands and edited files differ. The result is kept on the rule and in `history.jsonl`, and `--retire` retires a rule that made no difference. **This is the plugin's only model call**: it uses the `claude` CLI already on your machine, signed in as you, and only when you type the command. |
 
-**Never keeps a secret.** Before anything is stored, values from the project's `.env*` files, API keys and tokens (`sk-…`, `ghp_…`, `AKIA…`, JWTs, bearer tokens), `PASSWORD=…`-style pairs and passwords in URLs are replaced with `[redacted]`. Raw command output is never stored: for a failure, only one redacted error line is kept, for that session only.
+**Never keeps a secret.** Nothing from command output is stored. For a failed command, only the program and its subcommand or script (`npm run dev`, `docker login`) and the kind of failure ("missing script", "module not found"…) are kept: never its arguments (where `-p <password>` or a token header would be) and never the error text. Rule text, reason, scope, end condition and enforcement are redacted before they are stored. End conditions keep short commit ids, so no long hex string sits in a stored file. These are replaced with `[redacted]`:
+- values from every `.env*` file in the project, subfolders included (`apps/api/.env`); everything except obvious non-secrets like `true`, numbers and `localhost`;
+- known key formats: `sk-…`, `ghp_…`, `AKIA…`, Stripe, Google, GitLab, Slack, JWTs, bearer and basic auth, private keys;
+- `password=`, `api_key:`, `x-api-key:`, `DB_PASS=`, `SESSION_SALT=` and similar pairs;
+- passwords in URLs, and `?key=`/`?token=` query values;
+- long random-looking strings in no known format.
+
+## Working with other agents and branches
+
+- **AGENTS.md.** Rules written in `AGENTS.md` (root or nested) are read, checked for staleness and blocked like CLAUDE.md ones. If `CLAUDE.md` imports it (`@AGENTS.md`), the managed block is written into `AGENTS.md`, so Codex, Cursor and other agents see the same rules. A repo with only `AGENTS.md` gets a one-line `CLAUDE.md` that imports it, because Claude Code reads CLAUDE.md. The hooks only run inside Claude Code; for code another agent writes, run `nsit verify` in a pre-commit hook or CI.
+- **Parallel branches.** `rules.json` is plain JSON. When two branches both add rules, git reports a conflict; the next session takes both sides and renumbers ids that clash. `history.jsonl` merges without conflicts (`merge=union`, set in `.claude/nsit/.gitattributes`). A store that cannot be read is never overwritten: nothing is saved until it is fixed, so no rule is lost, and Claude is told to fix it.
+- **Side by side.** Sessions running at the same time take turns writing (a lock file in the temp folder), so none loses another's rules.
+- **Worktrees.** Rules live in the tree, so they are reviewed in PRs with the code. Counters live in the shared git folder, so all worktrees add to the same counts.
 
 ## What it writes, and where
 
@@ -44,15 +76,16 @@ All in the project you use it in, as plain files you can read, review in a PR an
 |---|---|
 | `.claude/nsit/rules.json` | The store: every rule with text, why, who, when, source, scope, end condition, enforcement, status. Ended and replaced rules stay here with the reason. |
 | `.claude/nsit/history.jsonl` | Append-only log: added, replaced, ended, and hand-written lines removed. |
-| `.claude/nsit/state.json` | Counters: sessions seen, how often each written rule was broken, how often each rule was brought up or blocked, and commands that failed in several sessions (the command and one redacted error line). |
-| `CLAUDE.md` | One managed block (between `never-say-it-twice:start/end` markers) with the project-wide rules. Outdated hand-written lines are removed only through `replaces_line`. |
+| `.claude/nsit/.gitattributes` | One line, so `history.jsonl` merges without conflicts. |
+| `CLAUDE.md` (or `AGENTS.md`, see above) | One managed block (between `never-say-it-twice:start/end` markers) with the project-wide rules. Outdated hand-written lines are removed only through `replaces_line`. |
 | `.claude/rules/nsit-<id>-<slug>.md` | One file per folder rule, with `paths:` frontmatter. |
+| `.git/nsit/state.json` | Counters, not committed: sessions seen, how often each written rule was broken, how often each rule was brought up or blocked, and commands that failed in several sessions (the command and the kind of failure). Outside git: `.claude/nsit/state.json`. |
 | `$TMPDIR/nsit-sessions/<session>.json` | Scratch state for one session (rules already shown, recent failures). Not used by later sessions. |
-| `$TMPDIR/nsit-errors.log` | Hook errors. The hooks fail open: an error never blocks your session. |
+| `$TMPDIR/nsit-locks/`, `$TMPDIR/nsit-errors.log` | The write lock, and hook errors. The hooks fail open: an error never blocks your session. |
 
 Each rule reads like this in CLAUDE.md:
 
-> **Leave the checkout page alone until the redesign branch is merged.** *Why:* Sara is rewriting it on the redesign branch and any change now causes merge conflicts. *From:* Mostafa Hanafy, 2026-12-04, the person, heads-up for future work. *Applies:* files matching `src/pages/checkout/**`. *Ends:* when branch `redesign` is merged. *Enforced:* breaking it is blocked. `r1`
+> **Leave the checkout page alone until the redesign branch is merged.** *Why:* Sara is rewriting it on the redesign branch and any change now causes merge conflicts. *From:* Mostafa Hanafy, 2026-12-04 (heads-up while planning the sprint). *Applies:* files matching `src/pages/checkout/**`. *Ends:* when branch `redesign` is merged. *Enforced:* breaking it is blocked. `r1`
 
 ## How it is built
 
@@ -61,7 +94,7 @@ solution/
   .claude-plugin/plugin.json
   hooks/hooks.json            SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure
   bin/nsit                    the command Claude runs (on PATH while the plugin is on), and the hook entry point
-  lib/store.mjs               rules, provenance, redaction, rendering CLAUDE.md and .claude/rules
+  lib/store.mjs               rules, provenance, redaction, same/opposite rules, the lock, rendering CLAUDE.md and .claude/rules
   lib/checks.mjs              end conditions, stale/misplaced/duplicate instructions, command and path matching
   lib/hooks.mjs               what each hook does
   lib/replay.mjs              nsit replay: the task with and without a rule (the only model call)
@@ -72,7 +105,7 @@ solution/
 |---|---|
 | `SessionStart` | Ends rules whose condition holds, marks stale ones, scans the instructions, and tells Claude how to record rules plus what needs cleaning. |
 | `UserPromptSubmit` | Notices decisions, corrections and "I told you before"; brings up rules for the task or folder the prompt names. |
-| `PreToolUse` (Bash, Edit, Write) | Blocks enforced and written never-rules and edits that break a rule's check; stops a command a lesson says fails; brings up rules scoped to this file or command; lets `nsit` through without a prompt. |
+| `PreToolUse` (Bash, Edit, Write) | Blocks enforced and written never-rules and edits that break a rule's check; stops a command a lesson or a never-rule is about; brings up rules scoped to this file or command; lets `nsit` through without a prompt. |
 | `PostToolUse` / `PostToolUseFailure` (Bash) | Learns from a failure followed by a working command, and from the same failure in two sessions; re-checks end conditions after git commands. |
 
 `nsit` by hand: `nsit list`, `nsit check`, `nsit verify`, `nsit replay <id> "<task>"`, and `nsit add` / `nsit retire` with JSON on stdin (see the skill).
@@ -81,24 +114,33 @@ solution/
 
 ```bash
 ./try-plugin ~/some-project      # Claude in that project with only this plugin
-node --test test/*.test.mjs      # 33 tests: each job, each extension, secrets, the permission shape, fail-open, review regressions
+node --test test/*.test.mjs      # 62 tests: each job, each extension, secrets, robustness, and every review finding
 ```
 
-The tests build throwaway git projects and drive the hooks the way Claude Code does. During the build I also ran real headless sessions on a small demo shop, loaded like `try-plugin`: record a decision, recall it in the next session, block an edit to a frozen folder, end the freeze after `git merge`, replace stale CLAUDE.md lines, learn from a failing `pnpm` (and stop it the next session), back a "never moment" rule with a check that `nsit verify` runs, and replay the checkout freeze with and without its rule (without it, Claude edited the page; with it, it did not).
+The tests build throwaway git projects and drive the hooks the way Claude Code does. During the build I also ran real headless sessions on a small demo shop, loaded like `try-plugin`. They covered:
+- recording a decision and recalling it in the next session;
+- blocking an edit to a frozen folder, and ending the freeze after `git merge`;
+- replacing stale CLAUDE.md lines;
+- learning from a failing `pnpm` command, and stopping it the next session;
+- backing a "never moment" rule with a check that `nsit verify` runs;
+- replaying the checkout freeze with and without its rule: without it, Claude edited the page; with it, it did not.
 
 ## Limits
 
 - Detecting decisions in a prompt uses a word list; Claude makes the call on whether something is worth keeping.
-- Written never-rules are read with a simple pattern: a negation and a backticked command or path in the same clause.
+- Written never-rules are read with a simple pattern: a negation and a backticked command, flag or path in the same clause.
+- Same/opposite rules are found from what each line is for and against (backticked names, common tools, the project's dependencies), not from full meaning; Claude settles each one.
 - Stale checks cover paths, package scripts, make targets and the package manager, not symbols inside files.
 - Usage can only be counted for scoped rules: project-wide rules are always in CLAUDE.md, so they are never offered for retirement.
 - Checks are plain text (`forbid`), not regular expressions or code, so a rule's check can never run anything.
-- `nsit replay` runs each side once, so one run of a flaky task can mislead; it only adds the rule being tested, not the project's other rules, and it copies tracked files only (untracked files are left out).
-- `branch-merged` relies on git history (merge commits, or the branch being contained in the default branch after it moved).
+- Files a shell command writes are read from common forms (`rm`, `mv`, `cp`, `sed -i`, `tee`, `>`); a script that writes files itself is not followed.
+- Redaction catches known formats, `.env` values and random-looking strings; a short secret in plain words with no key name next to it can still get through, which is why no command output is ever kept.
+- `nsit replay` runs each side once, so one run of a flaky task can mislead. It only adds the rule being tested, not the project's other rules, and it copies tracked files only (untracked files are left out).
+- Tested on macOS. Windows paths are handled, but the plugin has not been run on Windows.
 
 ## Uninstall
 
-`/plugin uninstall never-say-it-twice`. Your rules stay in the project as plain files; delete `.claude/nsit/`, `.claude/rules/nsit-*.md` and the managed block in `CLAUDE.md` to remove them.
+`/plugin uninstall never-say-it-twice`. Your rules stay in the project as plain files; delete `.claude/nsit/`, `.claude/rules/nsit-*.md` and the managed block in `CLAUDE.md` (or `AGENTS.md`) to remove them, and `.git/nsit/` for the counters.
 
 ## License
 

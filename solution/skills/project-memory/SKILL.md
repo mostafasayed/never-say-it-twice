@@ -24,14 +24,17 @@ EOF
 - `source`: who said it and the moment. Who (git user) and the date are added for you; set `who` only when it was someone else ("Sara, in code review").
 - `scope`: leave out for the whole project. `paths` (globs) for folders and files, `commands` for one command, `keywords` for a kind of task.
 - `until`: `branch-merged:<branch>` (check `git branch -a` for the real name), `tag:<tag>`, `version:<x.y.z>`, `date:<YYYY-MM-DD>`, `file-exists:<path>`, `file-missing:<path>`. The rule ends by itself when it holds.
-- `enforce`: `{"commands": ["npm install"]}` or `{"paths": ["src/generated/"]}` for a never/don't rule that has to be blocked, such as one the person had to repeat.
-- `kind: "lesson"` for what a failure taught you; `why` holds the error.
+- `enforce`: `{"commands": ["npm install"]}` or `{"paths": ["src/generated/"]}` for a never/don't rule that has to be blocked, such as one the person had to repeat. A command matches with any arguments; `"flutter test$"` means exactly that command; `"unless": ["pnpm e2e --grep"]` keeps some forms allowed; `"enforce": true` blocks what `scope` names.
+- `check`: `{"forbid": ["from 'moment'", "require('moment')"], "paths": ["src/**"], "exclude": ["docs/**"]}` when the rule is about text in code.
+- `kind: "lesson"` for what a failure taught you; `why` says what went wrong in your own words. Never paste raw error output: it can hold keys and tokens.
 
 ## Keep the instructions clean
 
 - Updating a rule: `"replaces": "<id>"` (see `nsit list`). A rule with the same topic or wording replaces the old one by itself.
 - A hand-written CLAUDE.md line that is outdated, contradicted or in the wrong place: pass its exact text as `"replaces_line"`. It is removed and the new rule takes its place, with its reason.
-- Never leave two lines that disagree, and never add a duplicate.
+- Never leave two lines that disagree, and never add a duplicate. `nsit add` says when a new rule CONTRADICTS or may say the same as a rule or a hand-written line: settle it right away.
+- Project rules belong here, not in Claude Code's auto memory (that is for personal notes): don't save the same lesson in both.
+- If the repo keeps its rules in `AGENTS.md` and `CLAUDE.md` imports it (`@AGENTS.md`), the managed block goes into `AGENTS.md`, so other agents (Codex, Cursor) see the rules too.
 
 ## End, review
 

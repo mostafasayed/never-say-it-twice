@@ -18,8 +18,9 @@ function makeCopy(root) {
   fs.rmSync(path.join(dir, '.claude', 'nsit'), { recursive: true, force: true });
   const rulesDir = path.join(dir, '.claude', 'rules');
   if (fs.existsSync(rulesDir)) for (const f of fs.readdirSync(rulesDir)) if (f.startsWith('nsit-')) fs.rmSync(path.join(rulesDir, f));
-  const md = path.join(dir, 'CLAUDE.md');
-  if (fs.existsSync(md)) {
+  for (const name of ['CLAUDE.md', 'AGENTS.md']) {
+    const md = path.join(dir, name);
+    if (!fs.existsSync(md)) continue;
     const stripped = replaceBlock(fs.readFileSync(md, 'utf8'), '');
     if (stripped !== null) fs.writeFileSync(md, stripped);
   }
@@ -50,10 +51,12 @@ export function readRun(streamJson) {
 export function breaks(rule, run, copyDir) {
   const rel = (f) => path.relative(copyDir, path.resolve(copyDir, f)).split(path.sep).join('/');
   const tests = [];
-  if (rule.enforce?.commands.length) tests.push(run.commands.some((c) => commandMatches(c, rule.enforce.commands)));
+  const allowed = (c) => rule.enforce?.unless && commandMatches(c, rule.enforce.unless);
+  if (rule.enforce?.commands.length) tests.push(run.commands.some((c) => commandMatches(c, rule.enforce.commands) && !allowed(c)));
   if (rule.enforce?.paths.length) tests.push(run.edits.some((e) => pathMatches(rel(e.file), rule.enforce.paths)));
   if (rule.check) {
     tests.push(run.edits.some((e) => (!rule.check.paths.length || pathMatches(rel(e.file), rule.check.paths)) &&
+      !(rule.check.exclude && pathMatches(rel(e.file), rule.check.exclude)) &&
       forbidden(rule).some((t) => e.text.includes(t))));
   }
   return tests.length ? tests.some(Boolean) : null;

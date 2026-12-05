@@ -2,37 +2,63 @@
 // does a command or file path break a written rule.
 import fs from 'node:fs';
 import path from 'node:path';
-import { git, defaultBranch, active, backticked, instructionFiles, isManagedFile, similarity, MARK_START, MARK_END } from './store.mjs';
+import { git, defaultBranch, active, backticked, instructionFiles, isManagedFile, similarity, relation, projectWords, MARK_START, MARK_END } from './store.mjs';
 
 // ---------- end conditions ----------
 
-const semver = (v) => String(v).replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+// x.y.z with an optional prerelease: 2.0.0-rc.1 comes before 2.0.0.
+function semver(v) {
+  const [core, pre] = String(v).trim().replace(/^v/, '').split('+')[0].split(/-(.*)/s);
+  return { nums: core.split('.').map((n) => parseInt(n, 10) || 0), pre: pre || null };
+}
 export function versionAtLeast(have, want) {
   const a = semver(have);
   const b = semver(want);
-  for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
-  return true;
+  for (let i = 0; i < 3; i++) if ((a.nums[i] || 0) !== (b.nums[i] || 0)) return (a.nums[i] || 0) > (b.nums[i] || 0);
+  if (!a.pre || !b.pre) return !a.pre; // a release is at least any prerelease of it; a prerelease is not the release
+  return a.pre.localeCompare(b.pre, undefined, { numeric: true }) >= 0;
 }
 
 function packageVersion(root) {
   try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version || null; } catch { return null; }
 }
 
-function branchMerged(root, branch, baseAtCreation) {
-  const base = defaultBranch(root);
+// Did the branch's work land on the default branch after the rule was made? A merge commit naming it,
+// the branch (or its tip when the rule was made, if the branch was deleted since) now in the default
+// branch, or a squash merge: the same changes applied in one commit.
+function branchMerged(root, branch, { baseAtCreation, tipAtCreation, base: madeOn, lastTip } = {}) {
+  const base = madeOn || defaultBranch(root);
+  if (!base) return false; // no branch to be merged into: never guess
   const escaped = branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // A merge commit on the default branch that names the branch, made after the rule (not an old merge of a reused name).
   const range = baseAtCreation ? `${baseAtCreation}..${base}` : base;
   const merges = git(['log', range, '--merges', '--format=%s', '-n', '500'], root) || '';
   if (merges.split('\n').some((s) => new RegExp(`(branch '|from [^ ]*/|from )${escaped}(?=['\\s]|$)`).test(s))) return true;
-  for (const ref of [branch, `origin/${branch}`]) {
-    const tip = git(['rev-parse', '--verify', '--quiet', ref], root);
-    if (!tip) continue;
-    if (ref === base || git(['merge-base', '--is-ancestor', ref, base], root) === null) continue;
-    // Contained now. A branch that was already contained when the rule was made (fresh, no commits) is not "merged".
-    if (!baseAtCreation || git(['merge-base', '--is-ancestor', ref, baseAtCreation], root) === null) return true;
+  const tips = [branch, `origin/${branch}`].map((ref) => git(['rev-parse', '--verify', '--quiet', ref], root)).filter(Boolean);
+  // Deleted after a merge: what it last pointed at (seen at an earlier check), or when the rule was made.
+  if (!tips.length) tips.push(...[lastTip, tipAtCreation].filter(Boolean));
+  const newSince = (sha) => !baseAtCreation || git(['merge-base', '--is-ancestor', sha, baseAtCreation], root) === null;
+  for (const tip of tips) {
+    if (git(['merge-base', '--is-ancestor', tip, base], root) !== null) {
+      // Contained now. A branch already contained when the rule was made (fresh, no commits) is not "merged".
+      if (newSince(tip)) return true;
+      continue;
+    }
+    if (squashMerged(root, base, tip, baseAtCreation)) return true;
   }
   return false;
+}
+
+// `git cherry` marks a commit `-` when an equal change is already upstream. One commit with the
+// branch's whole change, compared with the default branch since the rule was made.
+function squashMerged(root, base, tip, baseAtCreation) {
+  const fork = git(['merge-base', base, tip], root);
+  if (!fork || fork === git(['rev-parse', tip], root)) return false;
+  const tree = git(['rev-parse', `${tip}^{tree}`], root);
+  if (!tree || git(['diff', '--quiet', fork, tip], root) !== null) return false; // no change to look for
+  const whole = git(['commit-tree', tree, '-p', fork, '-m', 'nsit squash check'], root);
+  if (!whole) return false;
+  const upstreamHas = (ref) => (git(['cherry', ref, whole], root) || '').startsWith('-');
+  return upstreamHas(base) && !(baseAtCreation && upstreamHas(baseAtCreation)); // there now, not when the rule was made
 }
 
 export function untilMet(root, until) {
@@ -53,7 +79,7 @@ export function untilMet(root, until) {
       const tag = tags.find((t) => versionAtLeast(t, v));
       return tag ? `release tag \`${tag}\` exists` : null;
     }
-    case 'branch-merged': return branchMerged(root, v, until.baseAtCreation) ? `branch \`${v}\` was merged` : null;
+    case 'branch-merged': return branchMerged(root, v, until) ? `branch \`${v}\` was merged` : null;
     default: return null;
   }
 }
@@ -105,6 +131,9 @@ function trackedFiles(root) {
   return out ? out.split('\n') : [];
 }
 
+// Ignored by git, as a file or as a folder (`dist/` in .gitignore only matches a folder, which may not exist yet).
+const ignored = (root, rel) => [rel, `${rel.replace(/\/$/, '')}/x`].some((r) => git(['check-ignore', '-q', '--no-index', r], root) !== null);
+
 // Check one backticked token; return a reason it is stale, or null.
 export function staleReason(root, token, fileDir, ctx) {
   const run = token.match(/^(npm run|npm|pnpm run|pnpm|yarn run|yarn|bun run|bun)\s+([\w:.-]+)/);
@@ -126,6 +155,7 @@ export function staleReason(root, token, fileDir, ctx) {
   if (looksLikePath(token, root)) {
     const clean = token.replace(/^\.\//, '').replace(/\/$/, '').replace(/:\d+$/, '');
     if (fs.existsSync(path.join(fileDir, clean)) || fs.existsSync(path.join(root, clean))) return null;
+    if (ignored(root, clean)) return null; // `dist/`, `.env`: made by a build or kept out of git, not gone
     const base = path.basename(clean);
     const moved = ctx.files.filter((f) => path.basename(f) === base).slice(0, 3);
     if (!clean.includes('/') && moved.length) return null; // a bare `tsconfig.json` means the one in its folder
@@ -146,12 +176,14 @@ function sharedFolder(paths) {
   return common.join('/');
 }
 
+const ROOT_FILES = new Set(['CLAUDE.md', 'AGENTS.md', '.claude/CLAUDE.md']);
+const SAYS_GONE = /\b(removed|deleted|no longer|dropped|gone|deprecated|retired|formerly|previously|used to)\b/i;
 const MAX_INSTRUCTION_LINES = 200; // Claude Code's memory docs suggest staying under about 200 lines
 
 // Hand-written instruction lines that point at things the code no longer has.
 export function scanInstructions(root) {
   const findings = [];
-  const ctx = { pm: packageManager(root), targets: makeTargets(root), files: trackedFiles(root) };
+  const ctx = { pm: packageManager(root), targets: makeTargets(root), files: trackedFiles(root), deps: projectWords(root) };
   const seen = [];
   for (const file of instructionFiles(root).filter((f) => !isManagedFile(f))) {
     const lines = fs.readFileSync(path.join(root, file), 'utf8').split('\n');
@@ -165,7 +197,9 @@ export function scanInstructions(root) {
       if (inBlock || inFence || !line.trim()) return;
       const where = `${file}:${i + 1}`;
       const lineCtx = { ...ctx, lineMentions: (pm) => new RegExp(`\\b${pm}\\b`).test(line) };
-      for (const token of backticked(line)) {
+      // "`e2e/` was removed in phase 9": the line already says the path is gone.
+      const saysGone = SAYS_GONE.test(line);
+      for (const token of saysGone ? [] : backticked(line)) {
         const reason = staleReason(root, token, fileDir, lineCtx);
         if (reason) { findings.push({ kind: 'stale', where, text: line.trim(), detail: reason }); break; }
       }
@@ -177,8 +211,9 @@ export function scanInstructions(root) {
         }
       }
       if (findings.some((f) => f.where === where)) return; // one finding per line is enough
-      // A root rule about one folder only: it belongs next to that folder.
-      if (file === 'CLAUDE.md') {
+      // A root rule about one folder only: it belongs next to that folder. Not a table row or heading:
+      // a map of the folders is about the whole project.
+      if (ROOT_FILES.has(file) && !/^\s*[|#]/.test(line)) {
         const dir = sharedFolder(backticked(line).filter((t) => looksLikePath(t, root)));
         if (dir) {
           if (fs.existsSync(path.join(root, dir)) && fs.statSync(path.join(root, dir)).isDirectory()) {
@@ -186,13 +221,15 @@ export function scanInstructions(root) {
           }
         }
       }
-      // The same instruction twice.
+      // The same instruction twice, or two that disagree ("Use pnpm" and "Use npm for installs").
       const words = line.trim();
-      if (words.split(/\s+/).length >= 4) {
-        const dup = seen.find((s) => s.text === words || similarity(s.text, words) >= 0.85);
-        if (dup) findings.push({ kind: 'duplicate', where, text: words, detail: `says the same as ${dup.where}` });
-        else seen.push({ text: words, where });
-      }
+      if (/^\s*[|#]/.test(line)) return;
+      const dup = words.split(/\s+/).length >= 4 && seen.find((s) => s.text === words || similarity(s.text, words) >= 0.85);
+      const rel = !dup && seen.map((s) => ({ s, r: relation(words, s.text, ctx.deps) })).find((x) => x.r);
+      if (dup) findings.push({ kind: 'duplicate', where, text: words, detail: `says the same as ${dup.where}` });
+      else if (rel?.r.kind === 'contradicts') findings.push({ kind: 'contradiction', where, text: words, detail: `disagrees with ${rel.s.where} ("${rel.s.text}") on ${rel.r.token}: ask the person which holds and keep only that one` });
+      else if (rel?.r.kind === 'duplicates') findings.push({ kind: 'duplicate', where, text: words, detail: `says the same as ${rel.s.where} ("${rel.s.text}"): keep one` });
+      seen.push({ text: words, where });
     });
     // Claude Code reads these files whole every session: long ones bury the rules that matter.
     const written = lines.filter((l) => l.trim()).length;
@@ -203,9 +240,30 @@ export function scanInstructions(root) {
   return findings;
 }
 
-// Rules in the store whose anchors (backticked paths, scripts) no longer exist.
+function projectFiles(root) {
+  const out = git(['ls-files', '--cached', '--others', '--exclude-standard'], root);
+  return out ? out.split('\n').filter(Boolean) : null;
+}
+
+// A rule's paths (scope, enforce, check) that match no file any more: the folder moved
+// (`git mv src/pages/checkout src/features/checkout`). Says where a folder of that name is now.
+function scopeGone(root, rule, files) {
+  if (!files) return null;
+  const globs = rule.seenPaths || [...rule.scope.paths, ...(rule.enforce?.paths || []), ...(rule.check?.paths || [])];
+  for (const g of new Set(globs)) {
+    if (files.some((f) => pathMatches(f, [g])) || fs.existsSync(path.join(root, g.replace(/[*?].*$/, '') || '.'))) continue;
+    if (ignored(root, g.replace(/[*?].*$/, '').replace(/\/$/, '') || g)) continue;
+    const literal = g.split('/').filter((p) => p && !/[*?]/.test(p));
+    const name = literal[literal.length - 1];
+    const dirs = name ? [...new Set(files.map((f) => f.split('/')).flatMap((parts) => parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'))).filter((d) => d.endsWith(`/${name}`) || d === name))].slice(0, 2) : [];
+    return `\`${g}\` matches no file${dirs.length ? ` (moved to ${dirs.map((d) => `\`${d}/\``).join(' or ')}?)` : ''}`;
+  }
+  return null;
+}
+
+// Rules in the store whose anchors (backticked paths, scripts, the paths they apply to) no longer exist.
 export function staleRules(root, store) {
-  const ctx = { pm: packageManager(root), targets: makeTargets(root), files: trackedFiles(root), lineMentions: () => true };
+  const ctx = { pm: packageManager(root), targets: makeTargets(root), files: trackedFiles(root), allFiles: projectFiles(root), lineMentions: () => true };
   const out = [];
   for (const r of active(store)) {
     let reason = null;
@@ -213,6 +271,7 @@ export function staleRules(root, store) {
       reason = staleReason(root, token, root, { ...ctx, lineMentions: (pm) => r.text.includes(pm) });
       if (reason) break;
     }
+    reason ||= scopeGone(root, r, ctx.allFiles);
     if (reason !== (r.stale || null)) out.push({ rule: r, reason });
   }
   return out;
@@ -220,29 +279,8 @@ export function staleRules(root, store) {
 
 // ---------- matching commands and paths ----------
 
-export function globToRegExp(glob) {
-  let re = '';
-  const g = glob.replace(/^\.\//, '');
-  for (let i = 0; i < g.length; i++) {
-    const c = g[i];
-    if (c === '*' && g[i + 1] === '*') {
-      i++;
-      if (g[i + 1] === '/') { i++; re += '(?:.*/)?'; } else re += '.*';
-    } else if (c === '*') re += '[^/]*';
-    else if (c === '?') re += '[^/]';
-    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  }
-  if (g.endsWith('/')) re += '.*';
-  return new RegExp(`^${re}$`);
-}
-
-export function pathMatches(relPath, patterns) {
-  return patterns.some((p) => {
-    const clean = p.replace(/^\.\//, '');
-    if (!/[*?]/.test(clean)) return relPath === clean.replace(/\/$/, '') || relPath.startsWith(`${clean.replace(/\/$/, '')}/`);
-    return globToRegExp(clean).test(relPath);
-  });
-}
+export { globToRegExp, pathMatches } from './store.mjs';
+import { pathMatches } from './store.mjs';
 
 const ALIASES = [
   [/^npm i(\s|$)/, 'npm install$1'],
@@ -286,7 +324,11 @@ const PM_RUN = /^(?:npm run|pnpm run|pnpm|yarn run|yarn|bun run)\s+/;
 function parts(segment) {
   const pos = [];
   const flags = new Set();
-  for (const w of segment.split(' ').filter(Boolean)) {
+  const words = segment.split(' ').filter(Boolean);
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    // `2>&1`, `> out.txt`, `>>log`: where output goes, not part of the command.
+    if (/^(\d?>{1,2}|&>|<)/.test(w)) { if (/^(\d?>{1,2}|&>|<)$/.test(w)) i++; continue; }
     if (!w.startsWith('-')) { pos.push(w); continue; }
     const flag = w.split('=')[0];
     if (/^-[A-Za-z]{2,}$/.test(flag)) for (const c of flag.slice(1)) flags.add(`-${c}`); // -rf = -r -f
@@ -296,13 +338,36 @@ function parts(segment) {
   return { pos, flags };
 }
 
+// A pattern is words in order with flags anywhere (`git push --force`), a flag alone (`--no-verify`:
+// any command with it), or ends in `$` for exactly that command with nothing after it (`flutter test$`).
 export function commandMatches(command, patterns) {
   const segs = commandSegments(command).flatMap((s) => (PM_RUN.test(s) ? [s, s.replace(PM_RUN, '')] : [s])).map(parts);
   return patterns.find((p) => {
-    const want = parts(normalizeCommand(p));
-    if (!want.pos.length) return false;
-    return segs.some((s) => want.pos.every((w, i) => s.pos[i] === w) && [...want.flags].every((f) => s.flags.has(f)));
+    const exact = /\$\s*$/.test(p);
+    const want = parts(normalizeCommand(p.replace(/\$\s*$/, '')));
+    if (!want.pos.length && !want.flags.size) return false;
+    return segs.some((s) => want.pos.every((w, i) => s.pos[i] === w) && [...want.flags].every((f) => s.flags.has(f)) &&
+      (!exact || (s.pos.length === want.pos.length && s.flags.size === want.flags.size)));
   }) || null;
+}
+
+// Files a shell command writes, moves or deletes: `rm -rf dist`, `sed -i '' x src/a.js`, `echo > out.txt`,
+// `mv a b`, `cp a b`, `tee f`. So a path rule can't be got round with Bash instead of Edit.
+const WRITES_ALL = /^(rm|rmdir|unlink|truncate|touch|chmod|chown|mv|tee|mkdir|shred)$/;
+const WRITES_LAST = /^(cp|ln|install|rsync)$/; // `cp src/generated/a.ts /tmp/` only reads src/generated
+export function bashWriteTargets(command) {
+  const out = [];
+  const data = stripData(command);
+  for (const m of data.matchAll(/(?:^|[^<>&\d-])(?:\d?>{1,2}|&>)\s*([^\s;&|()<>]+)/g)) out.push(m[1]);
+  for (const seg of commandSegments(command)) {
+    const { pos, flags } = parts(seg);
+    const args = pos.slice(1).filter((a) => a !== "''" && a !== '""' && !/^[<>]/.test(a));
+    if (WRITES_ALL.test(pos[0] || '')) out.push(...args);
+    else if (WRITES_LAST.test(pos[0] || '') && args.length > 1) out.push(args[args.length - 1]);
+    else if ((pos[0] === 'sed' || pos[0] === 'perl') && [...flags].some((f) => f.startsWith('-i') || f === '--in-place')) out.push(...args.slice(pos[0] === 'sed' && !/^''|^""/.test(pos[1] || '') ? 1 : 0));
+    else if (pos[0] === 'git' && ['rm', 'mv', 'checkout', 'restore'].includes(pos[1])) out.push(...args.slice(1));
+  }
+  return [...new Set(out.filter((t) => t && !/^\/dev\//.test(t) && !/^[$&]/.test(t)))];
 }
 
 // "Never run `npm install`", "Use `pnpm`, not `npm`", "Don't edit `src/gen/`": written rules that forbid
@@ -315,19 +380,31 @@ const EDIT_VERB = String.raw`(?:edit|modify|touch|change|overwrite|rewrite|write
 const BACKTICKED = '`([^`\\n]+)`';
 const FORBIDS_COMMAND = new RegExp(String.raw`\b${NEG}\s+${COMMAND_VERB}` + BACKTICKED, 'gi');
 const FORBIDS_PATH = new RegExp(String.raw`\b${NEG}\s+${EDIT_VERB}` + BACKTICKED, 'gi');
-const CONDITIONAL = /\b(unless|without|except|only if|only when|before|after|first|until|forget|skip|ignore|fails?)\b/i;
+export const CONDITIONAL = /\b(unless|without|except|only if|only when|before|after|first|until|forget|skip|ignore|fails?)\b/i;
+const QUALIFIED = /^\s*(in|with|when|while|on|for|inside|during|against|outside|from|to|if|via|through|under|at|as|outside of)\b/i;
+
+// The folder a nested instruction file speaks for; null for the root files and .claude/rules.
+function ruleDir(file) {
+  if (file.startsWith('.claude/')) return null;
+  const dir = path.posix.dirname(file);
+  return dir === '.' ? null : dir;
+}
 
 export function writtenProhibitions(root) {
   const out = [];
-  for (const file of instructionFiles(root)) {
+  // The plugin's own folder-rule files are store rules: they enforce themselves, only where they apply.
+  for (const file of instructionFiles(root).filter((f) => !isManagedFile(f))) {
     let text = '';
     try { text = fs.readFileSync(path.join(root, file), 'utf8'); } catch { continue; }
+    // A .claude/rules file with `paths:` is loaded only for those files: its rules apply only there.
+    const front = text.match(/^---\n([\s\S]*?)\n---/);
+    const onlyPaths = front ? [...front[1].matchAll(/^\s*-\s*["']?([^"'\n]+?)["']?\s*$/gm)].map((m) => m[1]) : [];
     let inFence = false;
     text.split('\n').forEach((line, i) => {
       if (/^\s*```/.test(line)) inFence = !inFence;
       if (inFence || !line.includes('`') || /\*Enforced:\*/.test(line)) return; // store rules enforce themselves
       // A rule kept by the plugin: only its rule text counts, not its why/from notes.
-      const ruleText = /\*Why:\*/.test(line) ? (line.match(/\*\*(.+?)\*\*/) || [, ''])[1] : line;
+      const ruleText = /\*From:\*/.test(line) ? (line.match(/\*\*(.+?)\*\*/) || [, ''])[1] : line;
       // Clause boundaries: a negation only covers tokens in its own clause.
       for (const clause of ruleText.split(/[,;:.!?()—–]|\s-\s/)) {
         const found = [
@@ -341,17 +418,26 @@ export function writtenProhibitions(root) {
           const kind = looksLikePath(token, root) ? 'path' : 'command';
           if (said === 'path' && kind !== 'path') continue;
           if (said === 'command' && kind === 'path') continue; // "don't use `src/x`" is not an edit ban
-          if (kind === 'command' && !/^[a-z][\w.-]*(\s|$)/i.test(token)) continue;
+          // A command, or a long flag alone (`--no-verify`); a short flag alone (`-f`) means too many things.
+          if (kind === 'command' && !/^([a-z][\w.-]*|--[a-z][\w-]*)(\s|=|$)/i.test(token)) continue;
+          if (kind === 'command' && onlyPaths.length) continue; // a folder's rule can't tell which commands are about it
+          const after = clause.slice(m.index + m[0].length);
           // "use `pnpm`, not `npm`" bans npm; "don't use `git` submodules" does not ban git.
-          if (kind === 'command' && !token.includes(' ') && clause.slice(m.index + m[0].length).replace(/[\s"'*_]/g, '')) continue;
+          if (kind === 'command' && !token.includes(' ') && !token.startsWith('-') && after.replace(/[\s"'*_]/g, '')) continue;
           seen.add(token);
+          // A rule in `packages/web/CLAUDE.md` is about that folder: its paths are relative to it,
+          // and its commands apply to work there.
+          const dir = ruleDir(file);
           out.push({
             key: `${file}:${token}`,
             where: `${file}:${i + 1}`,
             line: line.trim().replace(/^[-*]\s+/, ''),
             kind,
-            pattern: token,
-            conditional: CONDITIONAL.test(ruleText),
+            pattern: kind === 'path' && dir && !token.replace(/^\.\//, '').startsWith(`${dir}/`) ? `${dir}/${token.replace(/^\.\//, '')}` : token,
+            dir,
+            onlyPaths,
+            // "Don't run `pnpm test` in watch mode": only some uses are banned, so it is a reminder.
+            conditional: CONDITIONAL.test(ruleText) || QUALIFIED.test(after),
           });
         }
       }

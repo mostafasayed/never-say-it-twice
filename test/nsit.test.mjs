@@ -46,8 +46,8 @@ test('job 1: a decision is kept with who, when, why and brought back next sessio
   const md = p.read('CLAUDE.md');
   assert.match(md, /Use date-fns for dates, not moment/);
   assert.match(md, /\*Why:\* moment is deprecated and heavy/);
-  assert.match(md, /\*From:\* Test Person, \d{4}-\d{2}-\d{2}, the person, reviewing the cart PR/);
-  assert.match(md, /\*Applies:\* the whole project/);
+  assert.match(md, /\*From:\* Test Person, \d{4}-\d{2}-\d{2} \(the person, reviewing the cart PR\)\./);
+  assert.doesNotMatch(md, /\*Applies:\*/, 'a project-wide rule needs no "applies" note');
   assert.match(ctx(p.hook('session-start', { source: 'startup' })), /Project memory/);
 });
 
@@ -208,12 +208,16 @@ test('never keep a secret', () => {
   }
 });
 
-test('fails open on a broken store and keeps a copy', () => {
+test('a broken store is never overwritten: the rules in CLAUDE.md stay, adding waits for the fix', () => {
   const p = project();
-  fs.mkdirSync(path.join(p.dir, '.claude/nsit'), { recursive: true });
+  add(p, { text: 'Use date-fns, not moment', why: 'smaller' });
+  const before = p.read('CLAUDE.md');
   fs.writeFileSync(path.join(p.dir, '.claude/nsit/rules.json'), '{nope');
-  assert.ok(p.hook('session-start', {}));
-  assert.ok(fs.readdirSync(path.join(p.dir, '.claude/nsit')).some((f) => f.startsWith('rules.json.corrupt-')));
+  const out = p.hook('session-start', {});
+  assert.match(ctx(out), /cannot be read[\s\S]*no rule is lost/);
+  assert.throws(() => add(p, { text: 'Use zod' }), (err) => /cannot be read/.test(err.stderr));
+  assert.equal(p.read('CLAUDE.md'), before, 'the block is not wiped');
+  assert.equal(p.read('.claude/nsit/rules.json'), '{nope', 'the broken file is left for fixing');
 });
 
 // ---------- extensions ----------
@@ -406,4 +410,341 @@ test('extension: replay runs a task with and without a rule and keeps it only if
   assert.equal(p.sh('worktree', 'list').trim().split('\n').length, 1, 'throwaway copies are removed');
   assert.match(replay({ FAKE_ALWAYS_RIGHT: '1' }, 'r1', 'add dayjs', '--retire'), /may not be needed[\s\S]*Retired r1/);
   assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].status, 'retired', 'a rule that makes no difference goes');
+});
+
+// ---------- second review: secrets ----------
+
+const keptFiles = (p) => {
+  const common = path.resolve(p.dir, p.sh('rev-parse', '--git-common-dir').trim());
+  return ['.claude/nsit/rules.json', '.claude/nsit/history.jsonl', 'CLAUDE.md'].filter(p.exists).map(p.read).join('\n') +
+    (fs.existsSync(path.join(common, 'nsit/state.json')) ? fs.readFileSync(path.join(common, 'nsit/state.json'), 'utf8') : '') +
+    fs.readdirSync(path.join(os.tmpdir(), 'nsit-sessions')).filter((f) => f.includes(String(RUN))).map((f) => fs.readFileSync(path.join(os.tmpdir(), 'nsit-sessions', f), 'utf8')).join('\n');
+};
+
+test('secrets: the error text of a failed command is never kept, only what kind of failure it was', () => {
+  const j = (...a) => a.join('');
+  const leaks = [j('Zq8RtY2pLmN4', 'xW7vB'), j('c2VjcmV0LWtleS', '1mb3ItdGVzdHM='), j('token abc', 'DEF123ghi')];
+  const p = project({ 'package.json': '{"scripts":{}}' });
+  const fail = (sid) => p.hook('post-tool-failure', {
+    session_id: sid, tool_name: 'Bash', tool_input: { command: 'node scripts/sync.js' },
+    error: `Error: cannot find module './config' while calling https://api.example.com/v1?key=${leaks[0]}\n${leaks[1]}\n${leaks[2]}`,
+  });
+  fail(`s-leak-a-${RUN}`);
+  const out = fail(`s-leak-b-${RUN}`);
+  assert.match(out.systemMessage, /learned from a repeated failure/);
+  assert.match(p.read('.claude/nsit/rules.json'), /module not found/);
+  const kept = keptFiles(p);
+  for (const leak of leaks) assert.equal(kept.includes(leak), false, `kept ${leak}`);
+});
+
+test('secrets: .env files in subfolders, PASS/SALT/PW names, plain and random values', () => {
+  const j = (...a) => a.join('');
+  const p = project({ 'apps/api/.env': `DB_PASS=hunter22\nSESSION_SALT=pepperish\nADMIN_EMAIL_PW=pw12\nAPP_NAME=shop\nNODE_ENV=development\n` });
+  const secrets = ['hunter22', 'pepperish', 'pw12', 'abcdefghijklmno', j('Zq8R', 'tY2pLmN4'), j('aGVsbG8gd29ybGQ', 'gdGhpcyBpcyBhIGtleQ9xZ3')];
+  add(p, {
+    text: 'Use the shop database in development',
+    why: `login is hunter22 / pepperish / pw12; api_key=${secrets[3]} and x-api-key: ${secrets[4]}; key ${secrets[5]}`,
+  });
+  const kept = keptFiles(p);
+  for (const s of secrets) assert.equal(kept.includes(s), false, `kept ${s}`);
+  assert.match(kept, /Use the shop database in development/, 'short plain values stay readable');
+});
+
+// ---------- second review: the six jobs ----------
+
+test('job 6: more ways of saying "I told you before" are noticed, and the likely rule is named', () => {
+  const p = project();
+  add(p, { text: 'Use pnpm, not npm', why: 'lockfile' });
+  for (const prompt of ['I asked you before, use pnpm', 'Again?! npm again', 'how often do I have to tell you about pnpm', 'we went over this']) {
+    assert.match(ctx(p.hook('user-prompt', { prompt })), /told you this before/, prompt);
+  }
+  assert.match(ctx(p.hook('user-prompt', { prompt: 'I asked you before: pnpm, not npm' })), /r1 "Use pnpm, not npm"/);
+  assert.doesNotMatch(ctx(p.hook('user-prompt', { prompt: 'run the tests again' })), /told you this before/);
+});
+
+test('job 6: a "never" rule tied to a command stops the first call each session; a reminder-only rule does not', () => {
+  const p = project();
+  add(p, { text: 'Never run prisma migrate deploy against production', why: 'deploys run migrations', scope: { commands: ['prisma migrate deploy'] } });
+  const sid = `s-mig-${RUN}`;
+  const pre = () => p.hook('pre-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npx prisma migrate deploy' } });
+  assert.equal(decision(pre()), 'deny');
+  assert.notEqual(decision(pre()), 'deny', 'a second try goes through');
+});
+
+test('job 6: flags and shell writes are caught; qualified written rules only remind', () => {
+  const p = project({
+    'CLAUDE.md': "- Never use `--no-verify`\n- Don't run `pnpm test` in watch mode\n- Don't edit `src/generated/`\n",
+    'src/generated/a.ts': 'x',
+  });
+  const pre = (command) => p.hook('pre-tool', { session_id: `s-q-${RUN}`, tool_name: 'Bash', tool_input: { command } });
+  assert.equal(decision(pre('git commit --no-verify -m wip')), 'deny');
+  assert.equal(decision(pre('rm -rf src/generated')), 'deny', 'Bash cannot get round a path rule');
+  assert.equal(decision(pre("sed -i '' 's/a/b/' src/generated/a.ts")), 'deny');
+  assert.notEqual(decision(pre('pnpm test --watch=false')), 'deny', 'only some uses are banned: a reminder');
+});
+
+test('job 3: a never-rule in a nested CLAUDE.md applies only in its folder', () => {
+  const p = project({ 'packages/web/CLAUDE.md': "- Never edit `dist/`\n", 'packages/web/dist/a.js': 'x', 'dist/b.js': 'y' });
+  const edit = (f) => decision(p.hook('pre-tool', { tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, f) } }));
+  assert.equal(edit('packages/web/dist/a.js'), 'deny');
+  assert.equal(edit('dist/b.js'), undefined);
+});
+
+test('job 6: enforce true uses the scope, an exact form and allowed forms work', () => {
+  const p = project();
+  assert.throws(() => add(p, { text: 'Never do it', enforce: true }), (err) => /scope has no commands or paths/.test(err.stderr));
+  add(p, { text: 'Never run the full flutter suite', why: 'it hangs here', enforce: { commands: ['flutter test$'] } });
+  add(p, { text: 'Never run prisma db push', scope: { commands: ['prisma db push'] }, enforce: true });
+  add(p, { text: 'Only run e2e tests with a filter', enforce: { commands: ['pnpm e2e'], unless: ['pnpm e2e --grep'] } });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  assert.equal(bash('cd app && flutter test'), 'deny');
+  assert.equal(bash('flutter test test/features/invoice_test.dart'), undefined, 'the run the rule asks for');
+  assert.equal(bash('npx prisma db push'), 'deny');
+  assert.equal(bash('pnpm e2e'), 'deny');
+  assert.equal(bash('pnpm e2e --grep checkout'), undefined);
+  assert.match(p.read('CLAUDE.md'), /Why:\* it hangs here\. \*From/, 'one period');
+});
+
+test('job 2: a branch that does not exist is refused, with the likely name', () => {
+  const p = project({ 'a.js': 'x' });
+  p.sh('branch', 'redesign');
+  assert.throws(() => add(p, { text: 'Freeze', until: 'branch-merged:redesgin' }), (err) => /no branch `redesgin`.*`redesign`/.test(err.stderr));
+});
+
+test('job 2: a fast-forward merge then branch -d, and a squash merge, both end the rule', () => {
+  for (const how of ['ff-delete', 'squash']) {
+    const p = project({ 'src/checkout.js': 'x' });
+    p.sh('checkout', '-qb', 'redesign');
+    fs.writeFileSync(path.join(p.dir, 'src/checkout.js'), 'new');
+    p.sh('commit', '-qam', 'redesign');
+    p.sh('checkout', '-q', 'main');
+    fs.writeFileSync(path.join(p.dir, 'other.js'), 'o');
+    p.sh('add', 'other.js');
+    p.sh('commit', '-qm', 'other work');
+    add(p, { text: 'Leave checkout alone', scope: { paths: ['src/checkout.js'] }, until: 'branch-merged:redesign' });
+    assert.doesNotMatch(ctx(p.hook('session-start', {})), /ended/, how);
+    if (how === 'ff-delete') { p.sh('rebase', '-q', 'main', 'redesign'); p.sh('checkout', '-q', 'main'); p.sh('merge', '-q', '--ff-only', 'redesign'); p.sh('branch', '-d', 'redesign'); } else { p.sh('merge', '-q', '--squash', 'redesign'); p.sh('commit', '-qm', 'Redesign (#12)'); }
+    assert.match(ctx(p.hook('post-tool', { tool_name: 'Bash', tool_input: { command: 'git merge redesign' } })), /just ended/, how);
+  }
+});
+
+test('job 2: a prerelease does not end a rule waiting for the release', () => {
+  const p = project({ 'package.json': '{"version":"2.0.0-rc.1"}' });
+  add(p, { text: 'Keep the v1 endpoints', until: 'version:2.0.0' });
+  p.hook('session-start', {});
+  assert.match(p.read('CLAUDE.md'), /v1 endpoints/);
+  fs.writeFileSync(path.join(p.dir, 'package.json'), '{"version":"2.0.0"}');
+  p.hook('session-start', {});
+  assert.doesNotMatch(p.read('CLAUDE.md'), /v1 endpoints/);
+});
+
+test('job 2: a rule whose folder moved is flagged with where it went; ignored and removed paths are not stale', () => {
+  const p = project({ 'src/pages/checkout/index.tsx': 'x', '.gitignore': 'dist/\n', 'CLAUDE.md': '- Build output goes to `dist/`\n- `e2e/` was removed in phase 9\n' });
+  add(p, { text: 'Leave checkout alone', scope: { paths: ['src/pages/checkout/**'] } });
+  p.sh('add', '-A'); p.sh('commit', '-qm', 'rule');
+  fs.mkdirSync(path.join(p.dir, 'src/features'));
+  p.sh('mv', 'src/pages/checkout', 'src/features/checkout');
+  const text = ctx(p.hook('session-start', {}));
+  assert.match(text, /`src\/pages\/checkout\/\*\*` matches no file \(moved to `src\/features\/checkout\/`\?\)/);
+  assert.doesNotMatch(text, /`dist\/`|`e2e\/`/);
+});
+
+test('job 5: the same or the opposite rule is noticed, hand-written lines included', () => {
+  const p = project({ 'CLAUDE.md': '# Dev\n- Always use pnpm\n' });
+  const first = add(p, { text: 'Use pnpm, not npm', why: 'lockfile' });
+  assert.match(first, /CLAUDE\.md:2 \("- Always use pnpm"\) may say the same.*replaces_line/);
+  assert.match(add(p, { text: 'Use npm for installs' }), /CONTRADICTS r1 \("Use pnpm, not npm"\) on npm/);
+  const scan = project({ 'CLAUDE.md': '- Use pnpm, not npm\n- Never use npm; pnpm only\n- Use npm for installs\n' });
+  const out = scan.run(['check']);
+  assert.match(out, /duplicate\s+CLAUDE\.md:2/);
+  assert.match(out, /contradiction\s+CLAUDE\.md:3.*on npm/);
+});
+
+test('job 5: rule lines stay short: no "not stated", no "whole project"', () => {
+  const p = project();
+  add(p, { text: 'Use zod for validation' });
+  const line = p.read('CLAUDE.md').split('\n').find((l) => l.includes('zod'));
+  assert.doesNotMatch(line, /not stated|whole project|Claude Code session/);
+  assert.ok(line.length < 90, line);
+});
+
+test('job 3: a table row or a removal note is not misplaced or stale; a check can leave a folder out', () => {
+  const p = project({ 'CLAUDE.md': '| `frontend/` | Flutter app | frontend/CONTEXT.md |\n', 'frontend/a.dart': 'x', 'specs/CONTEXT.md': '# specs/\n', 'docs/a.md': 'see specs/ for it\n' });
+  assert.doesNotMatch(p.run(['check']), /misplaced/);
+  add(p, { text: 'No spec references in docs', check: { forbid: 'specs/', exclude: ['specs/**'] } });
+  assert.throws(() => p.run(['verify']), (err) => /docs\/a\.md:1/.test(err.stdout) && !/specs\/CONTEXT/.test(err.stdout));
+});
+
+test('AGENTS.md: its never-rules are blocked, and a repo with only AGENTS.md gets the block there', () => {
+  const p = project({ 'AGENTS.md': '# Rules\n- Never run `flutter clean`\n' });
+  assert.equal(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'flutter clean' } })), 'deny');
+  add(p, { text: 'Use riverpod for state', why: 'one way' });
+  assert.match(p.read('AGENTS.md'), /never-say-it-twice:start[\s\S]*riverpod/);
+  assert.equal(p.read('CLAUDE.md'), '@AGENTS.md\n', 'Claude Code reads it through the import');
+});
+
+// ---------- second review: robustness ----------
+
+test('robustness: rules added side by side are all kept', async () => {
+  const p = project();
+  const { spawn } = await import('node:child_process');
+  await Promise.all(Array.from({ length: 12 }, (_, i) => new Promise((resolve, reject) => {
+    const child = spawn('node', [NSIT, 'add'], { cwd: p.dir, env: { ...process.env, CLAUDE_PROJECT_DIR: p.dir } });
+    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`add ${i} exited ${code}`))));
+    child.stdin.end(JSON.stringify({ text: `Parallel rule number ${i} about topic${i}` }));
+  })));
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules.length, 12);
+});
+
+test('robustness: a git conflict in rules.json keeps both sides and renumbers the clash', () => {
+  const p = project();
+  add(p, { text: 'Use date-fns, not moment' });
+  p.sh('add', '-A'); p.sh('commit', '-qm', 'r1');
+  p.sh('checkout', '-qb', 'other');
+  add(p, { text: 'Use zod for validation' });
+  p.sh('commit', '-qam', 'zod');
+  p.sh('checkout', '-q', 'main');
+  add(p, { text: 'Use vitest for tests' });
+  p.sh('commit', '-qam', 'vitest');
+  try { p.sh('merge', '-q', 'other'); } catch { /* conflict expected */ }
+  assert.match(p.read('.claude/nsit/rules.json'), /^<<<<<<< /m);
+  assert.match(p.hook('session-start', {}).systemMessage, /merged rules from both sides/);
+  const rules = JSON.parse(p.read('.claude/nsit/rules.json')).rules;
+  assert.deepEqual(rules.map((r) => r.text).sort(), ['Use date-fns, not moment', 'Use vitest for tests', 'Use zod for validation']);
+  assert.equal(new Set(rules.map((r) => r.id)).size, 3, 'no two rules share an id');
+});
+
+test('robustness: outside git, a subfolder uses the store above it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nsit-nogit-'));
+  const env = { ...process.env, CLAUDE_PROJECT_DIR: '' };
+  execFileSync('node', [NSIT, 'add'], { cwd: dir, env, input: '{"text":"Top rule"}' });
+  fs.mkdirSync(path.join(dir, 'sub'));
+  execFileSync('node', [NSIT, 'add'], { cwd: path.join(dir, 'sub'), env, input: '{"text":"Sub rule"}' });
+  assert.equal(fs.existsSync(path.join(dir, 'sub/.claude')), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.claude/nsit/rules.json'), 'utf8')).rules.length, 2);
+});
+
+test('robustness: login, network and pipe-filter failures teach nothing', () => {
+  const p = project();
+  for (const sid of [`s-tr-a-${RUN}`, `s-tr-b-${RUN}`]) {
+    assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: './deploy.sh' }, error: 'HTTP 401 Unauthorized' }), null);
+    assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm view x' }, error: 'getaddrinfo ENOTFOUND registry' }), null);
+    assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm test | grep checkout' }, error: 'exit code 1' }), null);
+  }
+  assert.equal(p.exists('.claude/nsit/rules.json'), false);
+});
+
+test('worktrees share the failure counts: one failure in each makes a lesson', () => {
+  const p = project({ 'package.json': '{"scripts":{"dev":"vite"}}' });
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'nsit-wt-'));
+  p.sh('worktree', 'add', '-q', '--detach', path.join(wt, 'b'));
+  const failIn = (dir, sid) => JSON.parse(execFileSync('node', [NSIT, 'hook', 'post-tool-failure'], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: dir },
+    input: JSON.stringify({ session_id: sid, cwd: dir, tool_name: 'Bash', tool_input: { command: 'npm start' }, error: 'npm error Missing script: "start"' }),
+  }));
+  failIn(p.dir, `s-wt-a-${RUN}`);
+  assert.match(failIn(path.join(wt, 'b'), `s-wt-b-${RUN}`).systemMessage, /learned from a repeated failure/);
+  assert.equal(p.exists('.claude/nsit/state.json'), false, 'counters are not a change to commit');
+});
+
+test('Windows: the plugin\'s own nsit path is recognised', () => {
+  process.env.CLAUDE_PLUGIN_ROOT = 'C:\\Users\\me\\.claude\\plugins\\nsit';
+  const ok = isOwnCommand('"C:\\Users\\me\\.claude\\plugins\\nsit\\bin\\nsit" list');
+  delete process.env.CLAUDE_PLUGIN_ROOT;
+  // path.join uses the platform separator; on macOS/Linux the backslashes are normalised before comparing.
+  assert.equal(ok, true);
+  assert.equal(isOwnCommand('"C:\\x\\..\\nsit" list'), false);
+});
+
+// ---------- third review: verified findings ----------
+
+test('third review: a failed command keeps only its name, never its arguments', () => {
+  const j = (...a) => a.join('');
+  const leaks = [j('hun', 'ter22'), j('9f8e7d6c', '5b4a3210'), j('s3cret', 'Passw0rd')];
+  const p = project();
+  for (const sid of [`s-arg-a-${RUN}`, `s-arg-b-${RUN}`]) {
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: `sshpass -p ${leaks[0]} ssh deploy@host ./x.sh` }, error: 'Permission denied, please try again.' });
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: `curl -f -H "Authorization: Token ${leaks[1]}" https://x.invalid` }, error: 'cannot find module' });
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: `redis-cli -a ${leaks[2]} ping` }, error: 'command not found' });
+  }
+  const kept = keptFiles(p);
+  for (const leak of leaks) assert.equal(kept.includes(leak), false, `kept ${leak}`);
+});
+
+test('third review: failing tests, types or lint never become a lesson that blocks', () => {
+  const p = project({ 'package.json': '{"scripts":{"test":"vitest"}}' });
+  for (const [sid, error] of [[`s-tf-a-${RUN}`, 'Tests: 2 failed'], [`s-tf-b-${RUN}`, 'error TS2322: x'], [`s-tf-c-${RUN}`, 'Tests: 1 failed']]) {
+    assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm test' }, error }), null);
+  }
+  assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npm test' } })), 'deny');
+});
+
+test('third review: ordinary CLAUDE.md lines are not reported as duplicates or contradictions', () => {
+  const p = project({ 'CLAUDE.md': [
+    '- Use pnpm.', '- Run tests with `pnpm test`.', "- Don't run `pnpm test` in watch mode in CI.",
+    "- Don't use `any` types.", '- Use TypeScript types for all props.', '- Prefer async/await over promise chains.', '- Use promises for the queue worker.',
+  ].join('\n') });
+  assert.doesNotMatch(p.run(['check']), /duplicate|contradiction/);
+});
+
+test('third review: a qualified never-rule tied to a command only reminds', () => {
+  const p = project();
+  add(p, { text: 'Never run `pnpm test` without `--run`', scope: { commands: ['pnpm test'] } });
+  assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'pnpm test --run' } })), 'deny');
+});
+
+test('third review: copying out of a protected folder, a name containing the folder, and a folder rule file block nothing', () => {
+  const p = project({ 'src/generated/a.ts': 'x', 'app/CLAUDE.md': '- Never run `npm install` here.\n', 'legacy/x.js': 'x' });
+  add(p, { text: "Don't edit generated code", enforce: { paths: ['src/generated/'] } });
+  add(p, { text: 'Never run `npm audit fix`', scope: { paths: ['legacy/**'] } });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  assert.equal(bash('cp src/generated/a.ts /tmp/a.ts'), undefined);
+  assert.equal(bash('cp /tmp/a.ts src/generated/a.ts'), 'deny');
+  assert.equal(bash('npm install happy-dom'), undefined, '"happy-dom" is not the app folder');
+  assert.equal(bash('cd app && npm install'), 'deny');
+  assert.equal(bash('npm audit fix'), undefined, 'a legacy/** rule is not a project-wide ban');
+});
+
+test('third review: brace globs, symlinked CLAUDE.md, short SHAs, redirects', () => {
+  const p = project({ 'src/a.ts': "import m from 'moment';\n", 'AGENTS.md': '# Rules\n' });
+  fs.symlinkSync('AGENTS.md', path.join(p.dir, 'CLAUDE.md'));
+  p.sh('branch', 'redesign');
+  add(p, { text: 'No moment', check: { forbid: "from 'moment'", paths: ['src/**/*.{ts,tsx}'] }, until: 'branch-merged:redesign' });
+  assert.throws(() => p.run(['verify']), (err) => /src\/a\.ts:1/.test(err.stdout));
+  assert.ok(fs.lstatSync(path.join(p.dir, 'CLAUDE.md')).isSymbolicLink(), 'the symlink stays');
+  assert.match(p.read('AGENTS.md'), /No moment/);
+  assert.doesNotMatch(p.read('.claude/nsit/rules.json'), /[0-9a-f]{32,}/, 'no long hex');
+  add(p, { text: 'Never run the bare suite', enforce: { commands: ['pnpm test$'] } });
+  assert.equal(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'pnpm test 2>&1 > out.txt' } })), 'deny');
+});
+
+test('third review: ordinary prompts are not taken for "I told you before"', () => {
+  const p = project();
+  for (const prompt of ['Can you run the tests again?', 'Try again!', 'Please keep using the same naming', 'Still using it? ok', 'The build broke again?']) {
+    assert.doesNotMatch(ctx(p.hook('user-prompt', { prompt })), /told you this before/, prompt);
+  }
+});
+
+test('third review: squash then delete ends a rule made on a fresh branch; no main means never guess; planned folders are not stale', () => {
+  const p = project({ 'src/checkout.js': 'x' });
+  p.sh('branch', 'redesign');
+  add(p, { text: 'Leave checkout alone', until: 'branch-merged:redesign' });
+  p.sh('checkout', '-q', 'redesign');
+  fs.writeFileSync(path.join(p.dir, 'src/checkout.js'), 'new');
+  p.sh('commit', '-qam', 'redesign');
+  p.sh('checkout', '-q', 'main');
+  p.hook('session-start', {}); // seen with its commits
+  p.sh('merge', '-q', '--squash', 'redesign'); p.sh('commit', '-qm', 'Redesign'); p.sh('branch', '-D', 'redesign');
+  assert.match(ctx(p.hook('post-tool', { tool_name: 'Bash', tool_input: { command: 'git branch -D redesign' } })), /just ended/);
+
+  const q = project({ 'a.js': 'x' });
+  q.sh('branch', '-m', 'main', 'develop');
+  q.sh('checkout', '-qb', 'feature');
+  add(q, { text: 'Freeze', until: 'branch-merged:feature' });
+  fs.writeFileSync(path.join(q.dir, 'a.js'), 'y'); q.sh('commit', '-qam', 'f');
+  assert.doesNotMatch(q.run(['check']), /was merged/);
+
+  const r = project({ 'src/a.js': 'x' });
+  add(r, { text: 'Payments use the new client', scope: { paths: ['src/features/payments/**'] } });
+  assert.doesNotMatch(r.run(['check']), /matches no file/);
 });

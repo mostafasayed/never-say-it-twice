@@ -2,13 +2,16 @@
 // CLAUDE.md (managed block) and .claude/rules/nsit-*.md are generated from it, so Claude Code
 // loads project rules at startup and folder rules only when a matching file is touched.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 export const STORE_DIR = path.join('.claude', 'nsit');
 export const MARK_START = '<!-- never-say-it-twice:start -->';
 export const MARK_END = '<!-- never-say-it-twice:end -->';
 const RULE_FILE_PREFIX = 'nsit-';
+const DEFAULT_SOURCE = 'said in a Claude Code session';
 
 export function git(args, cwd) {
   try {
@@ -22,12 +25,24 @@ export function git(args, cwd) {
 export function defaultBranch(root) {
   const remote = git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], root);
   const local = remote && remote.replace(/^origin\//, '');
-  for (const b of [local, 'main', 'master'].filter(Boolean)) if (git(['rev-parse', '--verify', '--quiet', `refs/heads/${b}`], root)) return b;
-  return remote || 'HEAD';
+  const configured = git(['config', 'init.defaultBranch'], root);
+  for (const b of [local, 'main', 'master', configured].filter(Boolean)) if (git(['rev-parse', '--verify', '--quiet', `refs/heads/${b}`], root)) return b;
+  return remote || null; // none: the caller decides (a branch rule then uses the branch it was made on)
 }
 
+// Outside git, walk up to the folder that already holds the store (or a .claude folder / CLAUDE.md),
+// so `cd sub && nsit add` doesn't start a second store in sub/.
 export function projectRoot(cwd = process.cwd()) {
-  return process.env.CLAUDE_PROJECT_DIR || git(['rev-parse', '--show-toplevel'], cwd) || cwd;
+  if (process.env.CLAUDE_PROJECT_DIR) return process.env.CLAUDE_PROJECT_DIR;
+  const top = git(['rev-parse', '--show-toplevel'], cwd);
+  if (top) return top;
+  for (const marker of [STORE_DIR, '.claude', 'CLAUDE.md']) {
+    for (let d = path.resolve(cwd); ; d = path.dirname(d)) {
+      if (d !== os.homedir() && fs.existsSync(path.join(d, marker))) return d;
+      if (path.dirname(d) === d) break;
+    }
+  }
+  return cwd;
 }
 
 export const today = () => new Date().toISOString().slice(0, 10);
@@ -57,33 +72,71 @@ const SECRET_PATTERNS = [
   /(?<=--(?:token|password|secret|api-key|apikey)[= ])\S+/gi,
   /(?<=\bmysql\b.*\s-p)\S{4,}/g,
 ];
-// `API_TOKEN=abc123…`, `password: "hunter22"`: a value, not prose like "password: hashed with bcrypt".
-const KEY_VALUE = /\b([A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?)[A-Za-z0-9_]*["']?)(\s*[=:]\s*)("[^"]+"|'[^']+'|(?=[^\s,;]*\d)[^\s,;]{6,})/gi;
-const SECRET_NAME = /SECRET|TOKEN|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH|PRIVATE|DSN|DATABASE_URL|CONNECTION/i;
+// A secret-sounding key name: one whole part of a snake, kebab or camel name (`DB_PASS`, `x-api-key`, `apiKey`),
+// so `keyboard` or `passport` are not taken for one.
+const SECRET_WORD = String.raw`(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD|PW|API[_-]?KEY|KEY|SALT|AUTH|CREDENTIALS?|DSN|SIGNATURE|SIG)`;
+const SECRET_KEY_NAME = String.raw`(?:[A-Za-z0-9]+[_-])*[A-Za-z0-9]*?${SECRET_WORD}(?:[_-][A-Za-z0-9]+)*`;
+// `API_TOKEN=abc123…`, `password: "hunter22"`, `api_key=abcdefghijklmno`: a value, not prose like "password: hashed with bcrypt".
+const KEY_VALUE = new RegExp(String.raw`\b(${SECRET_KEY_NAME}["']?)(\s*[=:]\s*)("[^"]+"|'[^']+'|(?=[^\s,;&]*\d)[^\s,;&]{6,}|[^\s,;&]{8,})`, 'gi');
+const SECRET_NAME = new RegExp(String.raw`(^|[_-])${SECRET_WORD}([_-]|$)|PRIVATE|DATABASE_URL|CONNECTION|CERT`, 'i');
 const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^/\s@]+@/gi;
+const URL_SECRET_PARAM = /([?&][\w.-]*(?:key|token|secret|sig|signature|password|passwd|pass|auth|code|credential|session)[\w.-]*=)[^&\s#"']+/gi;
+// Values that are never secrets: they would only mangle rules if redacted.
+const PLAIN_VALUE = /^(true|false|yes|no|on|off|null|none|localhost|127\.0\.0\.1|0\.0\.0\.0|development|production|test|testing|staging|debug|info|warn|warning|error|\d+(\.\d+)*)$/i;
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', 'vendor', '.venv', 'venv', '.next', '.turbo', 'coverage', 'target', '.cache']);
 
+// Every .env* file in the project (subfolders too: `apps/api/.env`), except examples.
+function envFiles(root) {
+  const found = [];
+  let budget = 3000; // ponytail: bounded walk; a huge tree past this many folders only checks what it reached
+  const walk = (dir, depth) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (e.isFile() && /^\.env(\..+)?$/.test(e.name) && !/\.(example|sample|template|dist|defaults)$/.test(e.name)) found.push(path.join(dir, e.name));
+      else if (e.isDirectory() && depth < 5 && !SKIP_DIRS.has(e.name) && --budget > 0) walk(path.join(dir, e.name), depth + 1);
+    }
+  };
+  walk(root, 0);
+  return found;
+}
+
+const envCache = new Map();
 function envValues(root) {
-  const values = [];
-  let names = [];
-  try {
-    names = fs.readdirSync(root).filter((n) => /^\.env(\..+)?$/.test(n) && !/\.(example|sample|template)$/.test(n));
-  } catch {
-    return values;
-  }
-  for (const name of names) {
+  if (envCache.has(root)) return envCache.get(root);
+  const values = new Set();
+  for (const file of envFiles(root)) {
     let text = '';
-    try { text = fs.readFileSync(path.join(root, name), 'utf8'); } catch { continue; }
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
     for (const line of text.split('\n')) {
-      const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+      const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[=:]\s*(.*)$/);
       if (!m) continue;
-      const value = m[2].trim().replace(/^(["'])(.*)\1$/, '$2');
-      // Every value of a secret-named key; other values only if they look like one
-      // (NODE_ENV=development or DB_HOST=localhost are not secrets and must not mangle rules).
-      const looksSecret = value.length >= 16 && /\d/.test(value) && /[A-Za-z]/.test(value);
-      if (value.length >= 4 && (SECRET_NAME.test(m[1]) || looksSecret)) values.push(value);
+      const value = m[2].trim().replace(/\s+#.*$/, '').replace(/^(["'])(.*)\1$/, '$2');
+      if (value.length < 4 || PLAIN_VALUE.test(value)) continue;
+      // Any value of a secret-named key; any other value long enough to be one (`APP_NAME=shop` stays readable).
+      if (SECRET_NAME.test(m[1]) || value.length >= 8) values.add(value);
     }
   }
-  return values;
+  // Longest first, so a value that contains another is removed whole.
+  const sorted = [...values].sort((a, b) => b.length - a.length);
+  envCache.set(root, sorted);
+  return sorted;
+}
+
+// Shannon entropy in bits per character: random keys are high, words and identifiers are low.
+function entropy(s) {
+  const counts = {};
+  for (const c of s) counts[c] = (counts[c] || 0) + 1;
+  return Object.values(counts).reduce((h, n) => h - (n / s.length) * Math.log2(n / s.length), 0);
+}
+
+// A long random-looking value in no known format: mixed case and digits, or a long hex string.
+const RANDOMISH = /[A-Za-z0-9+/_=-]{20,}/g;
+function looksRandom(token) {
+  if (/^[a-f0-9]{32,}$/i.test(token)) return true; // hex keys (a full git SHA goes too: safe side)
+  const bare = token.replace(/^[-/]+|[-/=]+$/g, '');
+  if (bare.length < 20 || /\/[a-z]+\//.test(bare)) return false; // `src/pages/checkout/...` is a path
+  return /[a-z]/.test(bare) && /[A-Z]/.test(bare) && /\d/.test(bare) && entropy(bare) >= 3.5;
 }
 
 export function redact(text, root) {
@@ -92,7 +145,9 @@ export function redact(text, root) {
   for (const value of envValues(root)) out = out.split(value).join('[redacted]');
   for (const re of SECRET_PATTERNS) out = out.replace(re, '[redacted]');
   out = out.replace(URL_PASSWORD, '$1[redacted]@');
+  out = out.replace(URL_SECRET_PARAM, '$1[redacted]');
   out = out.replace(KEY_VALUE, (_, key, sep) => `${key}${sep}[redacted]`);
+  out = out.replace(RANDOMISH, (t) => (looksRandom(t) ? '[redacted]' : t));
   return out;
 }
 
@@ -100,21 +155,76 @@ export function redact(text, root) {
 
 const emptyStore = () => ({ version: 1, nextId: 1, rules: [] });
 
+// rules.json after a git merge of two branches that both added rules: take both sides.
+function fromConflict(text) {
+  if (!/^<<<<<<< /m.test(text)) return null;
+  const side = (keep) => {
+    let state = 'both';
+    return text.split('\n').filter((line) => {
+      if (/^<<<<<<< /.test(line)) { state = 'ours'; return false; }
+      if (/^\|\|\|\|\|\|\| /.test(line) && state === 'ours') { state = 'base'; return false; } // diff3 style: the common ancestor
+      if (/^=======\s*$/.test(line) && (state === 'ours' || state === 'base')) { state = 'theirs'; return false; }
+      if (/^>>>>>>> /.test(line)) { state = 'both'; return false; }
+      return state === 'both' || state === keep;
+    }).join('\n');
+  };
+  try {
+    const ours = JSON.parse(side('ours'));
+    const theirs = JSON.parse(side('theirs'));
+    const rules = [...ours.rules];
+    for (const r of theirs.rules) {
+      const same = rules.find((x) => x.id === r.id);
+      if (same && same.text === r.text && same.when === r.when) {
+        if (same.status === 'active' && r.status !== 'active') Object.assign(same, r); // ended on the other branch
+        continue;
+      }
+      rules.push(r);
+    }
+    return { ...emptyStore(), ...ours, rules };
+  } catch {
+    return null;
+  }
+}
+
+// Two rules with one id (two branches each made an r5): renumber the later ones.
+function uniqueIds(store) {
+  const seen = new Set();
+  let next = Math.max(store.nextId || 1, ...store.rules.map((r) => Number(String(r.id).slice(1)) + 1 || 1));
+  for (const r of store.rules) {
+    if (seen.has(r.id)) {
+      const old = r.id;
+      r.id = `r${next++}`;
+      r.renumberedFrom = old;
+    }
+    seen.add(r.id);
+  }
+  store.nextId = next;
+  return store;
+}
+
+// A store that cannot be read is never overwritten: `corrupt` is set, and save / renderViews refuse,
+// so the rules already in CLAUDE.md are not wiped by an empty store.
 export function load(root) {
   const file = path.join(root, STORE_DIR, 'rules.json');
   if (!fs.existsSync(file)) return emptyStore();
+  const text = fs.readFileSync(file, 'utf8');
   try {
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const data = JSON.parse(text);
     if (!Array.isArray(data.rules)) throw new Error('no rules array');
-    return { ...emptyStore(), ...data };
+    return uniqueIds({ ...emptyStore(), ...data });
   } catch {
-    // Never silently overwrite a store we cannot read: keep a copy, start fresh.
-    fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
-    return emptyStore();
+    const merged = fromConflict(text);
+    if (merged) {
+      const store = uniqueIds(merged);
+      store.mergedConflict = true;
+      return store;
+    }
+    return { ...emptyStore(), corrupt: path.join(STORE_DIR, 'rules.json') };
   }
 }
 
 export function writeAtomic(file, text) {
+  try { file = fs.realpathSync(file); } catch { /* new file */ } // write through a symlink, never replace it
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, text);
@@ -122,7 +232,16 @@ export function writeAtomic(file, text) {
 }
 
 export function save(root, store) {
-  writeAtomic(path.join(root, STORE_DIR, 'rules.json'), `${JSON.stringify(store, null, 2)}\n`);
+  if (store.corrupt) throw new Error(`${store.corrupt} cannot be read (fix the JSON or the git conflict in it), so nothing was saved`);
+  const { corrupt, mergedConflict, ...data } = store;
+  writeAtomic(path.join(root, STORE_DIR, 'rules.json'), `${JSON.stringify(data, null, 2)}\n`);
+  // Two branches that both add to the log merge without a conflict (git's built-in union merge).
+  const attributes = path.join(root, STORE_DIR, '.gitattributes');
+  if (!fs.existsSync(attributes)) fs.writeFileSync(attributes, 'history.jsonl merge=union\n');
+  if (mergedConflict) {
+    const log = path.join(root, STORE_DIR, 'history.jsonl');
+    try { fs.writeFileSync(log, fs.readFileSync(log, 'utf8').split('\n').filter((l) => !/^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)/.test(l)).join('\n')); } catch { /* no log */ }
+  }
 }
 
 export function appendHistory(root, entry) {
@@ -131,19 +250,83 @@ export function appendHistory(root, entry) {
   fs.appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
 }
 
+// The git folder all worktrees of this repo share, or null outside git. Read from the files
+// (`.git` is a folder, or in a worktree a file naming one whose `commondir` points back): no git process,
+// since every hook needs it.
+const commonDirs = new Map();
+function commonGitDir(root) {
+  if (commonDirs.has(root)) return commonDirs.get(root);
+  let found = null;
+  for (let d = path.resolve(root); ; d = path.dirname(d)) {
+    const dotGit = path.join(d, '.git');
+    try {
+      if (fs.statSync(dotGit).isDirectory()) { found = dotGit; break; }
+      const gitdir = path.resolve(d, fs.readFileSync(dotGit, 'utf8').match(/^gitdir:\s*(.+)$/m)[1].trim());
+      let common = gitdir;
+      try { common = path.resolve(gitdir, fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim()); } catch { /* not a worktree */ }
+      found = common;
+      break;
+    } catch { /* keep walking */ }
+    if (path.dirname(d) === d) break;
+  }
+  commonDirs.set(root, found);
+  return found;
+}
+
+// Counters live in the shared git folder, so every worktree of a repo adds to the same counts
+// (a failure in two worktrees is two sessions) and they never show up as a change to commit.
+export function stateFile(root) {
+  const common = commonGitDir(root);
+  return common ? path.join(common, 'nsit', 'state.json') : path.join(root, STORE_DIR, 'state.json');
+}
+
 // Small JSON state that outlives sessions: how often rules were broken, shown and blocked,
-// a session counter, and commands that keep failing.
+// a session counter, and commands that keep failing (the command and the kind of failure only).
 export function loadState(root) {
   const empty = { sessions: 0, violations: {}, usage: {}, failures: {} };
-  try {
-    return { ...empty, ...JSON.parse(fs.readFileSync(path.join(root, STORE_DIR, 'state.json'), 'utf8')) };
-  } catch {
-    return empty;
+  const file = stateFile(root);
+  const old = path.join(root, STORE_DIR, 'state.json');
+  if (file !== old && !fs.existsSync(file) && fs.existsSync(old)) {
+    try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.renameSync(old, file); } catch { /* read it where it is */ }
   }
+  for (const f of [file, old]) {
+    try {
+      const state = { ...empty, ...JSON.parse(fs.readFileSync(f, 'utf8')) };
+      for (const x of Object.values(state.failures)) delete x.error; // older versions kept an error line: drop it
+      return state;
+    } catch { /* next */ }
+  }
+  return empty;
 }
 
 export function saveState(root, state) {
-  writeAtomic(path.join(root, STORE_DIR, 'state.json'), `${JSON.stringify(state, null, 2)}\n`);
+  writeAtomic(stateFile(root), `${JSON.stringify(state, null, 2)}\n`);
+}
+
+// One writer at a time per repo: sessions running side by side must not lose each other's rules.
+// The lock is a file made with O_EXCL; a lock older than 30 s is from a process that died.
+// Fails open: after waiting, it goes on without the lock rather than stop the session.
+export function withLock(root, fn, { waitMs = 5000 } = {}) {
+  const key = crypto.createHash('sha1').update(commonGitDir(root) || path.resolve(root)).digest('hex').slice(0, 16);
+  const file = path.join(os.tmpdir(), 'nsit-locks', `${key}.lock`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  let held = false;
+  for (const start = Date.now(); Date.now() - start < waitMs;) {
+    try {
+      fs.closeSync(fs.openSync(file, 'wx'));
+      held = true;
+      break;
+    } catch {
+      try { if (Date.now() - fs.statSync(file).mtimeMs > 30000) fs.rmSync(file, { force: true }); } catch { /* gone */ }
+      Atomics.wait(sleeper, 0, 0, 10 + Math.floor(Math.random() * 20));
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (held) fs.rmSync(file, { force: true });
+  }
 }
 
 // ---------- rule shape ----------
@@ -191,6 +374,117 @@ export function similarity(a, b) {
 
 export const active = (store) => store.rules.filter((r) => r.status === 'active');
 
+// ---------- paths ----------
+
+export function globToRegExp(glob) {
+  let re = '';
+  const g = glob.replace(/^\.\//, '');
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (c === '*' && g[i + 1] === '*') {
+      i++;
+      if (g[i + 1] === '/') { i++; re += '(?:.*/)?'; } else re += '.*';
+    } else if (c === '*') re += '[^/]*';
+    else if (c === '?') re += '[^/]';
+    else if (c === '{' && g.indexOf('}', i) > i) { // {ts,tsx}
+      const end = g.indexOf('}', i);
+      re += `(?:${g.slice(i + 1, end).split(',').map((alt) => alt.replace(/[.+^${}()|[\]\\*?]/g, '\\$&')).join('|')})`;
+      i = end;
+    }
+    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  if (g.endsWith('/')) re += '.*';
+  return new RegExp(`^${re}$`);
+}
+
+export function pathMatches(relPath, patterns) {
+  return patterns.some((p) => {
+    const clean = p.replace(/^\.\//, '');
+    if (!/[*?{]/.test(clean)) return relPath === clean.replace(/\/$/, '') || relPath.startsWith(`${clean.replace(/\/$/, '')}/`);
+    return globToRegExp(clean).test(relPath);
+  });
+}
+
+const matchesGlob = (f, g) => pathMatches(f, [g]);
+
+// ---------- what a rule is for and against ----------
+
+// Tools a rule can be for or against, besides anything backticked and the project's own dependencies.
+const TOOL_WORDS = new Set(('npm pnpm yarn bun npx pip pipenv poetry uv conda cargo go gradle maven mvn make cmake docker podman ' +
+  'node deno jest vitest mocha jasmine ava playwright cypress puppeteer pytest unittest rspec prettier eslint biome ' +
+  'tslint standard rome black ruff flake8 pylint mypy isort tsc babel swc esbuild webpack vite rollup parcel turbo nx lerna ' +
+  'moment dayjs date-fns luxon lodash underscore ramda axios fetch got superagent redux zustand mobx recoil jotai ' +
+  'tailwind tailwindcss bootstrap sass less styled-components emotion prisma drizzle typeorm sequelize knex mongoose ' +
+  'express fastify koa nest nestjs next nuxt remix gatsby react vue svelte angular solid jquery graphql apollo trpc rest ' +
+  'flutter dart kotlin swift java python ruby rails django flask fastapi php laravel composer terraform helm kubectl ' +
+  'svn force-push tabs spaces semicolons callbacks default-export named-export').split(/\s+/));
+const AGAINST = /\b(never|not|don'?t|do not|no|avoid|stop|instead of|rather than|over|without|ban(ned)?|forbid(den)?|drop(ped)?|deprecated)\b/i;
+const QUALIFIER = /\b(unless|without|except|only if|only when|before|after|until|in|when|while|during|on|inside|outside|against|if)\b/i;
+const DIRECTIVE = /\b(use|using|prefer|always|never|don'?t|do not|avoid|only|must|should|stop|instead|run|install|keep|write)\b/i;
+
+export function projectWords(root) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    return new Set(Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).map((d) => d.toLowerCase()));
+  } catch {
+    return new Set();
+  }
+}
+
+// `Use pnpm, not npm` -> pnpm: +1, npm: -1. Only for directive lines ("use", "never", "only"…): a line
+// that just mentions a tool takes no side.
+export function stances(text, extra = new Set()) {
+  const out = new Map();
+  // "Don't run `pnpm test` in watch mode in CI" bans one use, not pnpm: a qualified ban takes no side.
+  if (!DIRECTIVE.test(text) || (AGAINST.test(text) && QUALIFIER.test(text))) return out;
+  for (const clause of String(text).split(/[,;.!?()—–]|\s-\s|\bbut\b/i)) {
+    const lower = clause.toLowerCase();
+    const named = backticked(clause).flatMap((t) => [t.toLowerCase(), t.toLowerCase().split(/\s+/)[0]]);
+    const words = (lower.replace(/`[^`]*`/g, ' ').match(/[a-z@][\w.@/-]*/g) || []).filter((w) => TOOL_WORDS.has(w) || extra.has(w));
+    for (const t of new Set([...named.filter((n) => n.includes(' ') || TOOL_WORDS.has(n) || extra.has(n) || /[/.]/.test(n)), ...words])) {
+      if (out.has(t)) continue;
+      const at = lower.indexOf(t);
+      out.set(t, AGAINST.test(lower.slice(0, at < 0 ? 0 : at)) ? -1 : 1);
+    }
+  }
+  return out;
+}
+
+// How two instructions relate: they take opposite sides on something, or the same side on everything they share.
+// `loose`: one saying all the other says on the same side counts as the same ("Always use pnpm" and
+// "Use pnpm, not npm"): for a note to Claude when adding, not for a cleanup finding.
+export function relation(a, b, extra, { loose = false } = {}) {
+  const A = stances(a, extra);
+  const B = stances(b, extra);
+  const shared = [...A.keys()].filter((t) => B.has(t));
+  if (!shared.length) return null;
+  const against = shared.find((t) => A.get(t) !== B.get(t));
+  if (against) return { kind: 'contradicts', token: against };
+  const covers = (X, Y) => [...X.keys()].every((t) => Y.get(t) === X.get(t));
+  const sameSides = loose ? covers(A, B) || covers(B, A) : A.size === B.size && covers(A, B);
+  return sameSides ? { kind: 'duplicates', token: shared[0] } : null;
+}
+
+// Hand-written lines of the instruction files, outside the plugin's block.
+export function handWrittenLines(root) {
+  const out = [];
+  for (const file of instructionFiles(root).filter((f) => !isManagedFile(f))) {
+    let inBlock = false;
+    let inFence = false;
+    readLines(root, file).forEach((line, i) => {
+      if (line.includes(MARK_START)) inBlock = true;
+      if (line.includes(MARK_END)) { inBlock = false; return; }
+      if (/^\s*```/.test(line)) inFence = !inFence;
+      if (!inBlock && !inFence && line.trim() && !/^\s*#/.test(line)) out.push({ file, where: `${file}:${i + 1}`, text: line.trim() });
+    });
+  }
+  return out;
+}
+
+function readLines(root, file) {
+  try { return fs.readFileSync(path.join(root, file), 'utf8').split('\n'); } catch { return []; }
+}
+
 function sameScope(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
@@ -204,12 +498,46 @@ function findReplaced(store, input, scope) {
       JSON.stringify(backticked(r.text).sort()) === JSON.stringify(backticked(input.text).sort()))) || null;
 }
 
-// "enforce" as Claude may send it: "npm install", ["npm install"] or {commands, paths}. Empty means none.
-function enforceOf(value, clean) {
+// "enforce" as Claude may send it: "npm install", ["npm install"], {commands, paths, unless}, or true
+// (block what the scope names). "unless" lists the forms that stay allowed (`flutter test test/`),
+// and a command ending in `$` means exactly that, with nothing after it.
+function enforceOf(value, scope, clean) {
   if (!value) return undefined;
+  if (value === true) {
+    if (!scope.commands.length && !scope.paths.length) throw new Error('"enforce": true blocks what "scope" names, but the scope has no commands or paths: give "enforce": {"commands": [...]} or {"paths": [...]}');
+    value = { commands: scope.commands, paths: scope.paths };
+  }
   const shaped = typeof value === 'string' || Array.isArray(value) ? { commands: value } : value;
+  if (typeof shaped !== 'object') throw new Error('"enforce" must be a command, a list of commands, or {"commands": [...], "paths": [...]}');
   const out = { commands: list(shaped.commands).map(clean), paths: list(shaped.paths).map(clean) };
-  return out.commands.length || out.paths.length ? out : undefined;
+  if (!out.commands.length && !out.paths.length) return undefined;
+  const unless = list(shaped.unless).map(clean);
+  return unless.length ? { ...out, unless } : out;
+}
+
+function editDistance(a, b) {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = row;
+  }
+  return prev[b.length];
+}
+
+// Branch names close to one that doesn't exist: the likely typo.
+function branchNames(root) {
+  return (git(['for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes'], root) || '')
+    .split('\n').filter(Boolean).map((b) => b.replace(/^origin\//, '')).filter((b) => b !== 'HEAD');
+}
+
+// A rule's check: texts that must not appear, where, and folders left out (the folder the rule is about,
+// whose own docs may name the forbidden thing).
+function checkOf(check, scope, clean) {
+  if (!list(check?.forbid).length) return undefined;
+  const out = { forbid: list(check.forbid).map(clean), paths: (list(check.paths).length ? list(check.paths) : scope.paths).map(clean) };
+  const exclude = list(check.exclude).map(clean);
+  return exclude.length ? { ...out, exclude } : out;
 }
 
 export function addRule(root, store, input, { who, sessions = 0 } = {}) {
@@ -218,8 +546,24 @@ export function addRule(root, store, input, { who, sessions = 0 } = {}) {
   const scope = normalizeScope(input.scope);
   const until = parseUntil(input.until);
   if (until?.type === 'branch-merged') {
-    // Where the default branch was when the rule was made: merged means "in it now, but not then".
-    until.baseAtCreation = git(['rev-parse', '--verify', '--quiet', defaultBranch(root)], root);
+    const branch = until.value;
+    const tip = git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], root) ||
+      git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], root);
+    if (!tip && git(['rev-parse', '--git-dir'], root)) {
+      const names = [...new Set(branchNames(root))];
+      const close = names.filter((b) => b.includes(branch) || branch.includes(b) || editDistance(b, branch) <= Math.max(2, Math.floor(branch.length / 4)));
+      throw new Error(`there is no branch \`${branch}\` (local or origin), so this rule would never end${close.length ? `. Did you mean ${close.slice(0, 3).map((b) => `\`${b}\``).join(' or ')}?` : `. Branches: ${names.slice(0, 8).join(', ') || 'none'}`} Use the exact name, or another "until" type.`);
+    }
+    // Where the default branch and the branch were when the rule was made: merged means "in it now, but not then".
+    // Short SHAs: enough for git, and no long hex string in a file a secret scanner reads.
+    const short = (sha) => sha && sha.slice(0, 12);
+    let base = defaultBranch(root);
+    if (!base) {
+      const current = git(['branch', '--show-current'], root);
+      if (current && current !== branch) until.base = base = current; // no main/master: the branch it was made on
+    }
+    until.baseAtCreation = base ? short(git(['rev-parse', '--verify', '--quiet', base], root)) : null;
+    if (tip) until.tipAtCreation = short(tip);
   }
   const rule = {
     id: `r${store.nextId++}`,
@@ -227,16 +571,22 @@ export function addRule(root, store, input, { who, sessions = 0 } = {}) {
     why: clean(input.why) || 'not stated',
     who: clean(input.who) || (input.kind === 'lesson' ? 'Claude, learned from a failure' : who || 'the user'),
     when: today(),
-    source: clean(input.source) || 'said in a Claude Code session',
+    source: clean(input.source) || DEFAULT_SOURCE,
     kind: input.kind === 'lesson' ? 'lesson' : 'rule',
     topic: clean(input.topic) || undefined,
     scope: { paths: scope.paths.map(clean), commands: scope.commands.map(clean), keywords: scope.keywords.map(clean) },
     until: until ? { ...until, value: clean(until.value) } : undefined,
-    enforce: enforceOf(input.enforce, clean),
-    check: list(input.check?.forbid).length ? { forbid: list(input.check.forbid).map(clean), paths: (list(input.check.paths).length ? list(input.check.paths) : scope.paths).map(clean) } : undefined,
+    enforce: enforceOf(input.enforce, scope, clean),
+    check: checkOf(input.check, scope, clean),
     status: 'active',
     createdSession: sessions,
   };
+  // Paths that match files now: only those are flagged later if they stop matching. A folder for work
+  // not started yet (`src/features/payments/**`) is not stale.
+  const files = (git(['ls-files', '--cached', '--others', '--exclude-standard'], root) || '').split('\n').filter(Boolean);
+  const globs = [...new Set([...rule.scope.paths, ...(rule.enforce?.paths || []), ...(rule.check?.paths || [])])];
+  const seen = globs.filter((g) => files.some((f) => matchesGlob(f, g)));
+  if (globs.length) rule.seenPaths = seen;
   const notes = [];
   const replaced = findReplaced(store, input, scope);
   if (input.replaces && !replaced) notes.push(`no active rule ${input.replaces} to replace`);
@@ -259,11 +609,22 @@ export function addRule(root, store, input, { who, sessions = 0 } = {}) {
       notes.push('replaces_line not found in any CLAUDE.md: check it and fix by hand');
     }
   }
-  // Same command or path as another rule: maybe they now disagree. Say so; Claude decides.
+  // Another rule, or a hand-written line, that says the same or the opposite: say so; Claude decides.
   const tokens = new Set(backticked(rule.text));
+  const extra = projectWords(root);
+  // Only rules for the same place can say the same or the opposite: a CI-only rule doesn't contradict the general one.
   for (const other of active(store)) {
+    const rel = sameScope(other.scope, rule.scope) ? relation(rule.text, other.text, extra, { loose: true }) : null;
     const shared = backticked(other.text).filter((t) => tokens.has(t));
-    if (shared.length) notes.push(`${other.id} also mentions ${shared.map((t) => `\`${t}\``).join(', ')} ("${other.text}"): if the new rule contradicts or updates it, retire ${other.id} or add again with "replaces":"${other.id}"`);
+    if (rel?.kind === 'contradicts') notes.push(`CONTRADICTS ${other.id} ("${other.text}") on ${rel.token}: if the new rule is the current one, it should replace it: add again with "replaces":"${other.id}", or retire ${other.id}`);
+    else if (rel?.kind === 'duplicates') notes.push(`may say the same as ${other.id} ("${other.text}"): if so, keep one (retire one, or add again with "replaces":"${other.id}")`);
+    else if (shared.length) notes.push(`${other.id} also mentions ${shared.map((t) => `\`${t}\``).join(', ')} ("${other.text}"): if the new rule contradicts or updates it, retire ${other.id} or add again with "replaces":"${other.id}"`);
+  }
+  for (const line of isProjectWide(rule) ? handWrittenLines(root) : []) {
+    if (rule.replacedLine && line.text === rule.replacedLine.text) continue;
+    const rel = relation(rule.text, line.text, extra, { loose: true });
+    if (rel?.kind === 'contradicts') notes.push(`CONTRADICTS the hand-written line ${line.where} ("${line.text}") on ${rel.token}: settle it with the person; if the new rule is right, add again with "replaces_line" set to that line`);
+    else if (rel?.kind === 'duplicates') notes.push(`the hand-written line ${line.where} ("${line.text}") may say the same: if so, add again with "replaces_line" set to it, so it is said once`);
   }
   store.rules.push(rule);
   appendHistory(root, { action: 'added', id: rule.id, text: rule.text, who: rule.who, why: rule.why });
@@ -283,9 +644,9 @@ export function retireRule(root, store, id, reason, status = 'retired') {
 // ---------- instruction files ----------
 
 export function instructionFiles(root) {
-  const listed = git(['ls-files', '--cached', '--others', '--exclude-standard', '--', '*CLAUDE.md', 'CLAUDE.local.md', '.claude/rules/*.md'], root);
+  const listed = git(['ls-files', '--cached', '--others', '--exclude-standard', '--', '*CLAUDE.md', 'CLAUDE.local.md', '*AGENTS.md', '.claude/rules/*.md'], root);
   const files = new Set(listed ? listed.split('\n').filter(Boolean) : []);
-  for (const f of ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md']) if (fs.existsSync(path.join(root, f))) files.add(f);
+  for (const f of ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md']) if (fs.existsSync(path.join(root, f))) files.add(f);
   try {
     for (const f of fs.readdirSync(path.join(root, '.claude', 'rules'))) if (f.endsWith('.md')) files.add(`.claude/rules/${f}`);
   } catch { /* no rules folder */ }
@@ -307,7 +668,7 @@ function removeInstructionLine(root, wanted) {
       const lines = fs.readFileSync(full, 'utf8').split('\n');
       const i = lines.findIndex((l) => (exact
         ? stripBullet(l) === target
-        : stripBullet(l).length > 10 && !l.includes('*Why:*') && similarity(stripBullet(l), target) >= 0.8));
+        : stripBullet(l).length > 10 && !l.includes('*From:*') && similarity(stripBullet(l), target) >= 0.8));
       if (i < 0) continue;
       const [text] = lines.splice(i, 1);
       writeAtomic(full, lines.join('\n'));
@@ -340,18 +701,21 @@ export function describeScope(rule) {
   return parts.length ? parts.join('; ') : 'the whole project';
 }
 
-// One rule, said once, with why / where from / where it applies.
+const sentence = (t) => `${String(t).trim().replace(/[\s.!?…]+$/, '')}.`;
+
+// One rule, said once: why, who and when (and the moment, when it was said), and where it applies
+// unless that is the whole project. Nothing that only says "not stated".
 export function renderRule(rule) {
-  const bits = [
-    `*Why:* ${rule.why}.`,
-    `*From:* ${rule.who}, ${rule.when}, ${rule.source}.`,
-    `*Applies:* ${describeScope(rule)}.`,
-  ];
+  const bits = [];
+  if (rule.why && rule.why !== 'not stated') bits.push(`*Why:* ${sentence(rule.why)}`);
+  const moment = rule.source && rule.source !== DEFAULT_SOURCE ? ` (${rule.source.replace(/[\s.]+$/, '')})` : '';
+  bits.push(`*From:* ${rule.who}, ${rule.when}${moment}.`);
+  if (!isProjectWide(rule)) bits.push(`*Applies:* ${describeScope(rule)}.`);
   if (rule.until) bits.push(`*Ends:* ${describeUntil(rule.until)}.`);
-  if (rule.enforce) bits.push('*Enforced:* breaking it is blocked.');
+  if (rule.enforce) bits.push(`*Enforced:* breaking it is blocked${rule.enforce.unless ? ` (allowed: ${rule.enforce.unless.map((u) => `\`${u}\``).join(', ')})` : ''}.`);
   if (rule.check) bits.push(`*Checked:* ${rule.check.paths.length ? rule.check.paths.map((p) => `\`${p}\``).join(', ') : 'files'} must not contain ${forbidden(rule).map((t) => `\`${t}\``).join(' or ')} (\`nsit verify\`).`);
   if (rule.stale) bits.push(`*Possibly stale:* ${rule.stale}.`);
-  return `**${rule.text.replace(/\.$/, '')}.** ${bits.join(' ')} \`${rule.id}\``;
+  return `**${rule.text.trim().replace(/[\s.]+$/, '')}.** ${bits.join(' ')} \`${rule.id}\``;
 }
 
 // Returns null when the markers are broken (one missing, out of order, repeated): someone edited
@@ -372,7 +736,24 @@ export function replaceBlock(text, block) {
 
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
+const IMPORTS_AGENTS = /^\s*@\.?\/?AGENTS\.md\s*$/m;
+
+function blockFiles(root, creating) {
+  const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return null; } };
+  const claude = read('CLAUDE.md');
+  const agents = read('AGENTS.md');
+  const real = (f) => { try { return fs.realpathSync(path.join(root, f)); } catch { return null; } };
+  if (claude !== null && agents !== null && real('CLAUDE.md') === real('AGENTS.md')) return { target: 'AGENTS.md', other: null }; // one file, two names
+  if (agents !== null && claude !== null && IMPORTS_AGENTS.test(claude)) return { target: 'AGENTS.md', other: 'CLAUDE.md' };
+  if (agents !== null && claude === null) {
+    if (creating) writeAtomic(path.join(root, 'CLAUDE.md'), '@AGENTS.md\n');
+    return { target: 'AGENTS.md', other: null };
+  }
+  return { target: 'CLAUDE.md', other: agents !== null ? 'AGENTS.md' : null };
+}
+
 export function renderViews(root, store) {
+  if (store.corrupt) return; // never rewrite the instructions from a store that could not be read
   const rules = active(store);
   // Project-wide rules: one managed block in the root CLAUDE.md.
   const project = rules.filter(isProjectWide);
@@ -381,17 +762,24 @@ export function renderViews(root, store) {
         MARK_START,
         '## Project memory',
         '',
-        'Kept by the never-say-it-twice plugin from what was agreed and learned while working. Each rule says why, who said it and when, and where it applies.',
+        'Kept by the never-say-it-twice plugin (change them with `nsit`, not by hand).',
         '',
         ...project.map((r) => `- ${renderRule(r)}`),
         MARK_END,
       ].join('\n')
     : '';
-  const claudeMd = path.join(root, 'CLAUDE.md');
-  const current = fs.existsSync(claudeMd) ? fs.readFileSync(claudeMd, 'utf8') : '';
-  const next = replaceBlock(current, block);
-  if (next === null) process.stderr.write(`never-say-it-twice: the managed block in ${claudeMd} is broken; not rewriting it\n`);
-  else if (next !== current && (next.trim() || current)) writeAtomic(claudeMd, next);
+  // The block goes where Claude Code reads it. A repo that keeps its rules in AGENTS.md (read by Codex,
+  // Cursor and others) and imports it from CLAUDE.md gets the block in AGENTS.md, so every agent sees it.
+  // A repo with only AGENTS.md gets a one-line CLAUDE.md that imports it (Claude Code doesn't read AGENTS.md by itself).
+  const { target, other } = blockFiles(root, Boolean(block));
+  for (const [file, text] of [[target, block], [other, '']]) {
+    if (!file) continue;
+    const full = path.join(root, file);
+    const current = fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : '';
+    const next = replaceBlock(current, text);
+    if (next === null) process.stderr.write(`never-say-it-twice: the managed block in ${full} is broken; not rewriting it\n`);
+    else if (next !== current && (next.trim() || current)) writeAtomic(full, next);
+  }
 
   // Folder rules: path-scoped rule files, loaded by Claude Code only for matching files.
   const rulesDir = path.join(root, '.claude', 'rules');

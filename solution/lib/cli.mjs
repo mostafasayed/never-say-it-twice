@@ -134,12 +134,13 @@ async function main() {
             if (fs.statSync(full).size > 50_000_000) { skipped.add(f); continue; } // too big to read: said, not passed
             text = fs.readFileSync(full, 'utf8');
           } catch { continue; }
-          text.split('\n').forEach((line, i) => {
-            const hit = store.forbidden(r).find((t) => line.includes(t));
-            if (!hit) return;
-            broken++;
-            console.log(`${f}:${i + 1}  breaks ${r.id} "${r.text}" (contains \`${hit}\`)`);
-          });
+          // On the whole file, so a forbidden text over several lines is found too; the line is where it starts.
+          for (const t of store.forbidden(r)) {
+            for (let at = text.indexOf(t); at >= 0; at = text.indexOf(t, at + t.length)) {
+              broken++;
+              console.log(`${f}:${text.slice(0, at).split('\n').length}  breaks ${r.id} "${r.text}" (contains \`${t}\`)`);
+            }
+          }
         }
       }
       console.log(checked.length ? (broken ? `${broken} place${broken > 1 ? 's' : ''} break a checked rule.` : `All ${checked.length} checked rule${checked.length > 1 ? 's' : ''} pass.`) : 'No rule has a check yet.');

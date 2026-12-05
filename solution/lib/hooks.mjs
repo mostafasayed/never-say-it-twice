@@ -437,7 +437,8 @@ export function preTool(input, root) {
   if (command !== null) {
     // Not a task rule (keywords): this call may be outside that task.
     const stop = rules.find((r) => !r.enforce && r.scope.commands.length && !r.scope.keywords.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
-      r.scope.commands.some((c) => commandMatches(command, [c]) && (r.autoLearned || !recommends(r, c))) && appliesHere(r, root, input, command, cwdRel) &&
+      // A command the text recommends is never stopped, nor one it only qualifies ("never push to main with `git push`").
+      r.scope.commands.some((c) => commandMatches(command, [c]) && (r.autoLearned || (!recommends(r, c) && (!namedIn(r, c) || governs(namedIn(r, c).before))))) && appliesHere(r, root, input, command, cwdRel) &&
       !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
     if (stop) {
       session.lessonsShown = [...(session.lessonsShown || []), stop.id];

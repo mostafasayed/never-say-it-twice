@@ -75,8 +75,8 @@ const SECRET_PATTERNS = [
   /\bglpat-[\w-]{20,}/g,
   /hooks\.slack\.com\/services\/\S+/g,
   /\bBasic [A-Za-z0-9+/=]{12,}/g,
-  /(?<=\s-u\s?)[^\s:]+:\S+/g, // curl -u user:pass
-  /(?<=--user[= ]["']?)[^\s"':]+:[^\s"']+/g, // curl --user user:pass
+  /(?<=\s-u\s?)[^\s:]*:\S+/g, // curl -u user:pass (or `-u :token`)
+  /(?<=--user[= ]["']?)[^\s"':]*:[^\s"']+/g, // curl --user user:pass
   /(?<=--(?:token|password|secret|api-key|apikey)[= ])\S+/gi,
   /(?<=\bmysql\b.*\s-p)\S{4,}/g,
 ];
@@ -299,9 +299,11 @@ function uniqueIds(store) {
 // so the rules already in CLAUDE.md are not wiped by an empty store.
 export function load(root) {
   const file = path.join(root, STORE_DIR, 'rules.json');
-  if (!fs.existsSync(file)) return emptyStore();
   let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch { return { ...emptyStore(), corrupt: path.join(STORE_DIR, 'rules.json') }; } // unreadable: never overwritten
+  try { text = fs.readFileSync(file, 'utf8'); } catch (err) {
+    if (err.code === 'ENOENT') return emptyStore();
+    return { ...emptyStore(), corrupt: path.join(STORE_DIR, 'rules.json') }; // there but unreadable (permissions): never overwritten
+  }
   try {
     const data = JSON.parse(text);
     if (!Array.isArray(data.rules)) throw new Error('no rules array');
@@ -588,8 +590,16 @@ export function clauses(text) {
 export function bannedCommands(text, extra) {
   text = String(text).replace(WHOLE_PROJECT, ' ');
   const avoided = [...stances(text, extra)].filter(([, side]) => side < 0).map(([t]) => t);
-  const parts = clauses(text).map((c) => c.toLowerCase().replace(/`/g, '').trim());
-  return avoided.filter((t) => parts.some((c) => (c === t || c.endsWith(` ${t}`)) && (c === t || governs(c.slice(0, c.length - t.length)))));
+  // "Never use npm instead of pnpm" puts both sides under negations: which one is banned can't be read safely.
+  const parts = clauses(text).map((c) => c.toLowerCase().replace(/`/g, '').trim())
+    .filter((c) => !(/\b(instead of|rather than)\b/.test(c) && /^(never|don'?t|do not|must not|no|avoid|stop)\b/.test(c)));
+  const banned = avoided.filter((t) => parts.some((c) => (c === t || c.endsWith(` ${t}`)) && (c === t || governs(c.slice(0, c.length - t.length)))));
+  // A negated list bans every tool in it: "Never use npm or yarn" -> npm and yarn.
+  for (const c of parts) {
+    const list = c.match(/\b(never|not|don'?t|do not|must not|mustn'?t|no|avoid|stop)\s+(?:(?:run|use|call|execute|invoke|using)\s+)?(.+)$/)?.[2].split(/\s*,\s*|\s+(?:or|and|nor)\s+/);
+    if (list?.length > 1 && list.every((t) => avoided.includes(t))) banned.push(...list);
+  }
+  return [...new Set(banned)];
 }
 
 // The words before a tool or command put it under a negation directly: "not ", "never use ", "instead of ",

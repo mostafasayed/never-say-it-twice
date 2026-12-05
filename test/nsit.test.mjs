@@ -1639,3 +1639,16 @@ test('post-Fable: a ban on pushing to main never becomes a ban on every push', (
   for (const sid of [`sw-a-${RUN}`, `sw-b-${RUN}`]) { p.hook('session-start', { source: 'startup' }); run(sid); run(sid); }
   assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].enforce, undefined);
 });
+
+test('post-Fable: token-only curl, negated lists, qualified stops, multi-line forbids', () => {
+  const p = project({ 'src/a.js': 'import {\n  legacyClient } from "./x"\n' });
+  add(p, { text: 'Call the CI API with curl', why: 'curl -u :sampleonlylowercase234567abcdefghijklmnop' });
+  assert.ok(!keptFiles(p).includes('sampleonlylowercase234567'));
+  add(p, { text: 'Never push directly to main with `git push`', why: 'PRs only', scope: { commands: ['git push'] } });
+  assert.notEqual(decision(p.hook('pre-tool', { session_id: `sx-a-${RUN}`, tool_name: 'Bash', tool_input: { command: 'git push origin feature/cart' } })), 'deny');
+  add(p, { text: 'Never use npm or yarn; use pnpm', why: 'pnpm lockfile' });
+  p.hook('session-start', { source: 'startup' });
+  assert.equal(decision(p.hook('pre-tool', { session_id: `sx-b-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm install' } })), 'deny');
+  add(p, { text: 'No legacyClient import', check: { forbid: ['import {\n  legacyClient'], paths: ['src/**'] } });
+  assert.throws(() => p.run(['verify']), (err) => /src\/a\.js:1\s+breaks/.test(err.stdout));
+});

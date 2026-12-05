@@ -136,9 +136,12 @@ async function main() {
           } catch { continue; }
           // On the whole file, so a forbidden text over several lines is found too; the line is where it starts.
           for (const t of store.forbidden(r)) {
+            let line = 1;
+            let counted = 0; // newlines are counted once, as the matches move forward
             for (let at = text.indexOf(t); at >= 0; at = text.indexOf(t, at + t.length)) {
+              for (let i = text.indexOf('\n', counted); i >= 0 && i < at; i = text.indexOf('\n', i + 1)) line++, counted = i + 1;
               broken++;
-              console.log(`${f}:${text.slice(0, at).split('\n').length}  breaks ${r.id} "${r.text}" (contains \`${t}\`)`);
+              console.log(`${f}:${line}  breaks ${r.id} "${r.text}" (contains \`${t}\`)`);
             }
           }
         }

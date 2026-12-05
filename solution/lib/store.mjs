@@ -157,7 +157,7 @@ function envValues(root) {
   if (files.incomplete) envIncomplete.add(root);
   for (const file of files) {
     let text = '';
-    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    try { text = fs.readFileSync(file, 'utf8'); } catch { envIncomplete.add(root); continue; } // found but unreadable: the scan is not complete
     const lines = text.split(/\r?\n/); // a .env saved on Windows ends its lines with \r\n
     for (const [i, line] of lines.entries()) {
       const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[=:]\s*(.*)$/);
@@ -592,19 +592,22 @@ export function bannedCommands(text, extra) {
   const avoided = [...stances(text, extra)].filter(([, side]) => side < 0).map(([t]) => t);
   // "Never use npm instead of pnpm" puts both sides under negations: which one is banned can't be read safely.
   const parts = clauses(text).map((c) => c.toLowerCase().replace(/`/g, '').trim())
-    .filter((c) => !(/\b(instead of|rather than)\b/.test(c) && /^(never|don'?t|do not|must not|no|avoid|stop)\b/.test(c)));
+    .filter((c) => !(/\b(instead of|rather than)\b/.test(c) && LEADING_NEG.test(c)));
   const banned = avoided.filter((t) => parts.some((c) => (c === t || c.endsWith(` ${t}`)) && (c === t || governs(c.slice(0, c.length - t.length)))));
-  // A negated list bans every tool in it: "Never use npm or yarn" -> npm and yarn.
-  for (const c of parts) {
-    const list = c.match(/\b(never|not|don'?t|do not|must not|mustn'?t|no|avoid|stop)\s+(?:(?:run|use|call|execute|invoke|using)\s+)?(.+)$/)?.[2].split(/\s*,\s*|\s+(?:or|and|nor)\s+/);
-    if (list?.length > 1 && list.every((t) => avoided.includes(t))) banned.push(...list);
+  // A negated list bans every tool in it: "Never use npm or yarn", "Never use npm, yarn, or bun" (read before commas split it).
+  for (const c of text.toLowerCase().replace(/`/g, '').split(/[;:.!?()—–]|\bbut\b/)) {
+    const list = c.trim().match(/\b(never|not|don'?t|do not|must not|mustn'?t|no|avoid|stop)\s+(?:(?:run|use|call|execute|invoke|using)\s+)?(.+)$/)?.[2]
+      .split(/\s*,\s*(?:or\s+|and\s+|nor\s+)?|\s+(?:or|and|nor)\s+/).map((t) => t.trim()).filter(Boolean);
+    if (list?.length > 1 && list.every((t) => avoided.includes(t) || TOOL_WORDS.has(t) || extra?.has(t))) banned.push(...list);
   }
   return [...new Set(banned)];
 }
 
 // The words before a tool or command put it under a negation directly: "not ", "never use ", "instead of ",
 // "don't use npm or " (a list). "never push directly to main with " does not: the ban is on something else.
-export const governs = (before) =>
+// "Never use npm instead of pnpm" negates both sides: neither is taken as banned.
+const LEADING_NEG = /^\W*(\w+[\s,]+)?(never|don'?t|do not|must not|no|avoid|stop)\b/i;
+export const governs = (before) => !(LEADING_NEG.test(before) && /\b(instead of|rather than)\s+((run|use|call|execute|invoke|using)\s+)?$/i.test(before)) &&
   /(^|\b)(never|not|don'?t|do not|must not|mustn'?t|no|avoid|stop|instead of|rather than)\s+((run|use|call|execute|invoke|using)\s+)?([\w.@/-]+\s+(or|and|nor)\s+)*$/i.test(before);
 
 // How two instructions relate: they take opposite sides on something, or the same side on everything they share.

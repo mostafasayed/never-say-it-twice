@@ -438,7 +438,7 @@ export function preTool(input, root) {
     // Not a task rule (keywords): this call may be outside that task.
     const stop = rules.find((r) => !r.enforce && r.scope.commands.length && !r.scope.keywords.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
       // A command the text recommends is never stopped, nor one it only qualifies ("never push to main with `git push`").
-      r.scope.commands.some((c) => commandMatches(command, [c]) && (r.autoLearned || (!recommends(r, c) && (!namedIn(r, c) || governs(namedIn(r, c).before))))) && appliesHere(r, root, input, command, cwdRel) &&
+      r.scope.commands.some((c) => commandMatches(command, [c]) && (r.autoLearned || (!recommends(r, c) && (!namedIn(r, c) || (governs(namedIn(r, c).before) && !namedIn(r, c).after.trim()))))) && appliesHere(r, root, input, command, cwdRel) &&
       !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
     if (stop) {
       session.lessonsShown = [...(session.lessonsShown || []), stop.id];
@@ -640,9 +640,11 @@ function learnFromRepeatedFailure(root, state, main, kind, dir) {
   if (store.corrupt) return null;
   // A rule for another package (`packages/api/**`) doesn't cover this one.
   const here = (r) => (r.autoLearned ? lessonDir(r) === dir : !r.scope.paths.length || (dir && pathMatches(`${dir}/x`, r.scope.paths)));
-  const covered = active(store).some((r) => here(r) && ((r.scope.commands.length && commandMatches(main, r.scope.commands)) ||
-    (r.enforce && commandMatches(main, r.enforce.commands)) || r.text.includes(main)));
-  if (covered) { f.lesson = 'covered'; return null; }
+  // Covered by a lesson about it, or a rule that forbids it: not by a rule that only recommends it ("Start with `npm start`").
+  // Checked each time, not remembered: once that rule ends, the failure can be learned.
+  const covered = active(store).some((r) => here(r) && ((r.enforce && commandMatches(main, r.enforce.commands)) ||
+    ((r.kind === 'lesson' || PROHIBITIVE.test(r.text)) && ((r.scope.commands.length && commandMatches(main, r.scope.commands)) || r.text.includes(main)))));
+  if (covered) return null;
   const { rule } = addRule(root, store, {
     kind: 'lesson',
     text: f.fix ? `Use \`${f.fix}\` instead of \`${main}\`` : `\`${main}\` fails in this project: don't run it as is`,

@@ -462,13 +462,17 @@ test('job 6: more ways of saying "I told you before" are noticed, and the likely
   assert.doesNotMatch(ctx(p.hook('user-prompt', { prompt: 'run the tests again' })), /told you this before/);
 });
 
-test('job 6: a "never" rule tied to a command stops the first call each session; a reminder-only rule does not', () => {
+test('job 6: a "never" rule tied to a command stops the first call each session; a qualified one only reminds', () => {
   const p = project();
+  add(p, { text: 'Never run prisma migrate reset', why: 'it wipes the shared dev database', scope: { commands: ['prisma migrate reset'] } });
   add(p, { text: 'Never run prisma migrate deploy against production', why: 'deploys run migrations', scope: { commands: ['prisma migrate deploy'] } });
   const sid = `s-mig-${RUN}`;
-  const pre = () => p.hook('pre-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npx prisma migrate deploy' } });
-  assert.equal(decision(pre()), 'deny');
-  assert.notEqual(decision(pre()), 'deny', 'a second try goes through');
+  const pre = (command) => p.hook('pre-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command } });
+  assert.equal(decision(pre('npx prisma migrate reset')), 'deny');
+  assert.notEqual(decision(pre('npx prisma migrate reset')), 'deny', 'a second try goes through');
+  const qualified = pre('npx prisma migrate deploy');
+  assert.notEqual(decision(qualified), 'deny', 'the hook cannot tell the target: a reminder');
+  assert.match(ctx(qualified), /against production/);
 });
 
 test('job 6: flags and shell writes are caught; qualified written rules only remind', () => {
@@ -1651,4 +1655,20 @@ test('post-Fable: token-only curl, negated lists, qualified stops, multi-line fo
   assert.equal(decision(p.hook('pre-tool', { session_id: `sx-b-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm install' } })), 'deny');
   add(p, { text: 'No legacyClient import', check: { forbid: ['import {\n  legacyClient'], paths: ['src/**'] } });
   assert.throws(() => p.run(['verify']), (err) => /src\/a\.js:1\s+breaks/.test(err.stdout));
+});
+
+test('post-Fable: unreadable .env stops adds; ambiguous comparisons and qualified commands are not stopped; comma lists ban all', () => {
+  const p = project({ '.env.production': 'API_KEY=permissionsecret1\n', 'package.json': '{"scripts":{}}' });
+  fs.chmodSync(path.join(p.dir, '.env.production'), 0o000);
+  if (process.getuid?.() !== 0) assert.throws(() => add(p, { text: 'Use the prod key', why: 'permissionsecret1' }), (err) => /folders|not every/.test(err.stderr));
+  fs.chmodSync(path.join(p.dir, '.env.production'), 0o644);
+  const q = project();
+  add(q, { text: 'Never use npm instead of pnpm', why: 'lockfile', scope: { commands: ['npm', 'pnpm'] } });
+  add(q, { text: 'Never run `git push` to main', why: 'PRs only', scope: { commands: ['git push'] } });
+  add(q, { text: 'Never use npm, yarn, or bun', why: 'pnpm only' });
+  const run = (command) => decision(q.hook('pre-tool', { session_id: `sy-${RUN}-${command}`, tool_name: 'Bash', tool_input: { command } }));
+  assert.notEqual(run('pnpm install'), 'deny');
+  assert.notEqual(run('git push origin feature/cart'), 'deny');
+  q.hook('session-start', { source: 'startup' });
+  assert.equal(run('bun install'), 'deny');
 });

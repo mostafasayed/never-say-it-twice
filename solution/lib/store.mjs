@@ -433,8 +433,12 @@ export function projectWords(root) {
 
 // `Use pnpm, not npm` -> pnpm: +1, npm: -1. Only for directive lines ("use", "never", "only"…): a line
 // that just mentions a tool takes no side.
+// "in this repo", "for everything", "anywhere": they name the whole project, so they limit nothing.
+const WHOLE_PROJECT = /\b(for (everything|anything|all)|in (this|the|our) (repo(sitory)?|project|codebase|monorepo|app)|anywhere|everywhere|ever)\b/gi;
+
 export function stances(text, extra = new Set()) {
   const out = new Map();
+  text = String(text).replace(WHOLE_PROJECT, ' ');
   // "Don't run `pnpm test` in watch mode in CI" bans one use, not pnpm: a qualified ban takes no side.
   if (!DIRECTIVE.test(text) || (AGAINST.test(text) && QUALIFIER.test(text))) return out;
   for (const clause of String(text).split(/[,;.!?()—–]|\s-\s|\bbut\b/i)) {
@@ -453,6 +457,7 @@ export function stances(text, extra = new Set()) {
 // The commands a rule bans outright: `Use pnpm, not npm` -> ['npm']. A tool the rule only limits
 // ("never run npm audit fix", "not npm for installs") is not banned whole, so it is left out.
 export function bannedCommands(text, extra) {
+  text = String(text).replace(WHOLE_PROJECT, ' ');
   const avoided = [...stances(text, extra)].filter(([, side]) => side < 0).map(([t]) => t);
   const clauses = String(text).split(/[,;.!?()—–]|\s-\s|\bbut\b/i).map((c) => c.toLowerCase().replace(/`/g, '').trim());
   return avoided.filter((t) => clauses.some((c) => c === t || c.endsWith(` ${t}`)));

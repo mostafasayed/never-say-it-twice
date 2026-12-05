@@ -751,7 +751,8 @@ test('third review: squash then delete ends a rule made on a fresh branch; no ma
 
 test('job 6: a rule given in an earlier session and broken anyway becomes enforced by itself', () => {
   const p = project();
-  add(p, { text: 'Use pnpm, not npm', why: 'the lockfile is pnpm-lock.yaml' });
+  // The wording a real session used: "in this repo" names the whole project, it limits nothing.
+  add(p, { text: 'Use pnpm, not npm, for everything in this repo', why: 'the lockfile is pnpm-lock.yaml' });
   add(p, { text: 'Never run npm audit fix', why: 'it rewrites the lockfile' });
   const npm = () => p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'cd web && npm install' } });
   assert.notEqual(decision(npm()), 'deny', 'in the session the rule was given, the instructions still say it');
@@ -761,7 +762,7 @@ test('job 6: a rule given in an earlier session and broken anyway becomes enforc
   assert.equal(decision(out), 'deny');
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /earlier session.*now enforced/);
   const rules = JSON.parse(p.read('.claude/nsit/rules.json')).rules;
-  assert.deepEqual(rules.find((r) => r.text === 'Use pnpm, not npm').enforce.commands, ['npm']);
+  assert.deepEqual(rules.find((r) => r.text === 'Use pnpm, not npm, for everything in this repo').enforce.commands, ['npm']);
   assert.equal(rules.find((r) => r.text === 'Never run npm audit fix').enforce, undefined, 'a rule that only limits npm bans nothing whole');
   assert.match(p.read('.claude/nsit/history.jsonl'), /"action":"escalated"/);
   assert.equal(decision(npm()), 'deny', 'blocked every time from now on');

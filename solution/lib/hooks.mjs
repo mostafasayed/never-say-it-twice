@@ -288,13 +288,18 @@ function namesDir(command, dir) {
 
 // A rule for a folder (`packages/web/**`) is about commands run there: in that folder, or naming it
 // (`cd packages/web && …`). A rule whose paths have no folder (`**/*.ts`) applies anywhere.
+// Where a command runs, relative to the project: the session folder, or the one a leading `cd` moves to, resolved from
+// it (`cd ../api`, an absolute path). null outside the project.
+const workDir = (command, cwdRel, root) => {
+  const cd = leadingCd(command);
+  return cd ? relativePath(root, path.resolve(root, cwdRel || '.', cd)) : cwdRel;
+};
+
 function commandHere(rule, command, cwdRel, root) {
   const dirs = rule.scope.paths.map((g) => g.split(/[*?{[]/)[0].replace(/\/+$/, '')).filter(Boolean);
   if (!rule.scope.paths.length || dirs.length < rule.scope.paths.length) return true;
   // Where the command runs: the session's folder, or the one a leading `cd` moves to (quoted too: `cd "Mobile App" && …`).
-  // A leading `cd` replaces the session folder, resolved from it (`cd ../api`, an absolute path); outside the project: nowhere here.
-  const cd = leadingCd(command);
-  const at = cd ? relativePath(root, path.resolve(root, cwdRel || '.', cd)) : cwdRel;
+  const at = workDir(command, cwdRel, root);
   if (at === null) return false;
   return dirs.some((d) => at === d || at.startsWith(`${d}/`) || namesDir(command, d));
 }
@@ -434,15 +439,17 @@ export function preTool(input, root) {
   // try in a session and say why. A second try goes through (the environment may be fixed, or the rule followed).
   // (Lessons like "migrate before seeding" are only brought up, in step 3: they may already be followed.)
   const session = loadSession(input.session_id, root);
-  // `npm --version` asks about a tool: never stopped or escalated, unless a rule names exactly that call.
-  const informational = command !== null && commandSegments(command).filter((s) => !READ_ONLY.test(s)).every((s) => ASKS_ABOUT.test(s) &&
-    !rules.some((r) => r.scope.commands.some((c) => c.trim().replace(/\s+/g, ' ') === s)));
-  if (command !== null && !store.corrupt && !informational) {
+  // Per rule: the parts of this line its commands match are only `npm --version`-style calls it doesn't name exactly.
+  const onlyAsks = (r) => {
+    const hits = command === null ? [] : commandSegments(command).filter((s) => commandMatches(s, r.scope.commands));
+    return hits.length > 0 && hits.every((s) => ASKS_ABOUT.test(s) && !r.scope.commands.some((c) => c.trim().replace(/\s+/g, ' ') === s));
+  };
+  if (command !== null && !store.corrupt) {
     // Stopped once in an earlier session and run again anyway, now again after this session's stop: reminding
     // does not work, so the command the rule names is blocked from now on. Only a command the rule bans whole
     // ("Never run `npm install`"), not one it limits ("Don't use npm for installs").
     const again = rules.find((r) => !r.enforce && !r.autoLearned && r.scope.commands.length && !r.scope.keywords.length && PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text) &&
-      (session.lessonsShown || []).includes(r.id) && (state.usage[r.id]?.stoppedIn ?? state.sessions) < state.sessions &&
+      (session.lessonsShown || []).includes(r.id) && (state.usage[r.id]?.stoppedIn ?? state.sessions) < state.sessions && !onlyAsks(r) &&
       bannedWhole(r, command).length && appliesHere(r, root, input, command, cwdRel) && !endsNow(r));
     if (again) {
       again.enforce = { commands: bannedWhole(again, command), paths: [] };
@@ -454,9 +461,9 @@ export function preTool(input, root) {
       return deny(`Blocked by never-say-it-twice: the project rule "${again.text}" (${again.id}) was already stopped in an earlier session and is being broken again, so it is now enforced: ${again.enforce.commands.map((c) => `\`${c}\``).join(', ')} is blocked every time. Why: ${again.why.replace(/[.\s]+$/, '')}. From: ${again.who}, ${again.when}. Do it the way the rule says, and tell the person in one line that ${again.id} is now enforced.`);
     }
   }
-  if (command !== null && !informational) {
+  if (command !== null) {
     // Not a task rule (keywords): this call may be outside that task.
-    const stop = rules.find((r) => !r.enforce && r.scope.commands.length && !r.scope.keywords.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
+    const stop = rules.find((r) => !r.enforce && r.scope.commands.length && !r.scope.keywords.length && !onlyAsks(r) && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
       // A command the text recommends is never stopped, nor one it only qualifies ("never push to main with `git push`").
       r.scope.commands.some((c) => commandMatches(command, [c]) && (r.autoLearned || stopsOutright(r, c))) && appliesHere(r, root, input, command, cwdRel) &&
       !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
@@ -504,7 +511,8 @@ export function preTool(input, root) {
   let reminder = null; // a "careful" note waits until every hard ban has been checked
   for (const p of writtenProhibitions(root)) {
     // A rule from `packages/web/CLAUDE.md` about a command applies to work in that folder.
-    const here = !p.dir || cwdRel === p.dir || cwdRel.startsWith(`${p.dir}/`) || namesDir(command || '', p.dir);
+    const at = command !== null ? workDir(command, cwdRel, root) : cwdRel;
+    const here = !p.dir || (at !== null && (at === p.dir || at.startsWith(`${p.dir}/`))) || namesDir(command || '', p.dir);
     const hit = p.kind === 'command'
       // `npm --version` doesn't break "never `npm`", unless that exact call is what the line names.
       ? (command !== null && here && commandSegments(command).some((s) => commandMatches(s, [p.pattern]) && (!ASKS_ABOUT.test(s) || p.pattern.trim() === s)))

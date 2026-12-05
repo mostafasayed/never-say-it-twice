@@ -1739,3 +1739,14 @@ test('post-Fable: apostrophes in quoted passwords, cd before a version check, cd
   assert.doesNotMatch(reason(`sc-c-${RUN}`, 'cd ../api && npm install', 'packages/web'), /No npm install in web/);
   assert.match(reason(`sc-d-${RUN}`, `cd ${path.join(p.dir, 'packages/web')} && npm install`), /No npm install in web/);
 });
+
+test('post-Fable: a named password is redacted everywhere; informational exemption is per rule; written folder bans follow cd', () => {
+  const p = project({ 'packages/web/CLAUDE.md': '- Never run `npm install`\n', 'packages/web/package.json': '{}', 'packages/api/package.json': '{}' });
+  add(p, { text: 'Connect with `redis-cli -a orchard-river-7`', why: 'The staging password is `orchard-river-7`.' });
+  assert.ok(!keptFiles(p).includes('orchard-river-7'));
+  add(p, { text: 'Never run cat .env', why: 'secrets', scope: { commands: ['cat .env'] } });
+  const reason = (sid, command, cwd = '') => p.hook('pre-tool', { session_id: sid, cwd: path.join(p.dir, cwd), tool_name: 'Bash', tool_input: { command } })?.hookSpecificOutput?.permissionDecisionReason || '';
+  assert.match(reason(`sd-a-${RUN}`, 'cat .env'), /cat \.env/);
+  assert.doesNotMatch(reason(`sd-b-${RUN}`, 'cd ../api && npm install', 'packages/web'), /packages\/web\/CLAUDE\.md/);
+  assert.match(reason(`sd-c-${RUN}`, `cd ${path.join(p.dir, 'packages/web')} && npm install`), /packages\/web\/CLAUDE\.md/);
+});

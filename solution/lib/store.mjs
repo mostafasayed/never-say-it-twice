@@ -230,9 +230,21 @@ function looksRandom(token) {
   return /[a-z]/.test(bare) && /[A-Z]/.test(bare) && /\d/.test(bare) && entropy(bare) >= 3.5;
 }
 
-export function redact(text, root) {
+// Values a text names as a secret ("the password is `…`"): redacted wherever else they appear too.
+export function secretsSaid(text) {
+  const out = [];
+  for (const m of String(text ?? '').matchAll(PROSE_SECRET)) {
+    const [, , dq, sq, bq, bare] = m;
+    const v = dq ?? sq ?? bq ?? (bare && (/\d/.test(bare) || bare.length >= 12) ? bare : null);
+    if (v && v.length >= 4) out.push(v);
+  }
+  return out;
+}
+
+export function redact(text, root, said = secretsSaid(text)) {
   if (typeof text !== 'string' || !text) return text;
   let out = text;
+  for (const v of [...said].sort((a, b) => b.length - a.length)) out = out.split(v).join('[redacted]');
   const env = envValues(root);
   for (const value of env.values) out = out.split(value).join('[redacted]');
   for (const word of env.words) out = out.replace(new RegExp(`(?<![\\w])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'g'), '[redacted]');
@@ -739,7 +751,9 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   if (envScanIncomplete(root)) {
     throw new Error(`the project has over ${ENV_SCAN_FOLDERS} folders, so not every .env file could be read and a password in this rule might not be caught. Write the rule into CLAUDE.md by hand instead`);
   }
-  const clean = (v) => (typeof v === 'string' ? redact(v.trim(), root) : v == null ? v : redact(String(v), root));
+  // A secret named in one field ("the password is `…`" in why) is redacted from every field.
+  const said = ['text', 'why', 'who', 'source', 'topic', 'replaces_line'].flatMap((k) => secretsSaid(input[k]));
+  const clean = (v) => (typeof v === 'string' ? redact(v.trim(), root, said) : v == null ? v : redact(String(v), root, said));
   const scope = normalizeScope(input.scope);
   const until = parseUntil(input.until);
   if (until?.type === 'branch-merged') {

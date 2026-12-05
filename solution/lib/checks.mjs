@@ -276,7 +276,9 @@ export function staleRules(root, store) {
   for (const r of active(store)) {
     let reason = null;
     for (const token of backticked(r.text)) {
-      reason = staleReason(root, token, root, { ...ctx, line: r.text, lineMentions: (pm) => r.text.includes(pm) });
+      // A folder rule's scripts are its package's (`packages/web/**` -> packages/web/package.json).
+      const dir = path.join(root, (r.scope.paths[0] || '').split(/[*?{[]/)[0]);
+      reason = staleReason(root, token, dir, { ...ctx, line: r.text, lineMentions: (pm) => r.text.includes(pm) });
       if (reason) break;
     }
     reason ||= scopeGone(root, r, ctx.allFiles);
@@ -400,6 +402,19 @@ const FORBIDS_PATH = new RegExp(String.raw`\b${NEG}\s+${EDIT_VERB}` + BACKTICKED
 export const CONDITIONAL = /\b(unless|without|except|only if|only when|before|after|first|until|forget|skip|ignore|fails?)\b/i;
 const QUALIFIED = /^\s*(in|with|when|while|on|for|inside|during|against|outside|from|to|if|via|through|under|at|as|outside of)\b/i;
 
+// `paths:` in a rule file's frontmatter: a block list, an inline list (`["a/**", "b/**"]`) or one value.
+// A `paths:` that can't be read keeps the file scoped to nothing rather than to everything.
+function frontPaths(front) {
+  const m = front?.match(/^paths:[ \t]*(.*)((?:\n[ \t]*-.*)*)/m);
+  if (!m) return [];
+  const unquote = (s) => s.trim().replace(/^["']|["']$/g, '');
+  const inline = m[1].trim();
+  const found = inline.startsWith('[') ? inline.replace(/^\[|\]$/g, '').split(',').map(unquote)
+    : inline ? [unquote(inline)] : m[2].split('\n').map((l) => unquote(l.replace(/^\s*-\s*/, '')));
+  const paths = found.filter(Boolean);
+  return paths.length ? paths : ['\0 unreadable paths'];
+}
+
 // The folder a nested instruction file speaks for; null for the root files and .claude/rules.
 function ruleDir(file) {
   if (file.startsWith('.claude/')) return null;
@@ -415,7 +430,7 @@ export function writtenProhibitions(root) {
     try { text = fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n'); } catch { continue; }
     // A .claude/rules file with `paths:` is loaded only for those files: its rules apply only there.
     const front = text.match(/^---\n([\s\S]*?)\n---/);
-    const onlyPaths = front ? [...front[1].matchAll(/^\s*-\s*["']?([^"'\n]+?)["']?\s*$/gm)].map((m) => m[1]) : [];
+    const onlyPaths = frontPaths(front?.[1]);
     let inFence = false;
     text.split('\n').forEach((line, i) => {
       if (/^\s*```/.test(line)) inFence = !inFence;

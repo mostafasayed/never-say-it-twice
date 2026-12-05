@@ -1123,3 +1123,39 @@ test('tenth review: a never-rule about the other package manager is not reported
   const p = project({ 'pnpm-lock.yaml': '', 'CLAUDE.md': '- Never run `npm install`: it breaks the pnpm lockfile\n- Never run `npm install` here\n' });
   assert.doesNotMatch(p.run(['check']), /stale/);
 });
+
+// ---------- eleventh review ----------
+
+test('eleventh review: a connection-string password and a short bearer token are redacted', () => {
+  const p = project({ '.env': 'DATABASE_URL=postgres://svc:orchard%40canary@db/app\n' });
+  add(p, { text: 'Call the staging API with its header', why: 'the login is orchard@canary; send Authorization: Bearer stage-api-42' });
+  const kept = keptFiles(p);
+  for (const s of ['orchard@canary', 'orchard%40canary', 'stage-api-42']) assert.ok(!kept.includes(s), `kept ${s}`);
+});
+
+test('eleventh review: inline paths frontmatter keeps a folder rule in its folder', () => {
+  const p = project({ '.claude/rules/api.md': '---\npaths: ["packages/api/**"]\n---\n- Never run `pnpm dlx legacy`\n', 'packages/web/x.ts': '' });
+  assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', cwd: path.join(p.dir, 'packages/web'), tool_input: { command: 'pnpm dlx legacy' } })), 'deny');
+});
+
+test('eleventh review: a root lesson does not stop the command in a workspace package; docker compose keeps its operation', () => {
+  const p = project({ 'package.json': '{"scripts":{}}', 'packages/web/package.json': '{"scripts":{"start":"vite"}}' });
+  for (const sid of [`s11-a-${RUN}`, `s11-b-${RUN}`]) {
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm start' }, error: 'npm error Missing script: "start"' });
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'docker compose up -d' }, error: 'env file .env.docker not found' });
+  }
+  const pre = (command, cwd = '') => decision(p.hook('pre-tool', { session_id: `s11-c-${RUN}-${cwd}-${command}`, cwd: path.join(p.dir, cwd), tool_name: 'Bash', tool_input: { command } }));
+  assert.notEqual(pre('npm start', 'packages/web'), 'deny');
+  assert.equal(pre('npm start'), 'deny');
+  assert.notEqual(pre('docker compose version'), 'deny');
+});
+
+test('eleventh review: a folder rule\'s script is looked up in its package; one shared tool is not a duplicate', () => {
+  const p = project({
+    'package.json': '{"scripts":{}}', 'packages/web/package.json': '{"scripts":{"preview":"vite preview"}}', 'packages/web/a.ts': '',
+    'CLAUDE.md': '- Use pnpm to build the frontend\n- Use pnpm to run database migrations\n',
+  });
+  add(p, { text: 'Check the build with `npm run preview`', why: 'catches SSR errors', scope: { paths: ['packages/web/**'] } });
+  const out = p.run(['check']);
+  assert.doesNotMatch(out, /stale|duplicate/);
+});

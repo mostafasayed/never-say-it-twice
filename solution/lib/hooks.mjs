@@ -261,6 +261,9 @@ function commandHere(rule, command, cwdRel) {
 }
 
 // "Never …", "Don't …": a rule that forbids, as opposed to one that says what to do first.
+// The package a learned lesson is about: its folder, or '' for the project root (not every package under it).
+const lessonDir = (r) => (r.scope.paths[0] || '').replace(/\/\*\*$/, '');
+
 const PROHIBITIVE = /^\s*(never|don'?t|do not|must not|mustn'?t|no |avoid|stop)\b/i;
 
 export function preTool(input, root) {
@@ -320,7 +323,8 @@ export function preTool(input, root) {
   const session = loadSession(input.session_id);
   if (command !== null) {
     const stop = rules.find((r) => !r.enforce && r.scope.commands.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
-      commandMatches(command, r.scope.commands) && commandHere(r, command, cwdRel) && !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
+      commandMatches(command, r.scope.commands) && (r.autoLearned ? packageDir(root, input.cwd, command) === lessonDir(r) : commandHere(r, command, cwdRel)) &&
+      !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
     if (stop) {
       session.lessonsShown = [...(session.lessonsShown || []), stop.id];
       session.shown = [...new Set([...session.shown, stop.id])];
@@ -461,7 +465,8 @@ const WITH_SUBCOMMAND = new Set(('npm pnpm yarn bun deno node python python3 rub
 export function commandName(segment) {
   const words = String(segment).trim().split(/\s+/);
   if (/^python3?$/.test(words[0]) && words[1] === '-m' && /^[\w.]+$/.test(words[2] || '')) return words.slice(0, 3).join(' '); // `python -m pytest`
-  const max = !WITH_SUBCOMMAND.has(words[0]) ? 1 : ['npm', 'pnpm', 'yarn', 'bun'].includes(words[0]) && words[1] === 'run' ? 3 : 2;
+  const nested = (['npm', 'pnpm', 'yarn', 'bun'].includes(words[0]) && words[1] === 'run') || (['docker', 'podman'].includes(words[0]) && words[1] === 'compose');
+  const max = !WITH_SUBCOMMAND.has(words[0]) ? 1 : nested ? 3 : 2; // `docker compose up`, not every `docker compose`
   const out = [];
   for (const w of words) {
     if (out.length >= max || !/^[\w@][\w:.@/+-]*$/.test(w) || w.length > 60) break;

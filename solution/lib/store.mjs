@@ -62,6 +62,7 @@ const SECRET_PATTERNS = [
   /xox[abprs]-[A-Za-z0-9-]{10,}/g,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   /[Bb]earer [A-Za-z0-9._~+/-]{20,}/g,
+  /(?<=\bauthorization\s*[:=]\s*["']?(?:(?:bearer|basic|token|digest)\s+)?)(?!(?:bearer|basic|token|digest)\b)[^\s"'`,;]+/gi, // any length after an Authorization header
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
   /\b[rs]k_(live|test)_[A-Za-z0-9]{10,}/g,
   /\bAIza[\w-]{35}/g,
@@ -136,11 +137,16 @@ function envValues(root) {
       const bare = raw.replace(/^["'`]/, '');
       const candidates = quoted ? [quoted[2]] : [bare.replace(/\s+#.*$/, ''), bare.replace(/#.*$/, '').trim()];
       const secretKey = SECRET_NAME.test(m[1]);
-      for (const value of candidates) {
+      // The password inside a connection string (`postgres://svc:pw@db`) can be said on its own.
+      for (const url of [...candidates]) {
+        const pw = url.match(/^[a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:([^/\s@]+)@/i)?.[1];
+        if (pw) { candidates.push(pw); try { candidates.push(decodeURIComponent(pw)); } catch { /* not encoded */ } }
+      }
+      for (const value of new Set(candidates)) {
         if (FLAG_VALUE.test(value)) continue;
         // A secret-named key's value always goes (`ADMIN_PIN=007`, `DB_PASSWORD=dev`): a short or plain one
         // as a whole word only, so `dev` doesn't also cut "devops" apart.
-        if (secretKey) {
+        if (secretKey || value !== candidates[0] && value !== candidates[1]) {
           if (value.length < 3) continue;
           (value.length < 8 || PLAIN_VALUE.test(value) ? words : values).add(value);
           continue;
@@ -527,8 +533,18 @@ export function relation(a, b, extra, { loose = false } = {}) {
   if (against) return { kind: 'contradicts', token: against };
   const covers = (X, Y) => [...X.keys()].every((t) => Y.get(t) === X.get(t));
   const sameSides = loose ? covers(A, B) || covers(B, A) : A.size === B.size && covers(A, B);
-  return sameSides ? { kind: 'duplicates', token: shared[0] } : null;
+  if (!sameSides) return null;
+  // "Use pnpm to build the frontend" and "Use pnpm to run migrations" share a tool, not a task: not the same instruction.
+  if (!loose) {
+    const tools = new Set([...A.keys(), ...B.keys()].flatMap((t) => t.split(/[^a-z0-9]+/)));
+    const [ra, rb] = [a, b].map((t) => [...words(t)].filter((w) => !FILLER.has(w) && !tools.has(w)));
+    const common = ra.filter((w) => rb.includes(w)).length;
+    if ((ra.length || rb.length) && common / (ra.length + rb.length - common) < 0.5) return null;
+  }
+  return { kind: 'duplicates', token: shared[0] };
 }
+const FILLER = new Set(('the and for with all any this that our its from into only always never use using prefer avoid not dont don ' +
+  'instead run install keep write must should stop rather than over without please here').split(' '));
 
 // Hand-written lines of the instruction files, outside the plugin's block.
 export function handWrittenLines(root) {

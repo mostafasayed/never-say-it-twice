@@ -401,13 +401,13 @@ export function preTool(input, root) {
       const forms = r.scope.commands.length ? r.scope.commands.filter((c) => tools.some((t) => commandMatches(c, [t]))) : tools;
       const banned = forms.filter((c) => commandMatches(command, [c]));
       if (!banned.length || endsNow(r)) continue;
-      r.enforce = { commands: banned, paths: [] };
+      r.enforce = { commands: forms, paths: [] }; // every form the rule bans, not only the one broken now
       save(root, store);
       renderViews(root, store);
-      appendHistory(root, { action: 'escalated', id: r.id, enforce: banned, reason: 'broken after it was given in an earlier session' });
+      appendHistory(root, { action: 'escalated', id: r.id, enforce: forms, reason: 'broken after it was given in an earlier session' });
       markUsed(state, [r], 'blocked');
       saveState(root, state);
-      return deny(`Blocked by never-say-it-twice: the project rule "${r.text}" (${r.id}) was given in an earlier session, and this breaks it again. Why: ${r.why.replace(/[.\s]+$/, '')}. From: ${r.who}, ${r.when}. Reminding was not enough, so it is now enforced: ${banned.map((c) => `\`${c}\``).join(', ')} is blocked every time. Do it the way the rule says, and tell the person in one line that ${r.id} is now enforced. If they want an exception, ask them to retire or replace the rule.`);
+      return deny(`Blocked by never-say-it-twice: the project rule "${r.text}" (${r.id}) was given in an earlier session, and this breaks it again. Why: ${r.why.replace(/[.\s]+$/, '')}. From: ${r.who}, ${r.when}. Reminding was not enough, so it is now enforced: ${forms.map((c) => `\`${c}\``).join(', ')} ${forms.length > 1 ? 'are' : 'is'} blocked every time. Do it the way the rule says, and tell the person in one line that ${r.id} is now enforced. If they want an exception, ask them to retire or replace the rule.`);
     }
   }
 

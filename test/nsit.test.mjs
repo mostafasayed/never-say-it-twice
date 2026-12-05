@@ -1414,4 +1414,12 @@ test('nineteenth review: a command-scoped rule is escalated only for its command
   assert.notEqual(bash('npm test'), 'deny');
   assert.equal(bash('npm publish'), 'deny');
   assert.deepEqual(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].enforce.commands, ['npm publish']);
+  const q = project();
+  add(q, { text: 'Use pnpm, not npm', why: 'pnpm lockfile', scope: { commands: ['npm install', 'npm publish'] } });
+  q.hook('pre-tool', { session_id: `s19-f-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm install' } });
+  q.hook('session-start', { source: 'startup' });
+  const qbash = (command) => decision(q.hook('pre-tool', { session_id: `s19-g-${RUN}-${command}`, tool_name: 'Bash', tool_input: { command } }));
+  assert.equal(qbash('npm install'), 'deny');
+  assert.equal(qbash('npm publish'), 'deny', 'the other form the rule covers is enforced too');
+  assert.notEqual(qbash('npm test'), 'deny');
 });

@@ -79,7 +79,7 @@ const SECRET_KEY_NAME = String.raw`(?:[A-Za-z0-9]+[_-])*[A-Za-z0-9]*?${SECRET_WO
 // `API_TOKEN=abc123…`, `password: "hunter22"`, `api_key=abcdefghijklmno`: a value, not prose like "password: hashed with bcrypt".
 const KEY_VALUE = new RegExp(String.raw`\b(${SECRET_KEY_NAME}["']?)(\s*[=:]\s*)("[^"]+"|'[^']+'|(?=[^\s,;&]*\d)[^\s,;&]{6,}|[^\s,;&]{8,})`, 'gi');
 const SECRET_NAME = new RegExp(String.raw`(^|[_-])${SECRET_WORD}([_-]|$)|PRIVATE|DATABASE_URL|CONNECTION|CERT`, 'i');
-const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^/\s@]+@/gi;
+const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:)[^/\s@]+@/gi; // `redis://:pw@host` has no user
 const URL_SECRET_PARAM = /([?&][\w.-]*(?:key|token|secret|sig|signature|password|passwd|pass|auth|code|credential|session)[\w.-]*=)[^&\s#"']+/gi;
 // Values that are never secrets: they would only mangle rules if redacted.
 const FLAG_VALUE = /^(true|false|yes|no|on|off|null|none)$/i;
@@ -130,9 +130,11 @@ function envValues(root) {
       if (!m) continue;
       // A quoted value ends at its closing quote (a # inside it is part of it); only an unquoted one has comments.
       const raw = m[2].trim();
-      const quoted = raw.match(/^(["'])(.*?)\1/);
+      const quoted = raw.match(/^(["'`])(.*?)\1/);
       // Unquoted: dotenv ends the value at any #, but a shell keeps `a#b` whole. Both are redacted.
-      const candidates = quoted ? [quoted[2]] : [raw.replace(/\s+#.*$/, ''), raw.replace(/#.*$/, '').trim()];
+      // A quote that doesn't close on this line opens a value over several lines: its first line is still a value.
+      const bare = raw.replace(/^["'`]/, '');
+      const candidates = quoted ? [quoted[2]] : [bare.replace(/\s+#.*$/, ''), bare.replace(/#.*$/, '').trim()];
       const secretKey = SECRET_NAME.test(m[1]);
       for (const value of candidates) {
         if (FLAG_VALUE.test(value)) continue;
@@ -472,7 +474,7 @@ export function projectWords(root) {
 // `Use pnpm, not npm` -> pnpm: +1, npm: -1. Only for directive lines ("use", "never", "only"…): a line
 // that just mentions a tool takes no side.
 // "in this repo", "for everything", "anywhere": they name the whole project, so they limit nothing.
-const WHOLE_PROJECT = /\b(for (everything|anything|all)|in (this|the|our) (repo(sitory)?|project|codebase|monorepo|app)|anywhere|everywhere|ever)\b/gi;
+export const WHOLE_PROJECT = /\b(for (everything|anything|all)|in (this|the|our) (repo(sitory)?|project|codebase|monorepo|app)|anywhere|everywhere|ever)\b/gi;
 
 export function stances(text, extra = new Set()) {
   const out = new Map();
@@ -643,7 +645,7 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
     id: `r${store.nextId++}`,
     text: clean(input.text),
     why: clean(input.why) || 'not stated',
-    who: clean(input.who) || (input.kind === 'lesson' ? 'Claude, learned from a failure' : who || 'the user'),
+    who: clean(input.who) || (input.kind === 'lesson' ? 'Claude, learned from a failure' : clean(who) || 'the user'),
     when: today(),
     source: clean(input.source) || DEFAULT_SOURCE,
     kind: input.kind === 'lesson' ? 'lesson' : 'rule',
@@ -680,6 +682,7 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
       notes.push(`replaces_line matches no line exactly, so none was removed. Did you mean ${removed.near.where} ("${redact(removed.near.text, root)}")? If so, remove it by hand or add again with its exact text`);
     } else if (removed) {
       removed.text = redact(removed.text, root);
+      removed.file = redact(removed.file, root);
       rule.replacedLine = { file: removed.file, text: removed.text };
       appendHistory(root, { action: 'line-replaced', id: rule.id, file: removed.file, text: removed.text });
       notes.push(`removed the outdated line from ${removed.file}`);

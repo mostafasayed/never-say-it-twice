@@ -3,7 +3,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { git, defaultBranch, active, backticked, clauses, instructionFiles, isManagedFile, similarity, relation, projectWords, MARK_START, MARK_END } from './store.mjs';
+import { WHOLE_PROJECT, git, defaultBranch, active, backticked, clauses, instructionFiles, isManagedFile, similarity, relation, projectWords, MARK_START, MARK_END } from './store.mjs';
 
 // ---------- end conditions ----------
 
@@ -87,6 +87,7 @@ export function untilMet(root, until) {
 
 // ---------- staleness of instructions ----------
 
+const FORBIDS = /\b(never|not|don'?t|do not|avoid|instead of|no longer)\b/i;
 const LOCKFILES = { 'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn', 'bun.lockb': 'bun', 'bun.lock': 'bun', 'package-lock.json': 'npm' };
 const PM_BUILTINS = new Set(['install', 'i', 'add', 'remove', 'rm', 'uninstall', 'ci', 'exec', 'dlx', 'x', 'init', 'create', 'update', 'up', 'upgrade', 'link', 'publish', 'audit', 'outdated', 'why', 'list', 'ls', 'config', 'store', 'cache', 'version', 'pack', 'login', 'help', 'import', 'patch', 'rebuild', 'prune', 'dedupe', 'info', 'view', 'workspace', 'run', 'test', 't', 'start', 'restart', 'stop', 'npx']);
 
@@ -142,7 +143,8 @@ export function staleReason(root, token, fileDir, ctx) {
     const pm = run[1].split(' ')[0];
     const script = run[2];
     if (script.startsWith('-')) return null; // `pnpm --filter web dev`, `npm --prefix x run y`: not a script name
-    if (ctx.pm && pm !== ctx.pm && pm !== 'bun' && !ctx.lineMentions(ctx.pm)) return `the repo uses ${ctx.pm} (lockfile), not ${pm}`;
+    // "Never run `npm install`" in a pnpm repo is right, not stale.
+    if (ctx.pm && pm !== ctx.pm && pm !== 'bun' && !ctx.lineMentions(ctx.pm) && !FORBIDS.test(ctx.line || '')) return `the repo uses ${ctx.pm} (lockfile), not ${pm}`;
     const viaRun = run[1].endsWith('run');
     if (pm === 'bun' && !viaRun) return null; // `bun test` is bun's own runner
     if (!viaRun && PM_BUILTINS.has(script) && !['test', 't', 'start'].includes(script)) return null;
@@ -197,7 +199,7 @@ export function scanInstructions(root) {
       if (/^\s*```/.test(line)) inFence = !inFence;
       if (inBlock || inFence || !line.trim()) return;
       const where = `${file}:${i + 1}`;
-      const lineCtx = { ...ctx, lineMentions: (pm) => new RegExp(`\\b${pm}\\b`).test(line) };
+      const lineCtx = { ...ctx, line, lineMentions: (pm) => new RegExp(`\\b${pm}\\b`).test(line) };
       // "`e2e/` was removed in phase 9": the line already says the path is gone.
       const saysGone = SAYS_GONE.test(line);
       for (const token of saysGone ? [] : backticked(line)) {
@@ -274,7 +276,7 @@ export function staleRules(root, store) {
   for (const r of active(store)) {
     let reason = null;
     for (const token of backticked(r.text)) {
-      reason = staleReason(root, token, root, { ...ctx, lineMentions: (pm) => r.text.includes(pm) });
+      reason = staleReason(root, token, root, { ...ctx, line: r.text, lineMentions: (pm) => r.text.includes(pm) });
       if (reason) break;
     }
     reason ||= scopeGone(root, r, ctx.allFiles);
@@ -410,7 +412,7 @@ export function writtenProhibitions(root) {
   // The plugin's own folder-rule files are store rules: they enforce themselves, only where they apply.
   for (const file of instructionFiles(root).filter((f) => !isManagedFile(f))) {
     let text = '';
-    try { text = fs.readFileSync(path.join(root, file), 'utf8'); } catch { continue; }
+    try { text = fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n'); } catch { continue; }
     // A .claude/rules file with `paths:` is loaded only for those files: its rules apply only there.
     const front = text.match(/^---\n([\s\S]*?)\n---/);
     const onlyPaths = front ? [...front[1].matchAll(/^\s*-\s*["']?([^"'\n]+?)["']?\s*$/gm)].map((m) => m[1]) : [];
@@ -453,7 +455,11 @@ export function writtenProhibitions(root) {
             dir,
             onlyPaths,
             // "Don't run `pnpm test` in watch mode": only some uses are banned, so it is a reminder.
-            conditional: CONDITIONAL.test(ruleText) || QUALIFIED.test(after),
+            // "In production, never run `npm install`": a condition before it counts too.
+            conditional: CONDITIONAL.test(ruleText) || QUALIFIED.test(after) ||
+              QUALIFIED.test(`${ruleText.slice(0, Math.max(0, ruleText.indexOf(clause)))}${clause.slice(0, m.index)}`.replace(WHOLE_PROJECT, ' ').replace(/^[\s\-*+>#\d.,:;]+/, '')),
+            // A rule kept by the plugin ends with its id: its end condition is checked before it blocks.
+            ruleId: /\*From:\*/.test(line) ? (line.match(/`(r\d+)`\s*$/) || [])[1] : undefined,
           });
         }
       }

@@ -339,7 +339,8 @@ export function preTool(input, root) {
     const seenBefore = (r) => (isProjectWide(r)
       ? (r.createdSession ?? 0) < state.sessions
       : (state.usage[r.id]?.firstShown ?? state.usage[r.id]?.lastSession ?? state.sessions) < state.sessions);
-    for (const r of rules.filter((x) => !x.enforce && !x.autoLearned && seenBefore(x))) {
+    // Not a task rule (keywords): breaking it outside that task is no proof it was ignored.
+    for (const r of rules.filter((x) => !x.enforce && !x.autoLearned && !x.scope.keywords.length && seenBefore(x))) {
       if (!commandHere(r, command, cwdRel)) continue;
       const banned = bannedCommands(r.text).filter((c) => commandMatches(command, [c]));
       if (!banned.length || endsNow(r)) continue;
@@ -362,6 +363,7 @@ export function preTool(input, root) {
       ? (command !== null && here && commandMatches(command, [p.pattern]))
       : touched.some((f) => pathMatches(f, [p.pattern]) && (!p.onlyPaths?.length || pathMatches(f, p.onlyPaths)));
     if (!hit) continue;
+    if (p.ruleId) { const r = rules.find((x) => x.id === p.ruleId); if (!r || endsNow(r)) continue; }
     if (p.conditional) {
       const reminded = session.reminded || [];
       if (reminded.includes(p.key)) continue;
@@ -458,6 +460,7 @@ const WITH_SUBCOMMAND = new Set(('npm pnpm yarn bun deno node python python3 rub
   'bundle rails rake composer gradle ./gradlew mvn dotnet mix swift supabase firebase vercel wrangler alembic django-admin').split(' '));
 export function commandName(segment) {
   const words = String(segment).trim().split(/\s+/);
+  if (/^python3?$/.test(words[0]) && words[1] === '-m' && /^[\w.]+$/.test(words[2] || '')) return words.slice(0, 3).join(' '); // `python -m pytest`
   const max = !WITH_SUBCOMMAND.has(words[0]) ? 1 : ['npm', 'pnpm', 'yarn', 'bun'].includes(words[0]) && words[1] === 'run' ? 3 : 2;
   const out = [];
   for (const w of words) {
@@ -489,6 +492,9 @@ function packageDir(root, cwd, command) {
 function learnFromRepeatedFailure(root, state, main, kind, dir) {
   const f = state.failures[failureKey(main, kind, dir)];
   if (!f || f.lesson || f.sessions.length < 2) return null;
+  // A bare program (`python`, its module or arguments dropped) is only learned when the program itself is missing:
+  // otherwise one failing use would stop every other one.
+  if (!main.includes(' ') && kind !== 'command not found') return null;
   const store = load(root);
   if (store.corrupt) return null;
   // A rule for another package (`packages/api/**`) doesn't cover this one.
@@ -536,6 +542,9 @@ export function postToolFailure(input, root) {
   const main = envScanIncomplete(root) ? firstWord(mainCommand(command, root, { failed: true }) || '') || null : mainCommand(command, root, { failed: true });
   // Nothing to learn about the project (see LEARNABLE), a filter at the end of a pipe, or a chain where the failing command is unknown.
   if (!LEARNABLE.has(kind) || main === null) return null;
+  const note = context('PostToolUseFailure', `never-say-it-twice: \`${main}\` failed (${kind}). Once you find what works in this project, record it as a lesson (nsit add with "kind":"lesson", "why": what went wrong in your own words, never the raw error output, and "replaces_line" if a CLAUDE.md line told you to do the failing thing), so the next session doesn't fail the same way. Add "enforce" only if the failing command must never be used here.`);
+  // Not every .env file was read (a huge tree): a folder name could be a password redaction misses, so nothing is kept.
+  if (envScanIncomplete(root)) return note;
   const dir = packageDir(root, input.cwd, command);
   if (dir === null) return null;
   const session = loadSession(input.session_id);
@@ -549,7 +558,7 @@ export function postToolFailure(input, root) {
   if (lesson) {
     return context('PostToolUseFailure', `never-say-it-twice: \`${main}\` has now failed the same way in ${f.sessions.length} sessions, so the plugin kept a lesson (${lesson.id}): "${lesson.text}". Tell the person in one line. If you find the command that works, update it: nsit add with "replaces":"${lesson.id}".`, { systemMessage: `never-say-it-twice: learned from a repeated failure: ${lesson.text}` });
   }
-  return context('PostToolUseFailure', `never-say-it-twice: \`${main}\` failed (${kind}). Once you find what works in this project, record it as a lesson (nsit add with "kind":"lesson", "why": what went wrong in your own words, never the raw error output, and "replaces_line" if a CLAUDE.md line told you to do the failing thing), so the next session doesn't fail the same way. Add "enforce" only if the failing command must never be used here.`);
+  return note;
 }
 
 export function postTool(input, root) {

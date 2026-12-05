@@ -1073,3 +1073,53 @@ test('ninth review: "I told you before" does not suggest a rule that has ended',
   const out = ctx(p.hook('user-prompt', { prompt: 'I already told you about the migration script' }));
   assert.doesNotMatch(out, /r1/);
 });
+
+// ---------- tenth review ----------
+
+test('tenth review: password-only URLs and backtick or multi-line .env values are redacted', () => {
+  const p = project({ '.env': 'API_TOKEN=`orchardcanary`\nCERT_BODY="firstlinesecret42\nsecondline"\n' });
+  add(p, { text: 'Use the cache at redis://:orchardfig@cache.local/0', why: 'token orchardcanary, cert firstlinesecret42' });
+  const kept = keptFiles(p);
+  for (const s of ['orchardfig', 'orchardcanary', 'firstlinesecret42']) assert.ok(!kept.includes(s), `kept ${s}`);
+});
+
+test('tenth review: a python module failure never blocks python itself', () => {
+  const p = project({ 'pyproject.toml': '' });
+  for (const sid of [`s10-a-${RUN}`, `s10-b-${RUN}`]) {
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'python -m legacy_tool' }, error: 'No module named legacy_tool' });
+  }
+  const bash = (command) => decision(p.hook('pre-tool', { session_id: `s10-c-${RUN}`, tool_name: 'Bash', tool_input: { command } }));
+  assert.notEqual(bash('python -m pytest'), 'deny');
+  assert.equal(bash('python -m legacy_tool'), 'deny');
+});
+
+test('tenth review: CRLF frontmatter keeps a folder rule in its folder; a leading condition only reminds', () => {
+  const p = project({
+    '.claude/rules/api.md': '---\r\npaths:\r\n  - "packages/api/**"\r\n---\r\n- Never edit `packages/api/generated/`\r\n- Never run `pnpm dlx legacy`\r\n',
+    'CLAUDE.md': '- In production, never run `npm install`.\n',
+    'packages/web/x.ts': '', 'packages/api/generated/y.ts': '',
+  });
+  const pre = (input) => p.hook('pre-tool', { tool_name: 'Edit', ...input });
+  assert.equal(decision(pre({ tool_input: { file_path: path.join(p.dir, 'packages/api/generated/y.ts') } })), 'deny');
+  assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npm install' } })), 'deny');
+  assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', cwd: path.join(p.dir, 'packages/web'), tool_input: { command: 'pnpm dlx legacy' } })), 'deny');
+});
+
+test('tenth review: a task rule is not escalated outside its task; an ended never-rule stops blocking at once', () => {
+  const p = project();
+  add(p, { text: 'Use pnpm, not npm', why: 'release tooling', scope: { keywords: ['release'] } });
+  p.hook('user-prompt', { prompt: 'prepare the release notes' });
+  p.hook('session-start', { source: 'startup' });
+  assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npm test' } })), 'deny');
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].enforce, undefined);
+
+  const q = project();
+  add(q, { text: 'Never run `npm install`', why: 'migration', until: 'file-exists:migration.done' });
+  fs.writeFileSync(path.join(q.dir, 'migration.done'), '');
+  assert.notEqual(decision(q.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npm install' } })), 'deny');
+});
+
+test('tenth review: a never-rule about the other package manager is not reported as stale', () => {
+  const p = project({ 'pnpm-lock.yaml': '', 'CLAUDE.md': '- Never run `npm install`: it breaks the pnpm lockfile\n- Never run `npm install` here\n' });
+  assert.doesNotMatch(p.run(['check']), /stale/);
+});

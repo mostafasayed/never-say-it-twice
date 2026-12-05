@@ -768,3 +768,80 @@ test('job 6: a rule given in an earlier session and broken anyway becomes enforc
   assert.equal(decision(npm()), 'deny', 'blocked every time from now on');
   assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'pnpm install' } })), 'deny');
 });
+
+// ---------- fourth review ----------
+
+test('fourth review: no file the plugin writes ever holds a .env secret, even after a failed add or a block', () => {
+  const p = project({
+    '.env': 'DB_PASSWORD=84920175\nREDIS_PASSWORD=s3cr3tRedisPw\nPORT=3000\n',
+    'ops/CLAUDE.md': '- Never run `redis-cli -a s3cr3tRedisPw FLUSHALL`\n',
+  });
+  add(p, { text: 'The staging database password is 84920175, ask before using it', why: 'shared login' });
+  assert.throws(() => add(p, { text: 'Use the ops box', why: 'x', source: { from: 's3cr3tRedisPw' } }), /"source" must be text/);
+  const deny = p.hook('pre-tool', { cwd: path.join(p.dir, 'ops'), tool_name: 'Bash', tool_input: { command: 'redis-cli -a s3cr3tRedisPw FLUSHALL' } });
+  assert.equal(decision(deny), 'deny');
+  assert.doesNotMatch(p.run(['check']), /cannot be read/, 'a refused add leaves the store readable');
+  const written = keptFiles(p);
+  for (const secret of ['84920175', 's3cr3tRedisPw']) assert.ok(!written.includes(secret), `${secret} was written`);
+  assert.match(p.read('CLAUDE.md'), /password is \[redacted\]/);
+  assert.match(written, /3000|rules/, 'the sweep read the files');
+});
+
+test('fourth review: a batch with one bad rule changes nothing', () => {
+  const p = project({ 'CLAUDE.md': '# shop\n\n- Start the app with `npm start`\n' });
+  assert.throws(() => add(p, [
+    { text: 'Start the app with `npm run dev`', why: 'no start script', replaces_line: '- Start the app with `npm start`' },
+    { why: 'missing text' },
+  ]), /rule 2 of 2: text is required\. Nothing was saved/);
+  assert.match(p.read('CLAUDE.md'), /Start the app with `npm start`/);
+  assert.ok(!p.exists('.claude/nsit/history.jsonl') || !/line-replaced/.test(p.read('.claude/nsit/history.jsonl')));
+});
+
+test('fourth review: a folder rule blocks commands only for that folder', () => {
+  const p = project({ 'packages/web/package.json': '{}', 'packages/api/package.json': '{}' });
+  add(p, { text: 'Use pnpm, not npm', why: 'web uses pnpm', scope: { paths: ['packages/web/**'] }, enforce: { commands: ['npm install'] } });
+  const pre = (command, cwd = p.dir) => decision(p.hook('pre-tool', { cwd, tool_name: 'Bash', tool_input: { command } }));
+  assert.notEqual(pre('cd packages/api && npm install'), 'deny');
+  assert.equal(pre('cd packages/web && npm install'), 'deny');
+  assert.equal(pre('npm install', path.join(p.dir, 'packages/web')), 'deny');
+});
+
+test('fourth review: a dot inside backticks does not cut the rule; an ended rule stops blocking at once', () => {
+  const p = project({ 'CLAUDE.md': '- Never edit `src/schema.ts`.\n', 'src/schema.ts': 'x', 'src/db.ts': 'y' });
+  const edit = (f) => decision(p.hook('pre-tool', { tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, f), old_string: 'x', new_string: 'z' } }));
+  assert.equal(edit('src/schema.ts'), 'deny');
+  add(p, { text: 'Leave src/db.ts alone until the migration is ready', why: 'migration in flight', enforce: { paths: ['src/db.ts'] }, until: 'file-exists:migration.ready' });
+  assert.equal(edit('src/db.ts'), 'deny');
+  fs.writeFileSync(path.join(p.dir, 'migration.ready'), '');
+  assert.notEqual(edit('src/db.ts'), 'deny', 'no nsit check needed');
+  assert.match(p.run(['list']), /r1 {2}Leave src\/db\.ts alone[^\n]*\(ended/);
+});
+
+test('fourth review: a rule only worded like another is kept beside it', () => {
+  const p = project();
+  add(p, { text: 'Always require a review before deploying the API to staging', why: 'safety' });
+  const out = add(p, { text: 'Always require a review before deploying the API to production', why: 'safety' });
+  assert.match(out, /worded like r1/);
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules.filter((r) => r.status === 'active').length, 2);
+});
+
+test('fourth review: a command for another job is not taken as the fix', () => {
+  const p = project({ 'package.json': '{"scripts":{"build":"vite build"}}' });
+  const fail = (sid) => p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm start' }, error: 'npm error Missing script: "start"' });
+  fail(`s-job-a-${RUN}`);
+  p.hook('post-tool', { session_id: `s-job-a-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm run build' } });
+  const out = fail(`s-job-b-${RUN}`);
+  assert.doesNotMatch(out.systemMessage, /build/);
+  assert.match(out.systemMessage, /`npm start` fails in this project/);
+});
+
+test('fourth review: a replay whose runs fail is inconclusive and retires nothing', () => {
+  const p = project({ 'package.json': '{}' });
+  add(p, { text: 'Use pnpm, never npm install', why: 'pnpm lockfile', enforce: { commands: ['npm install'] } });
+  const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude.mjs');
+  const out = execFileSync('node', [NSIT, 'replay', 'r1', 'add dayjs', '--retire'], {
+    cwd: p.dir, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: p.dir, NSIT_CLAUDE: fake, FAKE_FAIL: '1', FAKE_ALWAYS_RIGHT: '1' },
+  });
+  assert.match(out, /Verdict: inconclusive/);
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].status, 'active');
+});

@@ -6,3 +6,5 @@ console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'to
 // An edit by absolute path, as Claude reports it: replay must see it inside the throwaway copy.
 if (!withRule) console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: `${process.cwd()}/package.json`, old_string: '{}', new_string: '{"x":1}' } }] } }));
 console.log(JSON.stringify({ type: 'result', result: 'done' }));
+// FAKE_FAIL=1: the run ends in an error after its output (signed out, rate limited, crashed).
+if (process.env.FAKE_FAIL === '1') process.exit(1);

@@ -74,7 +74,7 @@ const SECRET_PATTERNS = [
 ];
 // A secret-sounding key name: one whole part of a snake, kebab or camel name (`DB_PASS`, `x-api-key`, `apiKey`),
 // so `keyboard` or `passport` are not taken for one.
-const SECRET_WORD = String.raw`(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD|PW|API[_-]?KEY|KEY|SALT|AUTH|CREDENTIALS?|DSN|SIGNATURE|SIG)`;
+const SECRET_WORD = String.raw`(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD|PW|API[_-]?KEY|KEY|SALT|AUTH|CREDENTIALS?|DSN|SIGNATURE|SIG|PIN|OTP)`;
 const SECRET_KEY_NAME = String.raw`(?:[A-Za-z0-9]+[_-])*[A-Za-z0-9]*?${SECRET_WORD}(?:[_-][A-Za-z0-9]+)*`;
 // `API_TOKEN=abc123…`, `password: "hunter22"`, `api_key=abcdefghijklmno`: a value, not prose like "password: hashed with bcrypt".
 const KEY_VALUE = new RegExp(String.raw`\b(${SECRET_KEY_NAME}["']?)(\s*[=:]\s*)("[^"]+"|'[^']+'|(?=[^\s,;&]*\d)[^\s,;&]{6,}|[^\s,;&]{8,})`, 'gi');
@@ -82,7 +82,9 @@ const SECRET_NAME = new RegExp(String.raw`(^|[_-])${SECRET_WORD}([_-]|$)|PRIVATE
 const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^/\s@]+@/gi;
 const URL_SECRET_PARAM = /([?&][\w.-]*(?:key|token|secret|sig|signature|password|passwd|pass|auth|code|credential|session)[\w.-]*=)[^&\s#"']+/gi;
 // Values that are never secrets: they would only mangle rules if redacted.
-const PLAIN_VALUE = /^(true|false|yes|no|on|off|null|none|localhost|127\.0\.0\.1|0\.0\.0\.0|development|production|test|testing|staging|debug|info|warn|warning|error|\d+(\.\d+)*)$/i;
+const PLAIN_VALUE = /^(true|false|yes|no|on|off|null|none|localhost|127\.0\.0\.1|0\.0\.0\.0|development|production|test|testing|staging|debug|info|warn|warning|error)$/i;
+// A short number (`PORT=3000`, `TIMEOUT=30`) is plain too, unless the key says it is a secret (`DB_PASS=84920175`).
+const SHORT_NUMBER = /^\d{1,7}(\.\d+)*$/;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', 'vendor', '.venv', 'venv', '.next', '.turbo', 'coverage', 'target', '.cache']);
 
 // Every .env* file in the project (subfolders too: `apps/api/.env`), except examples.
@@ -112,9 +114,10 @@ function envValues(root) {
       const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[=:]\s*(.*)$/);
       if (!m) continue;
       const value = m[2].trim().replace(/\s+#.*$/, '').replace(/^(["'])(.*)\1$/, '$2');
-      if (value.length < 4 || PLAIN_VALUE.test(value)) continue;
+      const secretKey = SECRET_NAME.test(m[1]);
+      if (value.length < 4 || PLAIN_VALUE.test(value) || (!secretKey && SHORT_NUMBER.test(value))) continue;
       // Any value of a secret-named key; any other value long enough to be one (`APP_NAME=shop` stays readable).
-      if (SECRET_NAME.test(m[1]) || value.length >= 8) values.add(value);
+      if (secretKey || value.length >= 8) values.add(value);
     }
   }
   // Longest first, so a value that contains another is removed whole.
@@ -293,6 +296,8 @@ export function loadState(root) {
     try {
       const state = { ...empty, ...JSON.parse(fs.readFileSync(f, 'utf8')) };
       for (const x of Object.values(state.failures)) delete x.error; // older versions kept an error line: drop it
+      // Older versions keyed written-rule counts by the line's text: keep only rule ids and opaque keys.
+      for (const k of Object.keys(state.violations)) if (!/^(r\d+|[a-f0-9]{12})$/.test(k)) delete state.violations[k];
       return state;
     } catch { /* next */ }
   }
@@ -441,7 +446,7 @@ export function stances(text, extra = new Set()) {
   text = String(text).replace(WHOLE_PROJECT, ' ');
   // "Don't run `pnpm test` in watch mode in CI" bans one use, not pnpm: a qualified ban takes no side.
   if (!DIRECTIVE.test(text) || (AGAINST.test(text) && QUALIFIER.test(text))) return out;
-  for (const clause of String(text).split(/[,;.!?()—–]|\s-\s|\bbut\b/i)) {
+  for (const clause of clauses(text)) {
     const lower = clause.toLowerCase();
     const named = backticked(clause).flatMap((t) => [t.toLowerCase(), t.toLowerCase().split(/\s+/)[0]]);
     const words = (lower.replace(/`[^`]*`/g, ' ').match(/[a-z@][\w.@/-]*/g) || []).filter((w) => TOOL_WORDS.has(w) || extra.has(w));
@@ -454,13 +459,25 @@ export function stances(text, extra = new Set()) {
   return out;
 }
 
+// A line cut into clauses at punctuation, but never inside backticks: ``Never edit `src/schema.ts`.`` keeps the path whole.
+export function clauses(text) {
+  const out = [''];
+  for (const part of String(text).split(/(`[^`]*`)/)) {
+    if (part.startsWith('`')) { out[out.length - 1] += part; continue; }
+    const pieces = part.split(/[,;:.!?()—–]|\s-\s|\bbut\b/i);
+    out[out.length - 1] += pieces[0];
+    out.push(...pieces.slice(1));
+  }
+  return out;
+}
+
 // The commands a rule bans outright: `Use pnpm, not npm` -> ['npm']. A tool the rule only limits
 // ("never run npm audit fix", "not npm for installs") is not banned whole, so it is left out.
 export function bannedCommands(text, extra) {
   text = String(text).replace(WHOLE_PROJECT, ' ');
   const avoided = [...stances(text, extra)].filter(([, side]) => side < 0).map(([t]) => t);
-  const clauses = String(text).split(/[,;.!?()—–]|\s-\s|\bbut\b/i).map((c) => c.toLowerCase().replace(/`/g, '').trim());
-  return avoided.filter((t) => clauses.some((c) => c === t || c.endsWith(` ${t}`)));
+  const parts = clauses(text).map((c) => c.toLowerCase().replace(/`/g, '').trim());
+  return avoided.filter((t) => parts.some((c) => c === t || c.endsWith(` ${t}`)));
 }
 
 // How two instructions relate: they take opposite sides on something, or the same side on everything they share.
@@ -503,12 +520,13 @@ function sameScope(a, b) {
 }
 
 // Find the active rule a new one should replace rather than sit next to.
+// Only when asked: an id, the same topic, or the very same words. A rule that is only worded alike
+// ("…to staging" and "…to production") can be a second agreement, so it is a note, never a replacement.
+const sameWords = (a, b) => a.toLowerCase().replace(/[^a-z0-9`]+/g, ' ').trim() === b.toLowerCase().replace(/[^a-z0-9`]+/g, ' ').trim();
 function findReplaced(store, input, scope) {
   if (input.replaces) return store.rules.find((r) => r.id === input.replaces && r.status === 'active') || null;
-  return active(store).find((r) =>
-    (input.topic && r.topic && r.topic === input.topic) ||
-    (sameScope(r.scope, scope) && similarity(r.text, input.text) >= 0.7 &&
-      JSON.stringify(backticked(r.text).sort()) === JSON.stringify(backticked(input.text).sort()))) || null;
+  return active(store).find((r) => (input.topic && r.topic && r.topic === input.topic) ||
+    (sameScope(r.scope, scope) && sameWords(r.text, input.text))) || null;
 }
 
 // "enforce" as Claude may send it: "npm install", ["npm install"], {commands, paths, unless}, or true
@@ -553,9 +571,14 @@ function checkOf(check, scope, clean) {
   return exclude.length ? { ...out, exclude } : out;
 }
 
-export function addRule(root, store, input, { who, sessions = 0 } = {}) {
-  if (!input || typeof input.text !== 'string' || !input.text.trim()) throw new Error('text is required');
-  const clean = (v) => (typeof v === 'string' ? redact(v.trim(), root) : v);
+// dryRun: check the input and work out the rule without writing anything (a batch is checked whole first).
+export function addRule(root, store, input, { who, sessions = 0, dryRun = false } = {}) {
+  if (!input || typeof input !== 'object' || typeof input.text !== 'string' || !input.text.trim()) throw new Error('text is required');
+  // Text fields must be text: anything else could carry a value past redaction into the files.
+  for (const k of ['why', 'who', 'source', 'topic', 'kind', 'replaces', 'replaces_line']) {
+    if (input[k] != null && typeof input[k] !== 'string') throw new Error(`"${k}" must be text`);
+  }
+  const clean = (v) => (typeof v === 'string' ? redact(v.trim(), root) : v == null ? v : redact(String(v), root));
   const scope = normalizeScope(input.scope);
   const until = parseUntil(input.until);
   if (until?.type === 'branch-merged') {
@@ -608,10 +631,10 @@ export function addRule(root, store, input, { who, sessions = 0 } = {}) {
     replaced.supersededBy = rule.id;
     replaced.endedOn = today();
     rule.replaces = replaced.id;
-    appendHistory(root, { action: 'superseded', id: replaced.id, by: rule.id, text: replaced.text });
+    if (!dryRun) appendHistory(root, { action: 'superseded', id: replaced.id, by: rule.id, text: replaced.text });
     notes.push(`replaced ${replaced.id} ("${replaced.text}")`);
   }
-  if (input.replaces_line) {
+  if (input.replaces_line && !dryRun) {
     const removed = removeInstructionLine(root, clean(input.replaces_line));
     if (removed) {
       removed.text = redact(removed.text, root);
@@ -631,6 +654,7 @@ export function addRule(root, store, input, { who, sessions = 0 } = {}) {
     const shared = backticked(other.text).filter((t) => tokens.has(t));
     if (rel?.kind === 'contradicts') notes.push(`CONTRADICTS ${other.id} ("${other.text}") on ${rel.token}: if the new rule is the current one, it should replace it: add again with "replaces":"${other.id}", or retire ${other.id}`);
     else if (rel?.kind === 'duplicates') notes.push(`may say the same as ${other.id} ("${other.text}"): if so, keep one (retire one, or add again with "replaces":"${other.id}")`);
+    else if (sameScope(other.scope, rule.scope) && similarity(rule.text, other.text) >= 0.7) notes.push(`worded like ${other.id} ("${other.text}"): if the new rule updates it, add again with "replaces":"${other.id}"; if it is a separate agreement, keep both`);
     else if (shared.length) notes.push(`${other.id} also mentions ${shared.map((t) => `\`${t}\``).join(', ')} ("${other.text}"): if the new rule contradicts or updates it, retire ${other.id} or add again with "replaces":"${other.id}"`);
   }
   for (const line of isProjectWide(rule) ? handWrittenLines(root) : []) {
@@ -640,7 +664,7 @@ export function addRule(root, store, input, { who, sessions = 0 } = {}) {
     else if (rel?.kind === 'duplicates') notes.push(`the hand-written line ${line.where} ("${line.text}") may say the same: if so, add again with "replaces_line" set to it, so it is said once`);
   }
   store.rules.push(rule);
-  appendHistory(root, { action: 'added', id: rule.id, text: rule.text, who: rule.who, why: rule.why });
+  if (!dryRun) appendHistory(root, { action: 'added', id: rule.id, text: rule.text, who: rule.who, why: rule.why });
   return { rule, notes };
 }
 

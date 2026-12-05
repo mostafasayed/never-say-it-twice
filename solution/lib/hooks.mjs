@@ -237,6 +237,14 @@ function namesDir(command, dir) {
   return new RegExp(String.raw`(^|[\s;&|(])(cd|--prefix|--dir|--cwd|-C)[\s=]+(\./)?${d}(/[^\s;&|]*)?(?=$|[\s;&|)])`).test(command);
 }
 
+// A rule for a folder (`packages/web/**`) is about commands run there: in that folder, or naming it
+// (`cd packages/web && …`). A rule whose paths have no folder (`**/*.ts`) applies anywhere.
+function commandHere(rule, command, cwdRel) {
+  const dirs = rule.scope.paths.map((g) => g.split(/[*?{[]/)[0].replace(/\/+$/, '')).filter(Boolean);
+  if (!rule.scope.paths.length || dirs.length < rule.scope.paths.length) return true;
+  return dirs.some((d) => cwdRel === d || cwdRel.startsWith(`${d}/`) || namesDir(command, d));
+}
+
 // "Never …", "Don't …": a rule that forbids, as opposed to one that says what to do first.
 const PROHIBITIVE = /^\s*(never|don'?t|do not|must not|mustn'?t|no |avoid|stop)\b/i;
 
@@ -263,8 +271,17 @@ export function preTool(input, root) {
   for (const r of rules.filter((x) => x.enforce)) {
     const allowed = r.enforce.unless && (command !== null ? commandMatches(command, r.enforce.unless) : pathMatches(file, r.enforce.unless));
     if (allowed) continue;
-    const hit = (command !== null && commandMatches(command, r.enforce.commands)) || touched.find((f) => pathMatches(f, r.enforce.paths));
+    const hit = (command !== null && commandMatches(command, r.enforce.commands) && commandHere(r, command, cwdRel)) ||
+      touched.find((f) => pathMatches(f, r.enforce.paths));
     if (!hit) continue;
+    // Its end condition may have come since the session started (`touch migration.ready`): end it now, don't block.
+    const ended = !store.corrupt && r.until && untilMet(root, r.until);
+    if (ended) {
+      retireRule(root, store, r.id, `its end condition was met: ${ended}`, 'ended');
+      save(root, store);
+      renderViews(root, store);
+      continue;
+    }
     const n = bump(r.id);
     markUsed(state, [r], 'blocked');
     saveState(root, state);
@@ -294,7 +311,7 @@ export function preTool(input, root) {
   const session = loadSession(input.session_id);
   if (command !== null) {
     const stop = rules.find((r) => !r.enforce && r.scope.commands.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
-      commandMatches(command, r.scope.commands) && !(session.lessonsShown || []).includes(r.id));
+      commandMatches(command, r.scope.commands) && commandHere(r, command, cwdRel) && !(session.lessonsShown || []).includes(r.id));
     if (stop) {
       session.lessonsShown = [...(session.lessonsShown || []), stop.id];
       session.shown = [...new Set([...session.shown, stop.id])];
@@ -314,6 +331,7 @@ export function preTool(input, root) {
       ? (r.createdSession ?? 0) < state.sessions
       : (state.usage[r.id]?.firstShown ?? state.usage[r.id]?.lastSession ?? state.sessions) < state.sessions);
     for (const r of rules.filter((x) => !x.enforce && !x.autoLearned && seenBefore(x))) {
+      if (!commandHere(r, command, cwdRel)) continue;
       const banned = bannedCommands(r.text).filter((c) => commandMatches(command, [c]));
       if (!banned.length) continue;
       r.enforce = { commands: banned, paths: [] };
@@ -458,8 +476,21 @@ function learnFromRepeatedFailure(root, state, main, kind) {
   return rule;
 }
 
-const firstWord = (c) => String(c).trim().split(/\s+/).slice(0, 1).join(' ');
+const firstWord = (c) => String(c).trim().split(/\s+/)[0];
 const scriptName = (c) => (String(c).match(/\b(?:run\s+)?([\w:-]+)\s*$/) || [])[1];
+// Scripts that do the same job under another name: `npm start` -> `npm run dev` is a fix, `npm run build` is not.
+const JOBS = [['start', 'dev', 'serve', 'develop', 'up', 'watch'], ['test', 'tests', 'spec', 'unit'], ['build', 'compile', 'bundle'],
+  ['lint', 'eslint', 'format', 'fmt', 'check'], ['migrate', 'migration', 'migrations'], ['seed', 'seeds'], ['install', 'i', 'add', 'ci']];
+const job = (c) => { const parts = String(scriptName(c) || '').toLowerCase().split(/[:_-]/); return JOBS.findIndex((g) => parts.some((p) => g.includes(p))); };
+// Does a command that worked do the job of one that failed? The same script by another tool (`pnpm start`),
+// the same tool running a script for the same job, or a near name for a missing program (`python` -> `python3`).
+function doesSameJob(failed, worked) {
+  const [a, b] = [firstWord(failed), firstWord(worked)];
+  const rest = (c) => String(c).trim().split(/\s+/).slice(1).join(' ');
+  if (scriptName(failed) && scriptName(failed) === scriptName(worked) && a !== b) return true;
+  if (a === b) return job(failed) >= 0 && job(failed) === job(worked);
+  return (a.startsWith(b) || b.startsWith(a)) && rest(failed) === rest(worked);
+}
 
 export function postToolFailure(input, root) {
   if (input.tool_name !== 'Bash') return null;
@@ -494,7 +525,7 @@ export function postTool(input, root) {
   if (failures.length) {
     const main = mainCommand(command, root);
     // A fix is a real command from the same tool or script family, not `cat build.log`.
-    const related = main && !READ_ONLY.test(main) && failures.find((f) => f.main && (firstWord(f.main) === firstWord(main) || scriptName(f.main) === scriptName(main)));
+    const related = main && !READ_ONLY.test(main) && failures.find((f) => f.main && f.main !== main && doesSameJob(f.main, main));
     if (related) {
       const state = loadState(root);
       const f = related.main && state.failures[failureKey(related.main, related.kind)];

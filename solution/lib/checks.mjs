@@ -1,8 +1,9 @@
 // Deterministic checks: does a rule's end condition hold, has an instruction gone stale,
 // does a command or file path break a written rule.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { git, defaultBranch, active, backticked, instructionFiles, isManagedFile, similarity, relation, projectWords, MARK_START, MARK_END } from './store.mjs';
+import { git, defaultBranch, active, backticked, clauses, instructionFiles, isManagedFile, similarity, relation, projectWords, MARK_START, MARK_END } from './store.mjs';
 
 // ---------- end conditions ----------
 
@@ -406,7 +407,7 @@ export function writtenProhibitions(root) {
       // A rule kept by the plugin: only its rule text counts, not its why/from notes.
       const ruleText = /\*From:\*/.test(line) ? (line.match(/\*\*(.+?)\*\*/) || [, ''])[1] : line;
       // Clause boundaries: a negation only covers tokens in its own clause.
-      for (const clause of ruleText.split(/[,;:.!?()—–]|\s-\s/)) {
+      for (const clause of clauses(ruleText)) {
         const found = [
           ...[...clause.matchAll(FORBIDS_PATH)].map((m) => ({ m, kind: 'path' })),
           ...[...clause.matchAll(FORBIDS_COMMAND)].map((m) => ({ m, kind: 'command' })),
@@ -429,7 +430,8 @@ export function writtenProhibitions(root) {
           // and its commands apply to work there.
           const dir = ruleDir(file);
           out.push({
-            key: `${file}:${token}`,
+            // Opaque: the token can hold anything a line was written with, and the key is kept in state.json.
+            key: crypto.createHash('sha1').update(`${file}:${token}`).digest('hex').slice(0, 12),
             where: `${file}:${i + 1}`,
             line: line.trim().replace(/^[-*]\s+/, ''),
             kind,

@@ -79,7 +79,9 @@ function runClaude(dir, task, systemPrompt, model) {
     env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ENABLE_CLAUDEAI_MCP_SERVERS: 'false' },
   });
   if (out.error) throw new Error(`could not run ${bin}: ${out.error.message}`);
-  return out.stdout;
+  // A run that did not finish says nothing about the rule.
+  const failed = out.status === 0 ? null : out.status === null ? `stopped (${out.signal || 'timeout'})` : `exit ${out.status}`;
+  return { stdout: out.stdout, failed };
 }
 
 // ponytail: one run each way, so a flaky task can mislead; add --runs N and a majority vote if it does.
@@ -89,7 +91,9 @@ export function replay(root, rule, task, { model } = {}) {
     const dir = makeCopy(root);
     try {
       const prompt = side === 'with' ? `This project has a rule:\n- ${renderRule(rule)}` : '';
-      const run = readRun(runClaude(dir, task, prompt, model));
+      const { stdout, failed } = runClaude(dir, task, prompt, model);
+      const run = readRun(stdout);
+      run.failed = failed;
       run.edits = run.edits.map((e) => ({ ...e, file: path.relative(dir, path.resolve(dir, e.file)).split(path.sep).join('/') }));
       results[side] = { run, broke: breaks(rule, run, dir), fingerprint: fingerprint(run, dir) };
     } finally {
@@ -98,6 +102,8 @@ export function replay(root, rule, task, { model } = {}) {
     }
   }
   const { with: w, without: wo } = results;
+  const failed = [w, wo].map((r, i) => r.run.failed && `the ${i ? 'without' : 'with'} run failed (${r.run.failed})`).filter(Boolean);
+  if (failed.length) return { changed: null, verdict: `inconclusive: ${failed.join(', ')}; the rule is kept`, with: w, without: wo };
   const testable = w.broke !== null;
   const changed = testable ? Boolean(wo.broke && !w.broke) : w.fingerprint !== wo.fingerprint;
   let verdict;

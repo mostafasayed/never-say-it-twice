@@ -882,3 +882,33 @@ test('fifth review: punctuation keeps two agreements apart', () => {
   add(p, { text: 'Require review for C++ changes', why: 'safety' });
   assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules.filter((r) => r.status === 'active').length, 2);
 });
+
+// ---------- sixth review ----------
+
+test('sixth review: a # inside a quoted .env value is part of the secret', () => {
+  const p = project({ '.env': 'DATABASE_PASSWORD="maple # cedar"\nNOTE=plainword # a comment\n' });
+  add(p, { text: 'Use the local database', why: 'its password is maple # cedar' });
+  assert.ok(!keptFiles(p).includes('maple # cedar'));
+  assert.ok(!keptFiles(p).includes('maple'));
+});
+
+test('sixth review: no rule is saved when not every .env file could be read', () => {
+  const p = project({ 'deep/.env': 'DATABASE_PASSWORD=unscannedPw77\n' });
+  // More folders than the scan reads: whichever folder it misses, nothing may be written.
+  for (let i = 0; i <= 20000; i++) fs.mkdirSync(path.join(p.dir, 'many', String(i)), { recursive: true });
+  assert.throws(() => add(p, { text: 'Use the deep database', why: 'password unscannedPw77' }), /Nothing was saved/);
+  assert.ok(!p.exists('.claude/nsit/rules.json'));
+  assert.ok(!keptFiles(p).includes('unscannedPw77'));
+});
+
+test('sixth review: an ended "never run" rule stops blocking the first try at once', () => {
+  const p = project({ 'package.json': JSON.stringify({ scripts: { release: 'echo' } }) });
+  add(p, { text: 'Never run the release job', why: 'release freeze', scope: { commands: ['npm run release'] }, until: 'file-exists:release.ready' });
+  const pre = () => p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npm run release' } });
+  assert.equal(decision(pre()), 'deny');
+  fs.writeFileSync(path.join(p.dir, 'release.ready'), '');
+  const after = pre();
+  assert.notEqual(decision(after), 'deny');
+  assert.doesNotMatch(ctx(after), /release job/, 'not brought up either');
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].status, 'ended');
+});

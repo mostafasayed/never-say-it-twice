@@ -312,7 +312,7 @@ export function preTool(input, root) {
   const session = loadSession(input.session_id);
   if (command !== null) {
     const stop = rules.find((r) => !r.enforce && r.scope.commands.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
-      commandMatches(command, r.scope.commands) && commandHere(r, command, cwdRel) && !(session.lessonsShown || []).includes(r.id));
+      commandMatches(command, r.scope.commands) && commandHere(r, command, cwdRel) && !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
     if (stop) {
       session.lessonsShown = [...(session.lessonsShown || []), stop.id];
       session.shown = [...new Set([...session.shown, stop.id])];
@@ -366,7 +366,7 @@ export function preTool(input, root) {
   }
 
   // 3. Rules scoped to this file or command: bring them up now, once per session.
-  const due = rules.filter((r) => !session.shown.includes(r.id) && !isProjectWide(r) && (
+  const due = rules.filter((r) => r.status === 'active' && !session.shown.includes(r.id) && !isProjectWide(r) && (
     (r.scope.paths.length && touched.some((f) => pathMatches(f, r.scope.paths))) ||
     (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands) && commandHere(r, command, cwdRel))));
   if (due.length) {

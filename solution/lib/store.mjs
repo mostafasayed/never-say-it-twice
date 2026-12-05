@@ -124,7 +124,10 @@ function envValues(root) {
     for (const line of text.split('\n')) {
       const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[=:]\s*(.*)$/);
       if (!m) continue;
-      const value = m[2].trim().replace(/\s+#.*$/, '').replace(/^(["'])(.*)\1$/, '$2');
+      // A quoted value ends at its closing quote (a # inside it is part of it); only an unquoted one has comments.
+      const raw = m[2].trim();
+      const quoted = raw.match(/^(["'])(.*?)\1/);
+      const value = quoted ? quoted[2] : raw.replace(/\s+#.*$/, '');
       const secretKey = SECRET_NAME.test(m[1]);
       if (value.length < 4 || PLAIN_VALUE.test(value) || (!secretKey && SHORT_NUMBER.test(value))) continue;
       // Any value of a secret-named key; any other value long enough to be one (`APP_NAME=shop` stays readable).
@@ -591,6 +594,9 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   for (const k of ['why', 'who', 'source', 'topic', 'kind', 'replaces', 'replaces_line']) {
     if (input[k] != null && typeof input[k] !== 'string') throw new Error(`"${k}" must be text`);
   }
+  if (envScanIncomplete(root)) {
+    throw new Error(`the project has over ${ENV_SCAN_FOLDERS} folders, so not every .env file could be read and a password in this rule might not be caught. Write the rule into CLAUDE.md by hand instead`);
+  }
   const clean = (v) => (typeof v === 'string' ? redact(v.trim(), root) : v == null ? v : redact(String(v), root));
   const scope = normalizeScope(input.scope);
   const until = parseUntil(input.until);
@@ -637,7 +643,6 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   const seen = globs.filter((g) => files.some((f) => matchesGlob(f, g)));
   if (globs.length) rule.seenPaths = seen;
   const notes = [];
-  if (envScanIncomplete(root)) notes.push(`the project has over ${ENV_SCAN_FOLDERS} folders, so not every .env file was read: check this rule holds no password or key, and retire it at once if it does`);
   const replaced = findReplaced(store, input, scope);
   if (input.replaces && !replaced) notes.push(`no active rule ${input.replaces} to replace`);
   if (replaced) {
@@ -690,7 +695,8 @@ export function retireRule(root, store, id, reason, status = 'retired') {
   if (!rule) throw new Error(`no active rule ${id}`);
   rule.status = status;
   rule.endedOn = today();
-  rule.endedBecause = redact(reason || 'no reason given', root);
+  // Not every .env file was read (a huge tree): a reason could hold a password redaction misses, so it is not kept.
+  rule.endedBecause = envScanIncomplete(root) ? 'not kept: too many folders to check it for secrets' : redact(reason || 'no reason given', root);
   appendHistory(root, { action: status, id, text: rule.text, reason: rule.endedBecause });
   return rule;
 }

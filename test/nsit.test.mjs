@@ -1387,3 +1387,20 @@ test('eighteenth review: chained copies are checked one command at a time; a sib
   assert.equal(bash('cp fixtures/seed.sql backup/ && cp fixtures/schema.sql packages/api/'), 'deny');
   assert.doesNotMatch(ctx(p.hook('user-prompt', { prompt: 'Update packages/api-client only' })), /problem\+json/);
 });
+
+// ---------- nineteenth review ----------
+
+test('nineteenth review: failures in a scratch folder outside the project teach nothing; notebook cells are checked', () => {
+  const p = project({ 'package.json': '{"scripts":{"start":"vite"}}', 'nb/a.ipynb': JSON.stringify({ cells: [{ id: 'c1', cell_type: 'code', source: ['x = 1'] }] }) });
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'nsit-scratch-'));
+  fs.writeFileSync(path.join(scratch, 'package.json'), '{"scripts":{}}');
+  for (const sid of [`s19-a-${RUN}`, `s19-b-${RUN}`]) {
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: `cd ${scratch} && npm start` }, error: 'npm error Missing script: "start"' });
+  }
+  assert.notEqual(decision(p.hook('pre-tool', { session_id: `s19-c-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm start' } })), 'deny');
+  add(p, { text: 'No legacy_api in notebooks', why: 'retired', check: { forbid: ['import legacy_api'], paths: ['**/*.ipynb'] } });
+  const nb = (input) => decision(p.hook('pre-tool', { tool_name: 'NotebookEdit', tool_input: { notebook_path: path.join(p.dir, 'nb/a.ipynb'), ...input } }));
+  assert.equal(nb({ cell_id: 'c1', new_source: 'import legacy_api' }), 'deny');
+  assert.equal(nb({ edit_mode: 'insert', new_source: 'import legacy_api' }), 'deny');
+  assert.notEqual(nb({ cell_id: 'c1', new_source: 'import pandas' }), 'deny');
+});

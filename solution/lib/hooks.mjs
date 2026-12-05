@@ -341,10 +341,16 @@ export function preTool(input, root) {
     (!r.check.paths.length || pathMatches(file, r.check.paths)) && !(r.check.exclude && pathMatches(file, r.check.exclude))) : [];
   if (checked.length) {
     // The file as it would be after the edit: changing `'dayjs'` to `'moment'` adds `from 'moment'` though the new text alone doesn't hold it.
-    const before = readOr(path.join(root, file));
+    let before = readOr(path.join(root, file));
     let after = before;
     if (ti.content != null) after = String(ti.content);
-    else {
+    else if (ti.new_source != null) {
+      // A notebook cell: its source now against the one proposed (a new cell starts empty).
+      let cell;
+      try { cell = ti.edit_mode === 'insert' ? null : JSON.parse(before).cells?.find((c) => c.id === ti.cell_id); } catch { /* not JSON */ }
+      before = [].concat(cell?.source ?? []).join('');
+      after = String(ti.new_source);
+    } else {
       for (const e of ti.edits || [ti]) {
         if (e.old_string == null) continue;
         const to = String(e.new_string ?? '');
@@ -534,9 +540,11 @@ function packageDir(root, cwd, command) {
   const named = String(command).match(/^\s*cd\s+([^\s;&|]+)\s*&&/) || String(command).match(/(?:^|\s)(?:--prefix|--dir|--cwd|-C)[\s=]+([^\s;&|]+)/);
   const start = path.resolve(cwd || root, named ? named[1] : '.');
   if (!fs.existsSync(start)) return null;
-  for (let d = start; ; d = path.dirname(d)) {
-    const rel = relativePath(root, d);
-    if (rel === null || rel === '') return '';
+  const top = fs.realpathSync(root); // real paths: on macOS /var and /private/var are one folder
+  for (let d = fs.realpathSync(start); ; d = path.dirname(d)) {
+    const rel = path.relative(top, d).split(path.sep).join('/');
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return null; // outside the project (`cd /tmp/repro && …`): not this project's lesson
+    if (rel === '') return '';
     if (MANIFESTS.some((m) => fs.existsSync(path.join(d, m)))) return redact(rel, root) === rel ? rel : null;
   }
 }

@@ -429,13 +429,17 @@ export function commandMatches(command, patterns) {
 // `mv a b`, `cp a b`, `tee f`. So a path rule can't be got round with Bash instead of Edit.
 const WRITES_ALL = /^(rm|rmdir|unlink|truncate|touch|chmod|chown|mv|tee|mkdir|shred)$/;
 const WRITES_LAST = /^(cp|ln|install|rsync)$/; // `cp src/generated/a.ts /tmp/` only reads src/generated
-export function bashWriteTargets(command) {
-  const out = [];
-  // A quoted argument is still a path (`rm "src/generated/a b.ts"`): each one becomes a placeholder, so it
-  // stays one word and its text can't start a command, and is put back once the targets are found.
+// A quoted argument is still a path (`rm "src/generated/a b.ts"`): each one becomes a placeholder, so it
+// stays one word and its text can't start a command, and is put back once the paths are found.
+function markQuoted(command) {
   const quoted = [];
   const marked = stripHeredocs(command).replace(/''|""|'([^'\n]+)'|"((?:[^"\\\n]|\\.)+)"/g, (m, a, b) => (a ?? b) === undefined ? m : `\u0001${quoted.push(a ?? b) - 1}\u0001`);
-  const unquote = (t) => t.replace(/\u0001(\d+)\u0001/g, (_, i) => quoted[i]);
+  return { marked, unquote: (t) => t.replace(/\u0001(\d+)\u0001/g, (_, i) => quoted[i]) };
+}
+
+export function bashWriteTargets(command) {
+  const out = [];
+  const { marked, unquote } = markQuoted(command);
   for (const m of marked.replace(/'[^']*'|"[^"]*"/g, "''").matchAll(/(?:^|[^<>&\d-])(?:\d?>{1,2}|&>)\s*([^\s;&|()<>]+)/g)) out.push(m[1]);
   for (const seg of commandSegments(marked)) {
     const { pos, flags } = parts(seg);
@@ -453,11 +457,12 @@ export function bashWriteTargets(command) {
 // operands of `rm`, `rmdir` and `git rm`. Not a destination: `mv helpers.ts src/` doesn't move `src/`.
 export function bashRemovedSources(command) {
   const out = [];
-  for (const seg of commandSegments(command)) {
+  const { marked, unquote } = markQuoted(command);
+  for (const seg of commandSegments(marked)) {
     const { pos } = parts(seg);
     const git = pos[0] === 'git';
     const op = git ? pos[1] : pos[0];
-    const args = pos.slice(git ? 2 : 1).filter((a) => a !== "''" && a !== '""');
+    const args = pos.slice(git ? 2 : 1).filter((a) => a !== "''" && a !== '""').map(unquote);
     if (['rm', 'rmdir'].includes(op) && (!git || op === 'rm')) out.push(...args);
     else if (op === 'mv') out.push(...args.slice(0, -1));
   }
@@ -467,11 +472,12 @@ export function bashRemovedSources(command) {
 // What `cp`, `mv`, `ln`, `install`, `rsync` and `git mv` copy or move, and where, one command at a time.
 export function bashCopySources(command) {
   const out = [];
-  for (const seg of commandSegments(command)) {
+  const { marked, unquote } = markQuoted(command);
+  for (const seg of commandSegments(marked)) {
     const { pos } = parts(seg);
     const args = pos.slice(pos[0] === 'git' ? 2 : 1).filter((a) => a !== "''" && a !== '""');
     if (args.length > 1 && (WRITES_LAST.test(pos[0] || '') || pos[0] === 'mv' || (pos[0] === 'git' && pos[1] === 'mv'))) {
-      out.push({ dest: args[args.length - 1], sources: args.slice(0, -1) });
+      out.push({ dest: unquote(args[args.length - 1]), sources: args.slice(0, -1).map(unquote) });
     }
   }
   return out;

@@ -570,6 +570,18 @@ function stancesOf(text, extra) {
       out.set(t, AGAINST.test(lower.slice(0, at < 0 ? 0 : at)) ? -1 : 1);
     }
   }
+  for (const t of negatedLists(text, extra)) out.set(t, -1); // "Never use npm, yarn, or bun": all three against
+  return out;
+}
+
+// Tools in a directly negated list, read before commas split it: "Never use npm, yarn, or bun" -> npm, yarn, bun.
+function negatedLists(text, extra) {
+  const out = [];
+  for (const c of String(text).toLowerCase().replace(/`/g, '').split(/[;:.!?()—–]|\bbut\b/)) {
+    const list = c.trim().match(/\b(never|not|don'?t|do not|must not|mustn'?t|no|avoid|stop)\s+(?:(?:run|use|call|execute|invoke|using)\s+)?(.+)$/)?.[2]
+      .split(/\s*,\s*(?:or\s+|and\s+|nor\s+)?|\s+(?:or|and|nor)\s+/).map((t) => t.trim()).filter(Boolean);
+    if (list?.length > 1 && list.every((t) => TOOL_WORDS.has(t) || extra.has(t))) out.push(...list);
+  }
   return out;
 }
 
@@ -594,12 +606,8 @@ export function bannedCommands(text, extra) {
   const parts = clauses(text).map((c) => c.toLowerCase().replace(/`/g, '').trim())
     .filter((c) => !(/\b(instead of|rather than)\b/.test(c) && LEADING_NEG.test(c)));
   const banned = avoided.filter((t) => parts.some((c) => (c === t || c.endsWith(` ${t}`)) && (c === t || governs(c.slice(0, c.length - t.length)))));
-  // A negated list bans every tool in it: "Never use npm or yarn", "Never use npm, yarn, or bun" (read before commas split it).
-  for (const c of text.toLowerCase().replace(/`/g, '').split(/[;:.!?()—–]|\bbut\b/)) {
-    const list = c.trim().match(/\b(never|not|don'?t|do not|must not|mustn'?t|no|avoid|stop)\s+(?:(?:run|use|call|execute|invoke|using)\s+)?(.+)$/)?.[2]
-      .split(/\s*,\s*(?:or\s+|and\s+|nor\s+)?|\s+(?:or|and|nor)\s+/).map((t) => t.trim()).filter(Boolean);
-    if (list?.length > 1 && list.every((t) => avoided.includes(t) || TOOL_WORDS.has(t) || extra?.has(t))) banned.push(...list);
-  }
+  // A negated list bans every tool in it, unless the line is qualified ("In CI, never use npm or yarn": no stances at all).
+  if (avoided.length) banned.push(...negatedLists(text, extra || NO_EXTRA).filter((t) => avoided.includes(t)));
   return [...new Set(banned)];
 }
 

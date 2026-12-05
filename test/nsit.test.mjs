@@ -1672,3 +1672,16 @@ test('post-Fable: unreadable .env stops adds; ambiguous comparisons and qualifie
   q.hook('session-start', { source: 'startup' });
   assert.equal(run('bun install'), 'deny');
 });
+
+test('post-Fable: a qualified tool list is not a ban; a narrowed unnamed rule only reminds; quoted folders and copies are checked', () => {
+  const p = project({ 'Mobile App/generated/a.ts': 'x', 'src/generated.ts': 'y', 'generated.ts': 'z' });
+  add(p, { text: 'In CI, never use npm or yarn', why: 'CI image has pnpm only' });
+  add(p, { text: 'Never push directly to main', why: 'PRs only', scope: { commands: ['git push'] } });
+  add(p, { text: 'Leave generated code alone', why: 'codegen', scope: { paths: ['Mobile App/generated/**', 'src/generated.ts'] }, enforce: true });
+  p.hook('session-start', { source: 'startup' });
+  const run = (command) => decision(p.hook('pre-tool', { session_id: `sz-${RUN}-${command}`, tool_name: 'Bash', tool_input: { command } }));
+  assert.notEqual(run('npm install'), 'deny');
+  assert.notEqual(run('git push origin feature/cart'), 'deny');
+  assert.equal(run('rm -rf "Mobile App"'), 'deny');
+  assert.equal(run('cp "generated.ts" src/'), 'deny');
+});

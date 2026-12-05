@@ -305,6 +305,15 @@ function namedIn(rule, c) {
   return { before: lower.slice(start, at), after: lower.slice(at + cmd.length).split(/[,;.:!?()—–]/)[0] };
 }
 const NEGATED = /\b(never|don'?t|do not|must not|mustn'?t|no|not|avoid|stop)\b/;
+// Does the rule forbid this scope command whole? Named in the text: under a negation, with nothing after it. Not named
+// ("Never run the release job" for `npm run release`): only if nothing in the text narrows it ("Never push directly to main").
+const NARROWED = /\b(to|into|in|on|against|for|when|while|during|inside|outside|from|directly|unless|except|only)\b/i;
+function stopsOutright(rule, c) {
+  const n = namedIn(rule, c);
+  if (!n) return !NARROWED.test(rule.text.replace(PROHIBITIVE, ''));
+  return !recommends(rule, c) && governs(n.before) && !n.after.trim();
+}
+
 // A scope command the text recommends ("…; use pnpm install"): named, with no negation before it in its clause.
 const recommends = (rule, c) => { const n = namedIn(rule, c); return Boolean(n && !NEGATED.test(n.before)); };
 // Only where the negation governs the command itself ("Never run `git push`"), not a condition before it
@@ -438,7 +447,7 @@ export function preTool(input, root) {
     // Not a task rule (keywords): this call may be outside that task.
     const stop = rules.find((r) => !r.enforce && r.scope.commands.length && !r.scope.keywords.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
       // A command the text recommends is never stopped, nor one it only qualifies ("never push to main with `git push`").
-      r.scope.commands.some((c) => commandMatches(command, [c]) && (r.autoLearned || (!recommends(r, c) && (!namedIn(r, c) || (governs(namedIn(r, c).before) && !namedIn(r, c).after.trim()))))) && appliesHere(r, root, input, command, cwdRel) &&
+      r.scope.commands.some((c) => commandMatches(command, [c]) && (r.autoLearned || stopsOutright(r, c))) && appliesHere(r, root, input, command, cwdRel) &&
       !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
     if (stop) {
       session.lessonsShown = [...(session.lessonsShown || []), stop.id];

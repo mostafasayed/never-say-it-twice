@@ -15,7 +15,7 @@ const DEFAULT_SOURCE = 'said in a Claude Code session';
 
 export function git(args, cwd) {
   try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, maxBuffer: 256 * 1024 * 1024 }).trim();
+    return execFileSync('git', ['-c', 'core.quotePath=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, maxBuffer: 256 * 1024 * 1024 }).trim();
   } catch {
     return null;
   }
@@ -125,7 +125,7 @@ function envValues(root) {
   for (const file of files) {
     let text = '';
     try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    for (const line of text.split('\n')) {
+    for (const line of text.split(/\r?\n/)) { // a .env saved on Windows ends its lines with \r\n
       const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[=:]\s*(.*)$/);
       if (!m) continue;
       // A quoted value ends at its closing quote (a # inside it is part of it); only an unquoted one has comments.
@@ -676,6 +676,8 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
     const removed = removeInstructionLine(root, clean(input.replaces_line));
     if (removed?.ambiguous) {
       notes.push(`replaces_line matches more than one line (${removed.ambiguous.join(', ')}), so none was removed: edit the right one by hand`);
+    } else if (removed?.near) {
+      notes.push(`replaces_line matches no line exactly, so none was removed. Did you mean ${removed.near.where} ("${redact(removed.near.text, root)}")? If so, remove it by hand or add again with its exact text`);
     } else if (removed) {
       removed.text = redact(removed.text, root);
       rule.replacedLine = { file: removed.file, text: removed.text };
@@ -738,29 +740,25 @@ export const isManagedFile = (f) => path.basename(f).startsWith(RULE_FILE_PREFIX
 
 const stripBullet = (s) => s.trim().replace(/^[-*+]\s+(\[[ x]\]\s+)?/, '').trim();
 
-// One word set holding the other: the same line with words added or dropped ("Run `npm start`" and
-// "Run `npm start` locally"), never one with a word swapped ("…to staging" is another agreement than "…to production").
-const subsetOf = (a, b) => { const A = words(a); const B = words(b); return A.size > 0 && [...A].every((w) => B.has(w)); };
-
-// Removes the one hand-written line meant. Exact first (case, spacing, bullets and a closing full stop aside),
-// then the same line with words added or dropped. A line that matches in two places is left alone: which one is
-// meant can't be told. Returns { file, text }, { ambiguous: [where] }, or null.
+// Removes the one hand-written line meant: the same line (case, spacing, bullets and a closing full stop aside).
+// One word can change what a line agrees ("…after approval" / "…not after approval"), so a near match is only
+// suggested, and a line found in two places is left alone. Returns { file, text }, { ambiguous }, { near }, or null.
 function removeInstructionLine(root, wanted) {
   const target = stripBullet(wanted);
   if (!target) return null;
-  const files = instructionFiles(root).filter((f) => !isManagedFile(f));
-  const near = (l) => l.length > 10 && !l.includes('*From:*') && (subsetOf(l, target) || subsetOf(target, l)) && similarity(l, target) >= 0.6;
-  for (const matches of [(l) => sameWords(l, target), near]) {
-    const hits = files.flatMap((file) => readLines(root, file).map((l, i) => ({ file, i, l })).filter((x) => matches(stripBullet(x.l))));
-    if (hits.length > 1) return { ambiguous: hits.map((h) => `${h.file}:${h.i + 1}`) };
-    if (!hits.length) continue;
-    const { file, i } = hits[0];
-    const lines = readLines(root, file);
-    const [text] = lines.splice(i, 1);
-    writeAtomic(path.join(root, file), lines.join('\n'));
-    return { file, text: text.trim() };
+  const all = instructionFiles(root).filter((f) => !isManagedFile(f))
+    .flatMap((file) => readLines(root, file).map((l, i) => ({ file, i, l, where: `${file}:${i + 1}` })));
+  const hits = all.filter((x) => sameWords(stripBullet(x.l), target));
+  if (hits.length > 1) return { ambiguous: hits.map((h) => h.where) };
+  if (!hits.length) {
+    const near = all.find((x) => x.l.trim().length > 10 && !x.l.includes('*From:*') && similarity(stripBullet(x.l), target) >= 0.6);
+    return near ? { near: { where: near.where, text: near.l.trim() } } : null;
   }
-  return null;
+  const { file, i } = hits[0];
+  const lines = readLines(root, file);
+  const [text] = lines.splice(i, 1);
+  writeAtomic(path.join(root, file), lines.join('\n'));
+  return { file, text: text.trim() };
 }
 
 // ---------- rendering ----------

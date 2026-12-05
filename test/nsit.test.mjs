@@ -223,7 +223,7 @@ test('a broken store is never overwritten: the rules in CLAUDE.md stay, adding w
 // ---------- extensions ----------
 
 test('extension: a command failing in two sessions becomes a lesson by itself, with the fix that worked', () => {
-  const p = project({ 'package.json': '{"scripts":{"dev":"vite"}}' });
+  const p = project({ 'package.json': '{"scripts":{"dev":"vite"}}', 'web/index.html': '' });
   const fail = (sid) => p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'cd web && npm start' }, error: 'npm error Missing script: "start"' });
   assert.match(ctx(fail(`s-a-${RUN}`)), /record it as a lesson/);
   p.hook('post-tool', { session_id: `s-a-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm run dev' } });
@@ -981,7 +981,7 @@ test('eighth review: replaces_line never removes a different agreement or guesse
   const p = project({ 'CLAUDE.md': `${prod}\n`, 'packages/a/CLAUDE.md': '- Run `make lint` first\n', 'packages/b/CLAUDE.md': '- Run `make lint` first\n' });
   const out = add(p, { text: 'Require two reviews before deploying the API to staging', why: 'staging broke', replaces_line: 'Always require a review before deploying the API to staging' });
   assert.match(p.read('CLAUDE.md'), new RegExp(prod.slice(2)));
-  assert.match(out, /not found/);
+  assert.match(out, /matches no line exactly, so none was removed. Did you mean CLAUDE\.md:1/);
   assert.match(add(p, { text: 'Run `make check` first', why: 'lint moved', replaces_line: 'Run `make lint` first' }), /more than one line/);
   assert.match(p.read('packages/a/CLAUDE.md'), /make lint/);
   assert.match(p.read('packages/b/CLAUDE.md'), /make lint/);
@@ -1022,4 +1022,54 @@ test('eighth review: a stale note naming a moved path is redacted', () => {
   p.hook('session-start', { source: 'startup' });
   assert.match(p.read('.claude/nsit/rules.json'), /"stale"/);
   assert.ok(!keptFiles(p).includes('orchardcanary9'));
+});
+
+// ---------- ninth review ----------
+
+test('ninth review: a .env saved with Windows line endings is still redacted', () => {
+  const p = project({ '.env': 'API_KEY=orchardcanary\r\nDB_PIN=4821\r\n' });
+  add(p, { text: 'Use the staging API', why: 'the key is orchardcanary and the pin 4821' });
+  const kept = keptFiles(p);
+  assert.ok(!kept.includes('orchardcanary'));
+  assert.ok(!kept.includes('4821'));
+});
+
+test('ninth review: replaces_line removes only the same line; one word apart is only suggested', () => {
+  const p = project({ 'CLAUDE.md': '- Deploy not after approval from the release manager\n' });
+  const out = add(p, { text: 'Deploy after approval', why: 'policy', replaces_line: 'Deploy after approval from the release manager' });
+  assert.match(out, /Did you mean CLAUDE\.md:1/);
+  assert.match(p.read('CLAUDE.md'), /Deploy not after approval/);
+});
+
+test('ninth review: a failed cd, an unknown program\'s argument and --prefix are handled when learning', () => {
+  const p = project({ 'packages/api/package.json': '{"scripts":{}}', 'packages/web/package.json': '{"scripts":{"start":"vite"}}' });
+  for (const sid of [`s9-a-${RUN}`, `s9-b-${RUN}`]) {
+    assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'cd absent && npm start' }, error: 'cd: no such file or directory: absent' }), null);
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'validate-token plainword77' }, error: 'command not found: validate-token' });
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm --prefix packages/api start' }, error: 'npm error Missing script: "start"' });
+  }
+  assert.ok(!keptFiles(p).includes('plainword77'));
+  const pre = (cwd) => decision(p.hook('pre-tool', { session_id: `s9-c-${RUN}-${cwd}`, cwd: path.join(p.dir, cwd), tool_name: 'Bash', tool_input: { command: 'npm start' } }));
+  assert.notEqual(pre('packages/web'), 'deny');
+  assert.equal(pre('packages/api'), 'deny');
+});
+
+test('ninth review: a quoted flag value is the same value', () => {
+  const p = project();
+  add(p, { text: 'Never deploy to prod from a laptop', why: 'CI deploys prod', enforce: { commands: ['tool deploy --env=prod'] } });
+  assert.equal(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'tool deploy --env="prod"' } })), 'deny');
+});
+
+test('ninth review: nsit verify reads files with non-ASCII names', () => {
+  const p = project({ 'src/café.js': "import m from 'moment'\n" });
+  add(p, { text: 'No moment', check: { forbid: ["from 'moment'"], paths: ['src/**'] } });
+  assert.throws(() => p.run(['verify']), (err) => /src\/café\.js:1/.test(err.stdout));
+});
+
+test('ninth review: "I told you before" does not suggest a rule that has ended', () => {
+  const p = project();
+  add(p, { text: 'Keep the migration script untouched', why: 'migration running', scope: { keywords: ['migration'] }, until: 'file-exists:migration.done' });
+  fs.writeFileSync(path.join(p.dir, 'migration.done'), '');
+  const out = ctx(p.hook('user-prompt', { prompt: 'I already told you about the migration script' }));
+  assert.doesNotMatch(out, /r1/);
 });

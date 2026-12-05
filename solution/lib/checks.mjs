@@ -309,8 +309,10 @@ export function normalizeCommand(cmd) {
 const stripHeredocs = (command) => String(command).replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2[ \t]*(?=\n|$)/g, ' ');
 
 // Heredoc bodies and quoted strings are data, not commands: `git commit -m "npm install"` runs git.
+// A quoted flag value is still the value: `--env="prod"` is `--env=prod`.
 function stripData(command) {
   return stripHeredocs(command)
+    .replace(/(\s--?[\w-]+=)(["'])([^"'\s;&|`$]*)\2/g, '$1$3')
     .replace(/'[^']*'/g, "''")
     .replace(/"(?:[^"\\]|\\.)*"/g, '""');
 }

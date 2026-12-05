@@ -81,7 +81,9 @@ export function refresh(root) {
   const staleChanges = staleRules(root, store);
   for (const { rule, reason } of staleChanges) {
     // The reason names paths from the tree (where a file moved to): redacted like everything else that is kept.
-    if (reason) rule.stale = redact(reason, root); else delete rule.stale;
+    // Not every .env file was read (a huge tree): a path could hold a password redaction misses, so none is named.
+    if (reason) rule.stale = envScanIncomplete(root) ? 'a path it names moved or is gone (not named: too many folders to check it for secrets)' : redact(reason, root);
+    else delete rule.stale;
   }
   if (state.tips) saveState(root, state);
   if (ended.length || staleChanges.length) save(root, store);
@@ -173,9 +175,10 @@ function pathWords(paths) {
 export function userPrompt(input, root) {
   const prompt = String(input.prompt || '');
   const parts = [];
+  const store = load(root);
   if (REPEATED.test(prompt)) {
-    // The rules this is most likely about: escalate that one rather than add a second.
-    const likely = active(load(root)).map((r) => ({ r, score: similarity(r.text, prompt) })).filter((x) => x.score >= 0.1)
+    // The rules this is most likely about: escalate that one rather than add a second. Not one that has ended.
+    const likely = active(store).filter((r) => !endedNow(root, store, r)).map((r) => ({ r, score: similarity(r.text, prompt) })).filter((x) => x.score >= 0.1)
       .sort((a, b) => b.score - a.score).slice(0, 3).map((x) => x.r);
     parts.push(`never-say-it-twice: the person says they have told you this before. Follow it now, then make it impossible to break: record it with nsit add${likely.length ? ` (it may be ${likely.map((r) => `${r.id} "${r.text}"`).join(' or ')}: if so, add again with "replaces":"<id>")` : ''}, and if it is a don't/never rule add "enforce" with the command or path (or a "check" for text in code), so breaking it is blocked next time instead of reminded. Tell the person it is now enforced.`);
   } else if (DECISION.test(prompt) || CORRECTION.test(prompt)) {
@@ -185,7 +188,6 @@ export function userPrompt(input, root) {
   const session = loadSession(input.session_id);
   const lower = prompt.toLowerCase();
   const promptWords = new Set(lower.split(/[^a-z0-9_-]+/).filter(Boolean));
-  const store = load(root);
   const due = active(store).filter((r) => !session.shown.includes(r.id) && (
     r.scope.keywords.some((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(lower)) ||
     pathWords(r.scope.paths).some((w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, '')))) &&
@@ -450,9 +452,13 @@ export function mainCommand(command, root, { failed = false } = {}) {
 // The program and its subcommand or script, never its arguments: `npm run dev`, `docker login`,
 // `node scripts/seed.js`. Arguments can hold passwords (`sshpass -p …`, `-H "Authorization: …"`),
 // and a lesson only needs the name. Stops at the first flag or anything that isn't a plain word.
+// Only tools whose second word is a subcommand or a script keep it: for any other program it could be a password.
+const WITH_SUBCOMMAND = new Set(('npm pnpm yarn bun deno node python python3 ruby php go cargo make git docker podman kubectl helm ' +
+  'terraform prisma drizzle-kit next nuxt vite vitest jest playwright tsc turbo nx flutter dart pip pip3 poetry uv pipenv ' +
+  'bundle rails rake composer gradle ./gradlew mvn dotnet mix swift supabase firebase vercel wrangler alembic django-admin').split(' '));
 export function commandName(segment) {
   const words = String(segment).trim().split(/\s+/);
-  const max = ['npm', 'pnpm', 'yarn', 'bun'].includes(words[0]) && words[1] === 'run' ? 3 : 2;
+  const max = !WITH_SUBCOMMAND.has(words[0]) ? 1 : ['npm', 'pnpm', 'yarn', 'bun'].includes(words[0]) && words[1] === 'run' ? 3 : 2;
   const out = [];
   for (const w of words) {
     if (out.length >= max || !/^[\w@][\w:.@/+-]*$/.test(w) || w.length > 60) break;
@@ -466,12 +472,16 @@ const failureKey = (main, kind, dir = '') => `${dir ? `${dir}:` : ''}${main}|${k
 // The package a command ran in (`cd packages/api && npm start` -> packages/api): the nearest folder with its own
 // manifest. A missing script there says nothing about packages/web. '' for the project root.
 const MANIFESTS = ['package.json', 'Makefile', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'composer.json', 'Gemfile'];
+// null when it can't be told safely: a `cd` to a folder that isn't there (the command never ran), or a folder
+// name that redaction would change (it is kept in the counters).
 function packageDir(root, cwd, command) {
-  const cd = String(command).match(/^\s*cd\s+([^\s;&|]+)\s*&&/);
-  for (let d = path.resolve(cwd || root, cd ? cd[1] : '.'); ; d = path.dirname(d)) {
+  const named = String(command).match(/^\s*cd\s+([^\s;&|]+)\s*&&/) || String(command).match(/(?:^|\s)(?:--prefix|--dir|--cwd|-C)[\s=]+([^\s;&|]+)/);
+  const start = path.resolve(cwd || root, named ? named[1] : '.');
+  if (!fs.existsSync(start)) return null;
+  for (let d = start; ; d = path.dirname(d)) {
     const rel = relativePath(root, d);
     if (rel === null || rel === '') return '';
-    if (MANIFESTS.some((m) => fs.existsSync(path.join(d, m)))) return rel;
+    if (MANIFESTS.some((m) => fs.existsSync(path.join(d, m)))) return redact(rel, root) === rel ? rel : null;
   }
 }
 
@@ -481,8 +491,10 @@ function learnFromRepeatedFailure(root, state, main, kind, dir) {
   if (!f || f.lesson || f.sessions.length < 2) return null;
   const store = load(root);
   if (store.corrupt) return null;
-  const covered = active(store).some((r) => (r.scope.commands.length && commandMatches(main, r.scope.commands)) ||
-    (r.enforce && commandMatches(main, r.enforce.commands)) || r.text.includes(main));
+  // A rule for another package (`packages/api/**`) doesn't cover this one.
+  const here = (r) => !r.scope.paths.length || (dir && pathMatches(`${dir}/x`, r.scope.paths));
+  const covered = active(store).some((r) => here(r) && ((r.scope.commands.length && commandMatches(main, r.scope.commands)) ||
+    (r.enforce && commandMatches(main, r.enforce.commands)) || r.text.includes(main)));
   if (covered) { f.lesson = 'covered'; return null; }
   const { rule } = addRule(root, store, {
     kind: 'lesson',
@@ -525,6 +537,7 @@ export function postToolFailure(input, root) {
   // Nothing to learn about the project (see LEARNABLE), a filter at the end of a pipe, or a chain where the failing command is unknown.
   if (!LEARNABLE.has(kind) || main === null) return null;
   const dir = packageDir(root, input.cwd, command);
+  if (dir === null) return null;
   const session = loadSession(input.session_id);
   session.failures = [...(session.failures || []).slice(-4), { main, kind, dir }]; // the name only: never the arguments
   saveSession(input.session_id, session);
@@ -549,8 +562,10 @@ export function postTool(input, root) {
   const failures = session.failures || [];
   if (failures.length) {
     const main = mainCommand(command, root);
-    // A fix is a real command from the same tool or script family, not `cat build.log`.
-    const related = main && !READ_ONLY.test(main) && failures.find((f) => f.main && f.main !== main && doesSameJob(f.main, main));
+    const here = packageDir(root, input.cwd, command);
+    // A fix is a real command from the same tool or script family, in the same package, not `cat build.log`.
+    const related = main && !READ_ONLY.test(main) &&
+      failures.find((f) => f.main && f.main !== main && (f.dir || '') === here && doesSameJob(f.main, main));
     if (related) {
       const state = loadState(root);
       const f = related.main && state.failures[failureKey(related.main, related.kind, related.dir)];

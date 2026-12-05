@@ -307,7 +307,9 @@ function scopeGone(root, rule, files) {
   if (!files) return null;
   const globs = rule.seenPaths || [...rule.scope.paths, ...(rule.enforce?.paths || []), ...(rule.check?.paths || [])];
   for (const g of new Set(globs)) {
-    if (files.some((f) => pathMatches(f, [g])) || fs.existsSync(path.join(root, g.replace(/[*?].*$/, '') || '.'))) continue;
+    // The folder still being there only counts for a glob that names a folder (`src/x/**`), not files in it (`src/**/*.js`).
+    const namesFolder = !/[*?]/.test(g) || /\/\*\*$|\/$/.test(g);
+    if (files.some((f) => pathMatches(f, [g])) || (namesFolder && fs.existsSync(path.join(root, g.replace(/[*?].*$/, '') || '.')))) continue;
     if (ignored(root, g.replace(/[*?].*$/, '').replace(/\/$/, '') || g)) continue;
     const literal = g.split('/').filter((p) => p && !/[*?]/.test(p));
     const name = literal[literal.length - 1];

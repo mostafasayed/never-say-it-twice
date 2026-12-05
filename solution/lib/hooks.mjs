@@ -55,6 +55,7 @@ const context = (event, text, extra = {}) => ({
 
 // A rule whose end condition came mid-session (`touch migration.ready`) ends now: it is not brought up or blocked.
 function endedNow(root, store, rule) {
+  if (rule.status !== 'active') return true; // already ended earlier in this call
   const why = !store.corrupt && rule.until && untilMet(root, rule.until);
   if (!why) return false;
   retireRule(root, store, rule.id, `its end condition was met: ${why}`, 'ended');
@@ -524,7 +525,7 @@ const GIT_STATE_CHANGE = /\b(git\s+(merge|pull|fetch|tag|checkout|switch|rebase|
 // a test that prints "Cannot find module './cart'" is a failing test, not a missing module in the project.
 const FAILURE_KINDS = [
   // The shell saying it has no such program (`sh: eslint: command not found`), before anything a test could print.
-  ['command not found', /^(?:\S*sh: (?:line )?(?:\d+: )?)?(?:command not found: \S+|\S+: command not found|\S+: not found)\s*$|is not recognized as an internal or external command/im],
+  ['command not found', /^\S*sh: (?:line \d+: |\d+: )?(?:command not found: \S+|\S+: command not found|\S+: not found)\s*$|^\S+: command not found\s*$|is not recognized as an internal or external command/im],
   ['tests failed', /\d+ (failed|failing)|tests? failed|\bFAIL\b|Test Suites?:/],
   ['type error', /error TS\d+|type error|is not assignable/i],
   ['lint failed', /\d+ problems?|lint(ing)? (error|failed)/i],
@@ -724,7 +725,7 @@ export function postTool(input, root) {
     }
   }
   // `npm run dev || true` succeeds whether or not `npm run dev` did: no proof of a fix.
-  if (failures.length && !/\|\|/.test(command)) {
+  if (failures.length && !/\|\|/.test(command) && !/\s(--help|-h|--version)\b/.test(command) && !input.tool_input?.run_in_background) {
     const main = mainCommand(command, root);
     const here = packageDir(root, input.cwd, command);
     // A fix is a real command from the same tool or script family, in the same package, not `cat build.log`.

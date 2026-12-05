@@ -1565,3 +1565,32 @@ test('post-Fable: backslashes kept, reversed package managers, test output, task
   assert.notEqual(run(`sr-c-${RUN}`, 'npm test'), 'deny');
   assert.equal(run(`sr-c-${RUN}`, 'pytest -v'), 'deny');
 });
+
+test('post-Fable: a package project reads the repo .env; a 404 is not a missing program; ended rules do not crash later bans', () => {
+  const p = project({ '.env': 'DB_PASSWORD=copper-lantern\n', 'packages/api/package.json': '{"scripts":{}}', 'CLAUDE.md': '- Never run `npm publish`\n' });
+  const api = path.join(p.dir, 'packages/api');
+  execFileSync('node', [NSIT, 'add'], { cwd: api, encoding: 'utf8', input: JSON.stringify({ text: 'Use the shared DB', why: 'login copper-lantern' }), env: { ...process.env, CLAUDE_PROJECT_DIR: api } });
+  assert.ok(!fs.readFileSync(path.join(api, '.claude/nsit/rules.json'), 'utf8').includes('copper-lantern'));
+  for (const sid of [`ss-a-${RUN}`, `ss-b-${RUN}`]) {
+    assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'node scripts/sync.js' }, error: 'HttpError: Not Found' }), null);
+  }
+  add(p, { text: 'Never run npm', why: 'migration', scope: { commands: ['npm'] }, until: 'file-exists:migration.done' });
+  p.hook('pre-tool', { session_id: `ss-c-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm ls' } });
+  p.hook('session-start', { source: 'startup' });
+  fs.writeFileSync(path.join(p.dir, 'migration.done'), '');
+  assert.equal(decision(p.hook('pre-tool', { session_id: `ss-d-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm publish' } })), 'deny');
+});
+
+test('post-Fable: help output is no fix; a symlinked CLAUDE.md is one file; a file glob goes stale when its files are gone', () => {
+  const p = project({ 'package.json': '{"scripts":{"dev":"vite"}}', 'AGENTS.md': '- Start the app with `npm start`\n', 'src/a.js': 'x' });
+  fs.symlinkSync('AGENTS.md', path.join(p.dir, 'CLAUDE.md'));
+  const sid = `st-${RUN}`;
+  p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm start' }, error: 'npm error Missing script: "start"' });
+  assert.equal(p.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm run dev --help' } }), null);
+  assert.doesNotMatch(p.run(['check']), /duplicate/);
+  assert.match(add(p, { text: 'Start the app with `npm run dev`', why: 'no start script', replaces_line: 'Start the app with `npm start`' }), /removed the outdated line/);
+  add(p, { text: 'Keep JS files small', why: 'review', scope: { paths: ['src/**/*.js'] } });
+  p.sh('mv', 'src/a.js', 'src/a.ts');
+  p.sh('commit', '-qam', 'ts');
+  assert.match(ctx(p.hook('session-start', { source: 'startup' })), /src\/\*\*\/\*\.js` matches no file/);
+});

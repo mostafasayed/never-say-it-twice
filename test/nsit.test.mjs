@@ -1160,3 +1160,38 @@ test('eleventh review: a folder rule\'s script is looked up in its package; one 
   const out = p.run(['check']);
   assert.doesNotMatch(out, /stale|duplicate/);
 });
+
+// ---------- twelfth review ----------
+
+test('twelfth review: JSON and unknown-scheme Authorization headers, and a quoted connection string, are redacted', () => {
+  const j = (...a) => a.join('');
+  const p = project({ '.env': j('REDIS_URL="redis://', ':spruce@cache:6379/0"\n') });
+  add(p, { text: 'Use the staging API headers', why: 'send {"Authorization": "Bearer stage-api-42"} or Authorization: ApiKey stage-api-43; the cache login is spruce' });
+  const kept = keptFiles(p);
+  for (const s of ['stage-api-42', 'stage-api-43', 'spruce']) assert.ok(!kept.includes(s), `kept ${s}`);
+});
+
+test('twelfth review: a reminder from one written rule never lets a hard ban through', () => {
+  const p = project({ 'CLAUDE.md': '- Never run `git push` without running the tests first\n- Never run `git push --force`\n' });
+  assert.equal(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'git push --force' } })), 'deny');
+  assert.match(ctx(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'git push' } })), /careful/);
+});
+
+test('twelfth review: compose options, root lessons in packages, brace globs and negated look-alikes', () => {
+  const p = project({
+    'package.json': '{"scripts":{}}', 'packages/web/package.json': '{"scripts":{"start":"vite"}}',
+    '.claude/rules/gen.md': '---\npaths: ["src/**/*.{ts,tsx}"]\n---\n- Never edit `src/generated/`\n', 'src/generated/a.ts': '',
+    'CLAUDE.md': '- Developers must commit generated client files when changing the public API schema\n- Developers must not commit generated client files when changing the public API schema\n',
+  });
+  for (const sid of [`s12-a-${RUN}`, `s12-b-${RUN}`]) {
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm start' }, error: 'npm error Missing script: "start"' });
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'docker compose -f compose.dev.yml up' }, error: 'open compose.dev.yml: no such file or directory' });
+  }
+  const pre = (command, cwd = '') => p.hook('pre-tool', { session_id: `s12-c-${RUN}-${cwd}-${command}`, cwd: path.join(p.dir, cwd), tool_name: 'Bash', tool_input: { command } });
+  assert.equal(ctx(pre('npm start', 'packages/web')), '', 'the root lesson is not even brought up in a package');
+  assert.notEqual(decision(pre('docker compose version')), 'deny');
+  assert.equal(decision(p.hook('pre-tool', { tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, 'src/generated/a.ts') } })), 'deny');
+  const check = p.run(['check']);
+  assert.match(check, /contradiction/);
+  assert.doesNotMatch(check, /duplicate/);
+});

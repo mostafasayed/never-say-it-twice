@@ -62,7 +62,6 @@ const SECRET_PATTERNS = [
   /xox[abprs]-[A-Za-z0-9-]{10,}/g,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   /[Bb]earer [A-Za-z0-9._~+/-]{20,}/g,
-  /(?<=\bauthorization\s*[:=]\s*["']?(?:(?:bearer|basic|token|digest)\s+)?)(?!(?:bearer|basic|token|digest)\b)[^\s"'`,;]+/gi, // any length after an Authorization header
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
   /\b[rs]k_(live|test)_[A-Za-z0-9]{10,}/g,
   /\bAIza[\w-]{35}/g,
@@ -80,6 +79,8 @@ const SECRET_KEY_NAME = String.raw`(?:[A-Za-z0-9]+[_-])*[A-Za-z0-9]*?${SECRET_WO
 // `API_TOKEN=abc123…`, `password: "hunter22"`, `api_key=abcdefghijklmno`: a value, not prose like "password: hashed with bcrypt".
 const KEY_VALUE = new RegExp(String.raw`\b(${SECRET_KEY_NAME}["']?)(\s*[=:]\s*)("[^"]+"|'[^']+'|(?=[^\s,;&]*\d)[^\s,;&]{6,}|[^\s,;&]{8,})`, 'gi');
 const SECRET_NAME = new RegExp(String.raw`(^|[_-])${SECRET_WORD}([_-]|$)|PRIVATE|DATABASE_URL|CONNECTION|CERT`, 'i');
+// An Authorization header's whole value, any scheme (`ApiKey x`), quoted JSON header names too: a known scheme word stays.
+const AUTH_HEADER = /(["']?authorization["']?\s*[:=]\s*["']?)(?:(bearer|basic|token|digest)\s+)?[^"'`\n,;]+/gi;
 const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:)[^/\s@]+@/gi; // `redis://:pw@host` has no user
 const URL_SECRET_PARAM = /([?&][\w.-]*(?:key|token|secret|sig|signature|password|passwd|pass|auth|code|credential|session)[\w.-]*=)[^&\s#"']+/gi;
 // Values that are never secrets: they would only mangle rules if redacted.
@@ -138,15 +139,17 @@ function envValues(root) {
       const candidates = quoted ? [quoted[2]] : [bare.replace(/\s+#.*$/, ''), bare.replace(/#.*$/, '').trim()];
       const secretKey = SECRET_NAME.test(m[1]);
       // The password inside a connection string (user, colon, password, @ host) can be said on its own.
-      for (const url of [...candidates]) {
+      const fromUrl = new Set();
+      for (const url of candidates) {
         const pw = url.match(/^[a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:([^/\s@]+)@/i)?.[1];
-        if (pw) { candidates.push(pw); try { candidates.push(decodeURIComponent(pw)); } catch { /* not encoded */ } }
+        if (pw) { fromUrl.add(pw); try { fromUrl.add(decodeURIComponent(pw)); } catch { /* not encoded */ } }
       }
+      candidates.push(...fromUrl);
       for (const value of new Set(candidates)) {
         if (FLAG_VALUE.test(value)) continue;
         // A secret-named key's value always goes (`ADMIN_PIN=007`, `DB_PASSWORD=dev`): a short or plain one
         // as a whole word only, so `dev` doesn't also cut "devops" apart.
-        if (secretKey || value !== candidates[0] && value !== candidates[1]) {
+        if (secretKey || fromUrl.has(value)) {
           if (value.length < 3) continue;
           (value.length < 8 || PLAIN_VALUE.test(value) ? words : values).add(value);
           continue;
@@ -186,6 +189,7 @@ export function redact(text, root) {
   for (const value of env.values) out = out.split(value).join('[redacted]');
   for (const word of env.words) out = out.replace(new RegExp(`(?<![\\w])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'g'), '[redacted]');
   for (const re of SECRET_PATTERNS) out = out.replace(re, '[redacted]');
+  out = out.replace(AUTH_HEADER, (_, head, scheme) => `${head}${scheme ? `${scheme} ` : ''}[redacted]`);
   out = out.replace(URL_PASSWORD, '$1[redacted]@');
   out = out.replace(URL_SECRET_PARAM, '$1[redacted]');
   out = out.replace(KEY_VALUE, (_, key, sep) => `${key}${sep}[redacted]`);

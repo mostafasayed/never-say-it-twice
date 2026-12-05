@@ -232,8 +232,11 @@ export function scanInstructions(root) {
       const folder = ruleDir(file) || '';
       const overlaps = (s) => !s.folder || !folder || s.folder === folder || folder.startsWith(`${s.folder}/`) || s.folder.startsWith(`${folder}/`);
       const near = seen.filter(overlaps);
-      const dup = words.split(/\s+/).length >= 4 && near.find((s) => s.text === words || similarity(s.text, words) >= 0.85);
-      const rel = !dup && near.map((s) => ({ s, r: relation(words, s.text, ctx.deps) })).find((x) => x.r);
+      // "…must commit…" and "…must not commit…" are worded alike but disagree: a contradiction, not a duplicate.
+      const negated = (t) => /\b(not|never|don'?t|do not|no)\b/i.test(t);
+      const alike = words.split(/\s+/).length >= 4 && near.find((s) => s.text === words || similarity(s.text, words) >= 0.85);
+      const dup = alike && negated(alike.text) === negated(words) && alike;
+      const rel = !dup && (alike ? { s: alike, r: { kind: 'contradicts', token: 'not' } } : near.map((s) => ({ s, r: relation(words, s.text, ctx.deps) })).find((x) => x.r));
       if (dup) findings.push({ kind: 'duplicate', where, text: words, detail: `says the same as ${dup.where}` });
       else if (rel?.r.kind === 'contradicts') findings.push({ kind: 'contradiction', where, text: words, detail: `disagrees with ${rel.s.where} ("${rel.s.text}") on ${rel.r.token}: ask the person which holds and keep only that one` });
       else if (rel?.r.kind === 'duplicates') findings.push({ kind: 'duplicate', where, text: words, detail: `says the same as ${rel.s.where} ("${rel.s.text}"): keep one` });
@@ -409,7 +412,8 @@ function frontPaths(front) {
   if (!m) return [];
   const unquote = (s) => s.trim().replace(/^["']|["']$/g, '');
   const inline = m[1].trim();
-  const found = inline.startsWith('[') ? inline.replace(/^\[|\]$/g, '').split(',').map(unquote)
+  // Commas inside quotes belong to the glob (`"src/**/*.{ts,tsx}"`).
+  const found = inline.startsWith('[') ? (inline.replace(/^\[|\]$/g, '').match(/"[^"]*"|'[^']*'|[^,]+/g) || []).map(unquote)
     : inline ? [unquote(inline)] : m[2].split('\n').map((l) => unquote(l.replace(/^\s*-\s*/, '')));
   const paths = found.filter(Boolean);
   return paths.length ? paths : ['\0 unreadable paths'];

@@ -263,6 +263,9 @@ function commandHere(rule, command, cwdRel) {
 // "Never …", "Don't …": a rule that forbids, as opposed to one that says what to do first.
 // The package a learned lesson is about: its folder, or '' for the project root (not every package under it).
 const lessonDir = (r) => (r.scope.paths[0] || '').replace(/\/\*\*$/, '');
+// A rule applies to this command here. A learned lesson only in its own package; other rules by their folder.
+const appliesHere = (r, root, input, command, cwdRel) =>
+  (r.autoLearned ? packageDir(root, input.cwd, command) === lessonDir(r) : commandHere(r, command, cwdRel));
 
 const PROHIBITIVE = /^\s*(never|don'?t|do not|must not|mustn'?t|no |avoid|stop)\b/i;
 
@@ -323,7 +326,7 @@ export function preTool(input, root) {
   const session = loadSession(input.session_id);
   if (command !== null) {
     const stop = rules.find((r) => !r.enforce && r.scope.commands.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
-      commandMatches(command, r.scope.commands) && (r.autoLearned ? packageDir(root, input.cwd, command) === lessonDir(r) : commandHere(r, command, cwdRel)) &&
+      commandMatches(command, r.scope.commands) && appliesHere(r, root, input, command, cwdRel) &&
       !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
     if (stop) {
       session.lessonsShown = [...(session.lessonsShown || []), stop.id];
@@ -360,6 +363,7 @@ export function preTool(input, root) {
 
   // 2. Written "never/don't" rules in the instructions: blocked. Conditional ones ("not without the tests",
   // "not in watch mode") can be followed correctly, so they are only reminded, once per session.
+  let reminder = null; // a "careful" note waits until every hard ban has been checked
   for (const p of writtenProhibitions(root)) {
     // A rule from `packages/web/CLAUDE.md` about a command applies to work in that folder.
     const here = !p.dir || cwdRel === p.dir || cwdRel.startsWith(`${p.dir}/`) || namesDir(command || '', p.dir);
@@ -369,20 +373,22 @@ export function preTool(input, root) {
     if (!hit) continue;
     if (p.ruleId) { const r = rules.find((x) => x.id === p.ruleId); if (!r || endsNow(r)) continue; }
     if (p.conditional) {
-      const reminded = session.reminded || [];
-      if (reminded.includes(p.key)) continue;
-      session.reminded = [...reminded, p.key];
-      saveSession(input.session_id, session);
-      return context('PreToolUse', `never-say-it-twice: careful, ${p.where} says: "${p.line}". Make sure this follows it; if it doesn't, stop and do it the way the rule says.`);
+      if (!reminder && !(session.reminded || []).includes(p.key)) reminder = p;
+      continue;
     }
     const broken = bump(p.key);
     return deny(`Blocked by never-say-it-twice: this breaks a written rule in ${p.where}: "${p.line}".${tried(broken)} Follow the rule instead. If the person explicitly asks for an exception, they can change the rule.`);
+  }
+  if (reminder) {
+    session.reminded = [...(session.reminded || []), reminder.key];
+    saveSession(input.session_id, session);
+    return context('PreToolUse', `never-say-it-twice: careful, ${reminder.where} says: "${reminder.line}". Make sure this follows it; if it doesn't, stop and do it the way the rule says.`);
   }
 
   // 3. Rules scoped to this file or command: bring them up now, once per session.
   const due = rules.filter((r) => r.status === 'active' && !session.shown.includes(r.id) && !isProjectWide(r) && (
     (r.scope.paths.length && touched.some((f) => pathMatches(f, r.scope.paths))) ||
-    (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands) && commandHere(r, command, cwdRel))) &&
+    (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands) && appliesHere(r, root, input, command, cwdRel))) &&
     !endsNow(r));
   if (due.length) {
     session.shown.push(...due.map((r) => r.id));
@@ -463,7 +469,11 @@ const WITH_SUBCOMMAND = new Set(('npm pnpm yarn bun deno node python python3 rub
   'terraform prisma drizzle-kit next nuxt vite vitest jest playwright tsc turbo nx flutter dart pip pip3 poetry uv pipenv ' +
   'bundle rails rake composer gradle ./gradlew mvn dotnet mix swift supabase firebase vercel wrangler alembic django-admin').split(' '));
 export function commandName(segment) {
-  const words = String(segment).trim().split(/\s+/);
+  let words = String(segment).trim().split(/\s+/);
+  // `docker compose -f compose.dev.yml up`: the file and project options are not the operation.
+  if (['docker', 'podman'].includes(words[0]) && words[1] === 'compose') {
+    words = words.filter((w, i) => !(/^(-f|--file|-p|--project-name|--env-file|--profile)$/.test(w) || /^(-f|--file|-p|--project-name|--env-file|--profile)$/.test(words[i - 1]) || /^--(file|project-name|env-file|profile)=/.test(w)));
+  }
   if (/^python3?$/.test(words[0]) && words[1] === '-m' && /^[\w.]+$/.test(words[2] || '')) return words.slice(0, 3).join(' '); // `python -m pytest`
   const nested = (['npm', 'pnpm', 'yarn', 'bun'].includes(words[0]) && words[1] === 'run') || (['docker', 'podman'].includes(words[0]) && words[1] === 'compose');
   const max = !WITH_SUBCOMMAND.has(words[0]) ? 1 : nested ? 3 : 2; // `docker compose up`, not every `docker compose`
@@ -499,11 +509,11 @@ function learnFromRepeatedFailure(root, state, main, kind, dir) {
   if (!f || f.lesson || f.sessions.length < 2) return null;
   // A bare program (`python`, its module or arguments dropped) is only learned when the program itself is missing:
   // otherwise one failing use would stop every other one.
-  if (!main.includes(' ') && kind !== 'command not found') return null;
+  if ((!main.includes(' ') && kind !== 'command not found') || /^((docker|podman) compose|(npm|pnpm|yarn|bun) run)$/.test(main)) return null;
   const store = load(root);
   if (store.corrupt) return null;
   // A rule for another package (`packages/api/**`) doesn't cover this one.
-  const here = (r) => !r.scope.paths.length || (dir && pathMatches(`${dir}/x`, r.scope.paths));
+  const here = (r) => (r.autoLearned ? lessonDir(r) === dir : !r.scope.paths.length || (dir && pathMatches(`${dir}/x`, r.scope.paths)));
   const covered = active(store).some((r) => here(r) && ((r.scope.commands.length && commandMatches(main, r.scope.commands)) ||
     (r.enforce && commandMatches(main, r.enforce.commands)) || r.text.includes(main)));
   if (covered) { f.lesson = 'covered'; return null; }

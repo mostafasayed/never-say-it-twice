@@ -1720,3 +1720,22 @@ test('post-Fable: quoted prose passwords with spaces, quoted cd for command rule
   }
   assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[2].enforce, undefined);
 });
+
+test('post-Fable: apostrophes in quoted passwords, cd before a version check, cd resolved from the session folder', () => {
+  const p = project({ 'packages/web/package.json': '{}', 'packages/api/package.json': '{}' });
+  add(p, { text: 'Use the staging DB', why: "The staging password is `River's-edge-72`" });
+  assert.ok(!keptFiles(p).includes("River's-edge-72"));
+  add(p, { text: 'Never use npm', why: 'pnpm only', scope: { commands: ['npm'] } });
+  add(p, { text: 'No npm install in web', why: 'pnpm workspace', scope: { paths: ['packages/web/**'] }, enforce: { commands: ['npm install'] } });
+  const run = (sid, command, cwd = '') => decision(p.hook('pre-tool', { session_id: sid, cwd: path.join(p.dir, cwd), tool_name: 'Bash', tool_input: { command } }));
+  for (const sid of [`sc-a-${RUN}`, `sc-b-${RUN}`]) {
+    p.hook('session-start', { source: 'startup' });
+    assert.notEqual(run(sid, 'cd packages/web && npm --version'), 'deny');
+    run(sid, 'cd packages/web && npm --version');
+  }
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[1].enforce, undefined);
+  // "Never use npm" stops its first npm call each session; the web-only ban is what is checked here.
+  const reason = (sid, command, cwd = '') => p.hook('pre-tool', { session_id: sid, cwd: path.join(p.dir, cwd), tool_name: 'Bash', tool_input: { command } })?.hookSpecificOutput?.permissionDecisionReason || '';
+  assert.doesNotMatch(reason(`sc-c-${RUN}`, 'cd ../api && npm install', 'packages/web'), /No npm install in web/);
+  assert.match(reason(`sc-d-${RUN}`, `cd ${path.join(p.dir, 'packages/web')} && npm install`), /No npm install in web/);
+});

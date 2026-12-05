@@ -288,13 +288,15 @@ function namesDir(command, dir) {
 
 // A rule for a folder (`packages/web/**`) is about commands run there: in that folder, or naming it
 // (`cd packages/web && …`). A rule whose paths have no folder (`**/*.ts`) applies anywhere.
-function commandHere(rule, command, cwdRel) {
+function commandHere(rule, command, cwdRel, root) {
   const dirs = rule.scope.paths.map((g) => g.split(/[*?{[]/)[0].replace(/\/+$/, '')).filter(Boolean);
   if (!rule.scope.paths.length || dirs.length < rule.scope.paths.length) return true;
   // Where the command runs: the session's folder, or the one a leading `cd` moves to (quoted too: `cd "Mobile App" && …`).
+  // A leading `cd` replaces the session folder, resolved from it (`cd ../api`, an absolute path); outside the project: nowhere here.
   const cd = leadingCd(command);
-  const at = cd ? path.posix.normalize(path.posix.join(cwdRel || '.', cd.replace(/\\/g, '/'))).replace(/^\.\/?|\/$/g, '') : cwdRel;
-  return dirs.some((d) => [cwdRel, at].some((w) => w === d || w.startsWith(`${d}/`)) || namesDir(command, d));
+  const at = cd ? relativePath(root, path.resolve(root, cwdRel || '.', cd)) : cwdRel;
+  if (at === null) return false;
+  return dirs.some((d) => at === d || at.startsWith(`${d}/`) || namesDir(command, d));
 }
 
 // "Never …", "Don't …": a rule that forbids, as opposed to one that says what to do first.
@@ -340,7 +342,7 @@ const ASKS_ABOUT = /^\S+\s+(--version|--help)\s*$|^(npm|pnpm|yarn|bun|node|deno|
 const lessonDir = (r) => (r.scope.paths[0] || '').replace(/\/\*\*$/, '');
 // A rule applies to this command here. A learned lesson only in its own package; other rules by their folder.
 const appliesHere = (r, root, input, command, cwdRel) =>
-  (r.autoLearned ? packageDir(root, input.cwd, command) === lessonDir(r) : commandHere(r, command, cwdRel));
+  (r.autoLearned ? packageDir(root, input.cwd, command) === lessonDir(r) : commandHere(r, command, cwdRel, root));
 
 const PROHIBITIVE = /^\s*(never|don'?t|do not|must not|mustn'?t|no |avoid|stop)\b/i;
 
@@ -387,7 +389,7 @@ export function preTool(input, root) {
     const segs = command !== null ? commandSegments(command) : [];
     const allowed = r.enforce.unless && (command !== null ? !segs.some(forbiddenSeg) && commandMatches(command, r.enforce.unless) : pathMatches(file, r.enforce.unless));
     if (allowed) continue;
-    const hit = (command !== null && segs.some(forbiddenSeg) && commandHere(r, command, cwdRel)) ||
+    const hit = (command !== null && segs.some(forbiddenSeg) && commandHere(r, command, cwdRel, root)) ||
       touched.find((f) => hitsPath(f, r.enforce.paths));
     if (!hit || endsNow(r)) continue;
     const n = bump(r.id);
@@ -433,7 +435,7 @@ export function preTool(input, root) {
   // (Lessons like "migrate before seeding" are only brought up, in step 3: they may already be followed.)
   const session = loadSession(input.session_id, root);
   // `npm --version` asks about a tool: never stopped or escalated, unless a rule names exactly that call.
-  const informational = command !== null && commandSegments(command).every((s) => ASKS_ABOUT.test(s) &&
+  const informational = command !== null && commandSegments(command).filter((s) => !READ_ONLY.test(s)).every((s) => ASKS_ABOUT.test(s) &&
     !rules.some((r) => r.scope.commands.some((c) => c.trim().replace(/\s+/g, ' ') === s)));
   if (command !== null && !store.corrupt && !informational) {
     // Stopped once in an earlier session and run again anyway, now again after this session's stop: reminding
@@ -479,7 +481,7 @@ export function preTool(input, root) {
       : (state.usage[r.id]?.firstShown ?? state.usage[r.id]?.lastSession ?? state.sessions) < state.sessions);
     // Not a task rule (keywords): breaking it outside that task is no proof it was ignored.
     for (const r of rules.filter((x) => !x.enforce && !x.autoLearned && !x.scope.keywords.length && seenBefore(x))) {
-      if (!commandHere(r, command, cwdRel)) continue;
+      if (!commandHere(r, command, cwdRel, root)) continue;
       // A rule scoped to some commands ("Use pnpm, not npm" for `npm publish`) is enforced for those only, not all of npm.
       const tools = bannedCommands(r.text);
       const forms = r.scope.commands.length ? r.scope.commands.filter((c) => tools.some((t) => commandMatches(c, [t]))) : tools;

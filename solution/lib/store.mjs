@@ -97,6 +97,8 @@ const authHeader = (m, head, scheme, cred) => {
 };
 // Every value in a Cookie header (`theme=dark; sessionid=…`): any of them can be the session.
 const COOKIE_HEADER = /(["']?(?:set-)?cookie["']?\s*[:=]\s*["']?)([^\n"'`]+)/gi;
+// "The staging password is `orchard-river-7`": a value said in words. Redacted when quoted, or with a digit, or long.
+const PROSE_SECRET = /(\b(?:password|passwd|passphrase|secret|token|api[ _-]?key|pin|credentials?)\s+(?:is|was|are|=|:)\s+)(["'`])?([^\s"'`,;]+?)\2?(?=[\s"'`,;]|\.(?:\s|$)|$)/gi;
 const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:)[^/\s@]+@/gi; // `redis://:pw@host` has no user
 const URL_SECRET_PARAM = /([?&][\w.-]*(?:key|token|secret|sig|signature|password|passwd|pass|auth|code|credential|session)[\w.-]*=)[^&\s#"']+/gi;
 // Values that are never secrets: they would only mangle rules if redacted.
@@ -235,6 +237,7 @@ export function redact(text, root) {
   for (const value of env.values) out = out.split(value).join('[redacted]');
   for (const word of env.words) out = out.replace(new RegExp(`(?<![\\w])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'g'), '[redacted]');
   for (const re of SECRET_PATTERNS) out = out.replace(re, '[redacted]');
+  out = out.replace(PROSE_SECRET, (m, head, q, value) => (q || /\d/.test(value) || value.length >= 12 ? `${head}${q || ''}[redacted]${q || ''}` : m));
   out = out.replace(AUTH_HEADER, authHeader);
   out = out.replace(COOKIE_HEADER, (_, head, pairs) => `${head}${pairs.replace(/=[^;\s]+/g, '=[redacted]')}`);
   out = out.replace(URL_PASSWORD, '$1[redacted]@');
@@ -558,7 +561,9 @@ function stancesOf(text, extra) {
   const out = new Map();
   text = String(text).replace(WHOLE_PROJECT, ' ');
   // "Don't run `pnpm test` in watch mode in CI" bans one use, not pnpm: a qualified ban takes no side.
+  // So does one after a leading condition: "For CI builds, never use npm".
   if (!DIRECTIVE.test(text) || (AGAINST.test(text) && QUALIFIER.test(text))) return out;
+  if (AGAINST.test(text) && /^\W*(in|for|when|while|during|on|inside|outside|if|unless|before|after|within)\b[^.;:]*,/i.test(text)) return out;
   for (const clause of clauses(text)) {
     const lower = clause.toLowerCase();
     const named = backticked(clause).flatMap((t) => [t.toLowerCase(), t.toLowerCase().split(/\s+/)[0]]);

@@ -272,9 +272,11 @@ function relativePath(root, file) {
 }
 
 // Where a shell command writes, as paths relative to the project (`cd web && rm -rf dist` -> web/dist).
+// The folder a leading `cd` moves to, quoted or not (`cd "Mobile App" && …`).
+const leadingCd = (command) => String(command).match(/^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*&&/)?.slice(1).find(Boolean);
+
 function shellTargets(command, root, cwd, find = bashWriteTargets) {
-  const cd = command.match(/^\s*cd\s+([^\s;&|]+)\s*&&/);
-  const base = path.resolve(cwd || root, cd ? cd[1] : '.');
+  const base = path.resolve(cwd || root, leadingCd(command) || '.');
   return find(command).map((t) => relativePath(root, path.resolve(base, t))).filter(Boolean);
 }
 
@@ -308,9 +310,10 @@ const NEGATED = /\b(never|don'?t|do not|must not|mustn'?t|no|not|avoid|stop)\b/;
 // Does the rule forbid this scope command whole? Named in the text: under a negation, with nothing after it. Not named
 // ("Never run the release job" for `npm run release`): only if nothing in the text narrows it ("Never push directly to main").
 const NARROWED = /\b(to|into|in|on|against|for|when|while|during|inside|outside|from|directly|unless|except|only)\b/i;
+// A command the text doesn't name ("Never commit credentials" for `git commit`) can't be judged: reminded, not stopped.
 function stopsOutright(rule, c) {
   const n = namedIn(rule, c);
-  if (!n) return !NARROWED.test(rule.text.replace(PROHIBITIVE, ''));
+  if (!n) return false;
   return !recommends(rule, c) && governs(n.before) && !n.after.trim();
 }
 
@@ -495,7 +498,8 @@ export function preTool(input, root) {
     // A rule from `packages/web/CLAUDE.md` about a command applies to work in that folder.
     const here = !p.dir || cwdRel === p.dir || cwdRel.startsWith(`${p.dir}/`) || namesDir(command || '', p.dir);
     const hit = p.kind === 'command'
-      ? (command !== null && here && commandMatches(command, [p.pattern]))
+      // `npm --version` doesn't break "never `npm`", unless that exact call is what the line names.
+      ? (command !== null && here && commandSegments(command).some((s) => commandMatches(s, [p.pattern]) && (!ASKS_ABOUT.test(s) || p.pattern.trim() === s)))
       : touched.some((f) => hitsPath(f, [p.pattern]) && (!p.onlyPaths?.length || hitsPath(f, p.onlyPaths)));
     if (!hit) continue;
     if (p.ruleId) { const r = rules.find((x) => x.id === p.ruleId); if (!r || endsNow(r)) continue; }
@@ -626,8 +630,8 @@ const MANIFESTS = ['package.json', 'Makefile', 'pyproject.toml', 'Cargo.toml', '
 // null when it can't be told safely: a `cd` to a folder that isn't there (the command never ran), or a folder
 // name that redaction would change (it is kept in the counters).
 function packageDir(root, cwd, command) {
-  const named = String(command).match(/^\s*cd\s+([^\s;&|]+)\s*&&/) || String(command).match(/(?:^|\s)(?:--prefix|--dir|--cwd|-C)[\s=]+([^\s;&|]+)/);
-  const start = path.resolve(cwd || root, named ? named[1] : '.');
+  const named = leadingCd(command) || String(command).match(/(?:^|\s)(?:--prefix|--dir|--cwd|-C)[\s=]+([^\s;&|]+)/)?.[1];
+  const start = path.resolve(cwd || root, named || '.');
   if (!fs.existsSync(start)) return null;
   const top = fs.realpathSync(root); // real paths: on macOS /var and /private/var are one folder
   for (let d = fs.realpathSync(start); ; d = path.dirname(d)) {

@@ -76,7 +76,7 @@ Beyond the six jobs:
 **Keeps secrets out of what it stores.** Nothing from command output is stored. For a failed command, only the program and its subcommand or script (`npm run dev`, `docker login`) and the kind of failure ("missing script", "module not found"…) are kept: never its arguments (where `-p <password>` or a token header would be) and never the error text. Rule text, reason, scope, end condition and enforcement are redacted before they are stored; a field that should be text and isn't (in `nsit add` or `nsit retire`) is refused before anything is written, and a batch of rules is checked whole first. Counters for written rules use an opaque id, not the line's text. A test writes `.env` passwords into rules, a refused add and a blocked command, then searches every file the plugin wrote for them. End conditions keep short commit ids, so no long hex string sits in a stored file. These are replaced with `[redacted]`:
 - values from every `.env*`, `*.env` and `.envrc` file in the project (Windows line endings, every line of a multi-line value, and quoted strings inside a value too), subfolders at any depth included (`apps/api/.env`, `services/shop/deploy/overlays/local/api/.env`; in a project of over 20,000 folders the scan stops, and then `nsit add` saves nothing, and `nsit retire` and `nsit replay` keep no reason or task text, since a password could slip through); a `#` inside a quoted value (`"maple # cedar"`) is part of the value, and an unquoted `orchardcanary#development` is redacted both whole and up to the `#`; a `.env` that is a symlink is read through; everything except obvious non-secrets like `true`, `localhost` and short numbers (`PORT=3000`), with a short value that mixes letters and digits (`hunter2`) redacted as a whole word; the password inside a connection string (a `DATABASE_URL` with a user and password) also on its own; a value under a secret-sounding name (`DB_PASS=84920175`) always goes, and a short or plain one (`ADMIN_PIN=007`, `DB_PASSWORD=dev`) goes as a whole word, so "devops" stays readable;
 - known key formats: `sk-…`, `ghp_…`, `AKIA…`, Stripe, Google, GitLab, Slack, JWTs, bearer and basic auth (an `Authorization` or `Cookie` header's credential, any scheme), private keys;
-- `password=`, `api_key:`, `x-api-key:`, `DB_PASS=`, `SESSION_SALT=` and similar pairs;
+- `password=`, `api_key:`, `x-api-key:`, `DB_PASS=`, `SESSION_SALT=` and similar pairs, and a value said in words ("the staging password is `…`");
 - passwords in URLs (`redis://:pw@host` too), and `?key=`/`?token=` query values;
 - long random-looking strings in no known format.
 
@@ -115,7 +115,7 @@ solution/
 
 ```bash
 ./try-plugin ~/some-project      # Claude in that project with only this plugin
-node --test test/*.test.mjs      # 142 tests: each job, each extension, secrets, robustness, and every review finding
+node --test test/*.test.mjs      # 143 tests: each job, each extension, secrets, robustness, and every review finding
 ```
 
 The tests build throwaway git projects and drive the hooks the way Claude Code does. During the build I also ran real headless sessions on a small demo shop, loaded like `try-plugin`. They covered:

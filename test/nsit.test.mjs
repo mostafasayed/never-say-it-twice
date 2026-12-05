@@ -907,7 +907,7 @@ test('sixth review: no rule is saved when not every .env file could be read', ()
 
 test('sixth review: an ended "never run" rule stops blocking the first try at once', () => {
   const p = project({ 'package.json': JSON.stringify({ scripts: { release: 'echo' } }) });
-  add(p, { text: 'Never run the release job', why: 'release freeze', scope: { commands: ['npm run release'] }, until: 'file-exists:release.ready' });
+  add(p, { text: 'Never run `npm run release`', why: 'release freeze', scope: { commands: ['npm run release'] }, until: 'file-exists:release.ready' });
   const pre = () => p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npm run release' } });
   assert.equal(decision(pre()), 'deny');
   fs.writeFileSync(path.join(p.dir, 'release.ready'), '');
@@ -1684,4 +1684,21 @@ test('post-Fable: a qualified tool list is not a ban; a narrowed unnamed rule on
   assert.notEqual(run('git push origin feature/cart'), 'deny');
   assert.equal(run('rm -rf "Mobile App"'), 'deny');
   assert.equal(run('cp "generated.ts" src/'), 'deny');
+});
+
+test('post-Fable: prose passwords, leading conditions, unnamed commands, quoted cd, force-with-lease and npm --version', () => {
+  const p = project({ 'Mobile App/generated/model.ts': 'x', 'CLAUDE.md': '- Use `--force-with-lease`, never `--force`\n- Use pnpm, never `npm`\n' });
+  add(p, { text: 'Use the staging DB', why: 'The staging password is `orchard-river-7`.' });
+  assert.ok(!keptFiles(p).includes('orchard-river-7'));
+  add(p, { text: 'For CI builds, never use npm or yarn', why: 'CI image' });
+  add(p, { text: 'Never commit credentials', why: 'leaks', scope: { commands: ['git commit'] } });
+  add(p, { text: 'Leave generated code alone', why: 'codegen', scope: { paths: ['Mobile App/generated/**'] }, enforce: true });
+  p.hook('session-start', { source: 'startup' });
+  const run = (command) => decision(p.hook('pre-tool', { session_id: `sa-${RUN}-${command}`, tool_name: 'Bash', tool_input: { command } }));
+  assert.notEqual(run('git commit -m "Fix CSS typo" -- src/style.css'), 'deny');
+  assert.equal(run('cd "Mobile App" && rm generated/model.ts'), 'deny');
+  assert.notEqual(run('git push --force-with-lease origin feature/cart'), 'deny');
+  assert.equal(run('git push --force origin feature/cart'), 'deny');
+  assert.notEqual(run('npm --version'), 'deny');
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[1].enforce, undefined, 'the CI-only rule was not escalated');
 });

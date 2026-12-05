@@ -408,8 +408,11 @@ function parts(segment) {
     else flags.add(flag);
     if (w !== flag) flags.add(w); // `--env=prod` matches only that value; a rule naming `--env` matches any
   }
+  // `git push -f` and `--force-with-lease` are force pushes to a rule about `git push --force`; a rule naming the flag
+  // alone ("use `--force-with-lease`, never `--force`") sees only the flags as written.
+  const rawFlags = new Set(flags);
   if (pos[0] === 'git' && pos[1] === 'push' && (flags.has('-f') || flags.has('--force-with-lease'))) flags.add('--force');
-  return { pos, flags };
+  return { pos, flags, rawFlags };
 }
 
 // A pattern is words in order with flags anywhere (`git push --force`), a flag alone (`--no-verify`:
@@ -420,7 +423,7 @@ export function commandMatches(command, patterns) {
     const exact = /\$\s*$/.test(p);
     const want = parts(normalizeCommand(p.replace(/\$\s*$/, '')));
     if (!want.pos.length && !want.flags.size) return false;
-    return segs.some((s) => want.pos.every((w, i) => s.pos[i] === w) && [...want.flags].every((f) => s.flags.has(f)) &&
+    return segs.some((s) => want.pos.every((w, i) => s.pos[i] === w) && [...want.flags].every((f) => (want.pos.length ? s.flags : s.rawFlags).has(f)) &&
       (!exact || (s.pos.length === want.pos.length && s.flags.size === want.flags.size)));
   }) || null;
 }

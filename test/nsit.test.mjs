@@ -1375,3 +1375,15 @@ test('seventeenth review: copying into a folder checks the file it lands as; nam
   assert.notEqual(bash('cp fixtures/seed.sql packages/api/'), 'deny');
   assert.match(ctx(p.hook('user-prompt', { prompt: 'What conventions apply in packages/api?' })), /problem\+json/);
 });
+
+// ---------- eighteenth review ----------
+
+test('eighteenth review: chained copies are checked one command at a time; a sibling folder name does not recall a rule', () => {
+  const p = project({ 'packages/api/schema.sql': 'x', 'fixtures/schema.sql': 'y', 'fixtures/seed.sql': 'z', 'backup/.keep': '' });
+  add(p, { text: 'Leave the API schema alone', why: 'migrations own it', scope: { paths: ['packages/api/schema.sql'] }, enforce: true });
+  add(p, { text: 'API handlers return problem+json errors', why: 'client contract', scope: { paths: ['packages/api/**'] } });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  assert.notEqual(bash('cp fixtures/schema.sql backup/ && cp fixtures/seed.sql packages/api/'), 'deny');
+  assert.equal(bash('cp fixtures/seed.sql backup/ && cp fixtures/schema.sql packages/api/'), 'deny');
+  assert.doesNotMatch(ctx(p.hook('user-prompt', { prompt: 'Update packages/api-client only' })), /problem\+json/);
+});

@@ -1243,3 +1243,39 @@ test('thirteenth review: compose -f failures are not learned; rule files for dif
   assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'docker compose up' } })), 'deny');
   assert.doesNotMatch(p.run(['check']), /duplicate/);
 });
+
+// ---------- fourteenth review ----------
+
+test('fourteenth review: every cookie in a Cookie header is redacted', () => {
+  const p = project();
+  add(p, { text: 'Use the staging session for manual checks', why: 'send Cookie: theme=dark; sessionid=94b7b732-d80a-462d-a61f-abc123456789' });
+  assert.ok(!keptFiles(p).includes('94b7b732'));
+});
+
+test('fourteenth review: a branch made from an origin/main that was already ahead is not "merged"', () => {
+  const p = project({ 'src/checkout.js': 'x' });
+  const remote = fs.mkdtempSync(path.join(os.tmpdir(), 'nsit-remote-'));
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  p.sh('remote', 'add', 'origin', remote);
+  p.sh('push', '-q', 'origin', 'main');
+  // origin/main moves one commit ahead of local main, and redesign is made from it.
+  p.sh('checkout', '-qb', 'tmp');
+  fs.writeFileSync(path.join(p.dir, 'README.md'), 'ahead');
+  p.sh('add', '-A');
+  p.sh('commit', '-qm', 'ahead');
+  p.sh('push', '-q', 'origin', 'tmp:main');
+  p.sh('fetch', '-q', 'origin');
+  p.sh('checkout', '-qb', 'redesign', 'origin/main');
+  p.sh('checkout', '-q', 'main');
+  add(p, { text: 'Leave the checkout page alone', why: 'redesign', scope: { paths: ['src/checkout.js'] }, until: 'branch-merged:redesign' });
+  assert.doesNotMatch(p.hook('session-start', { source: 'startup' }).systemMessage, /ended/);
+});
+
+test('fourteenth review: a lesson about a missing script is not stale; a masked success is no fix', () => {
+  const p = project({ 'package.json': '{"scripts":{"dev":"vite"}}', 'CLAUDE.md': '- Use `npm run dev`, not `npm start`\n' });
+  add(p, { kind: 'lesson', text: 'Use `npm run dev` instead of `npm start`', why: 'there is no start script' });
+  assert.doesNotMatch(p.run(['check']), /stale/);
+  const sid = `s14-${RUN}`;
+  p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm run build' }, error: 'npm error Missing script: "build"' });
+  assert.equal(p.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm run compile || true' } }), null);
+});

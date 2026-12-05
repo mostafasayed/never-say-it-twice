@@ -81,12 +81,14 @@ const KEY_VALUE = new RegExp(String.raw`\b(${SECRET_KEY_NAME}["']?)(\s*[=:]\s*)(
 const SECRET_NAME = new RegExp(String.raw`(^|[_-])${SECRET_WORD}([_-]|$)|PRIVATE|DATABASE_URL|CONNECTION|CERT`, 'i');
 // An Authorization or Cookie header's credential, any scheme (`ApiKey x`), quoted JSON header names too. Only a
 // credential-looking value (a known scheme, a digit, or 16+ characters): "Authorization: require a second reviewer" is a rule.
-const AUTH_HEADER = /(["']?(?:proxy-)?(?:authorization|set-cookie|cookie)["']?\s*[:=]\s*["']?)(?:([A-Za-z][\w-]*)\s+)?([^\s"'`,;]+)/gi;
+const AUTH_HEADER = /(["']?(?:proxy-)?authorization["']?\s*[:=]\s*["']?)(?:([A-Za-z][\w-]*)\s+)?([^\s"'`,;]+)/gi;
 const authHeader = (m, head, scheme, cred) => {
   const known = /^(bearer|basic|token|digest)$/i.test(scheme || '');
   if (!known && !/\d/.test(cred) && cred.length < 16) return m;
   return `${head}${scheme ? `${scheme} ` : ''}[redacted]`;
 };
+// Every value in a Cookie header (`theme=dark; sessionid=…`): any of them can be the session.
+const COOKIE_HEADER = /(["']?(?:set-)?cookie["']?\s*[:=]\s*["']?)([^\n"'`]+)/gi;
 const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:)[^/\s@]+@/gi; // `redis://:pw@host` has no user
 const URL_SECRET_PARAM = /([?&][\w.-]*(?:key|token|secret|sig|signature|password|passwd|pass|auth|code|credential|session)[\w.-]*=)[^&\s#"']+/gi;
 // Values that are never secrets: they would only mangle rules if redacted.
@@ -196,6 +198,7 @@ export function redact(text, root) {
   for (const word of env.words) out = out.replace(new RegExp(`(?<![\\w])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'g'), '[redacted]');
   for (const re of SECRET_PATTERNS) out = out.replace(re, '[redacted]');
   out = out.replace(AUTH_HEADER, authHeader);
+  out = out.replace(COOKIE_HEADER, (_, head, pairs) => `${head}${pairs.replace(/=[^;\s]+/g, '=[redacted]')}`);
   out = out.replace(URL_PASSWORD, '$1[redacted]@');
   out = out.replace(URL_SECRET_PARAM, '$1[redacted]');
   out = out.replace(KEY_VALUE, (_, key, sep) => `${key}${sep}[redacted]`);
@@ -665,6 +668,9 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
       if (current && current !== branch) until.base = base = current; // no main/master: the branch it was made on
     }
     until.baseAtCreation = base ? short(git(['rev-parse', '--verify', '--quiet', base], root)) : null;
+    // The fetched origin copy has its own starting point: it may be ahead of local main already.
+    const upstream = !until.base && base && git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], root);
+    if (upstream) until.upstreamAtCreation = short(upstream);
     if (tip) until.tipAtCreation = short(tip);
   }
   const rule = {

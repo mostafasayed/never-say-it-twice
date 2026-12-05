@@ -584,7 +584,8 @@ export function postTool(input, root) {
   let systemMessage;
   const session = loadSession(input.session_id);
   const failures = session.failures || [];
-  if (failures.length) {
+  // `npm run dev || true` succeeds whether or not `npm run dev` did: no proof of a fix.
+  if (failures.length && !/\|\|/.test(command)) {
     const main = mainCommand(command, root);
     const here = packageDir(root, input.cwd, command);
     // A fix is a real command from the same tool or script family, in the same package, not `cat build.log`.

@@ -31,8 +31,10 @@ function branchMerged(root, branch, opts = {}) {
   const base = opts.base || defaultBranch(root);
   if (!base) return false; // no branch to be merged into: never guess
   // The fetched copy too: a PR merged on the remote counts once fetched, though local main is behind (no network call).
-  const upstream = !opts.base && git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], root) ? `origin/${base}` : null;
-  return [base, upstream].filter(Boolean).some((b) => mergedInto(root, branch, b, opts));
+  // Measured from where that copy was when the rule was made (it may have been ahead of local main then).
+  const upstream = !opts.base && opts.upstreamAtCreation && git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], root);
+  return mergedInto(root, branch, base, opts) ||
+    Boolean(upstream && mergedInto(root, branch, `origin/${base}`, { ...opts, baseAtCreation: opts.upstreamAtCreation }));
 }
 
 function mergedInto(root, branch, base, { baseAtCreation, tipAtCreation, lastTip }) {
@@ -142,6 +144,17 @@ function trackedFiles(root) {
 // Ignored by git, as a file or as a folder (`dist/` in .gitignore only matches a folder, which may not exist yet).
 const ignored = (root, rel) => [rel, `${rel.replace(/\/$/, '')}/x`].some((r) => git(['check-ignore', '-q', '--no-index', r], root) !== null);
 
+// A token the line turns away from is meant to be missing: "use `npm run dev` instead of `npm start`",
+// "`npm start` fails in this project". Its absence supports the line.
+function rejected(line, token) {
+  const at = line.indexOf(`\`${token}\``);
+  if (at < 0) return false;
+  const before = line.slice(Math.max(0, at - 30), at);
+  const after = line.slice(at + token.length + 2, at + token.length + 40);
+  return /\b(instead of|rather than|not|never|don'?t|avoid|no)\s+((run|use|call)(ning)?\s+)?$/i.test(before) ||
+    /^\s*(fails|doesn'?t (work|exist)|does not (work|exist)|is gone|no longer|was removed)/i.test(after);
+}
+
 // Check one backticked token; return a reason it is stale, or null.
 export function staleReason(root, token, fileDir, ctx) {
   const run = token.match(/^(npm run|npm|pnpm run|pnpm|yarn run|yarn|bun run|bun)\s+([\w:.-]+)/);
@@ -209,7 +222,7 @@ export function scanInstructions(root) {
       const lineCtx = { ...ctx, line, lineMentions: (pm) => new RegExp(`\\b${pm}\\b`).test(line) };
       // "`e2e/` was removed in phase 9": the line already says the path is gone.
       const saysGone = SAYS_GONE.test(line);
-      for (const token of saysGone ? [] : backticked(line)) {
+      for (const token of saysGone ? [] : backticked(line).filter((t) => !rejected(line, t))) {
         const reason = staleReason(root, token, fileDir, lineCtx);
         if (reason) { findings.push({ kind: 'stale', where, text: line.trim(), detail: reason }); break; }
       }
@@ -286,7 +299,7 @@ export function staleRules(root, store) {
   const out = [];
   for (const r of active(store)) {
     let reason = null;
-    for (const token of backticked(r.text)) {
+    for (const token of backticked(r.text).filter((t) => !rejected(r.text, t))) {
       // A folder rule's scripts are its package's (`packages/web/**` -> packages/web/package.json).
       const dir = path.join(root, (r.scope.paths[0] || '').split(/[*?{[]/)[0]);
       reason = staleReason(root, token, dir, { ...ctx, line: r.text, lineMentions: (pm) => r.text.includes(pm) });

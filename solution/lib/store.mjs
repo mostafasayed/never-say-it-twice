@@ -148,7 +148,9 @@ function envValues(root) {
       if (!m) continue;
       // A quoted value ends at its closing quote (a # inside it is part of it); only an unquoted one has comments.
       const raw = m[2].trim();
-      const quoted = raw.match(/^(["'`])(.*?)\1/);
+      // A double-quoted value may hold escaped quotes (`"{\"password\":\"…\"}"`): read to the real closing quote, then unescape.
+      const dq = raw.match(/^"((?:[^"\\]|\\.)*)"/);
+      const quoted = dq ? [dq[0], '"', dq[1].replace(/\\(.)/g, '$1')] : raw.match(/^(['`])(.*?)\1/);
       // Unquoted: dotenv ends the value at any #, but a shell keeps `a#b` whole. Both are redacted.
       // A quote that doesn't close on this line opens a value over several lines: its first line is still a value.
       const bare = raw.replace(/^["'`]/, '');

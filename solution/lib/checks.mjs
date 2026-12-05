@@ -39,11 +39,16 @@ function branchMerged(root, branch, opts = {}) {
     Boolean(upstream && mergedInto(root, branch, `origin/${base}`, { ...opts, baselines, baseAtCreation: opts.upstreamAtCreation }));
 }
 
-function mergedInto(root, branch, base, { baseAtCreation, tipAtCreation, lastTip, baselines = [] }) {
+// A merge commit naming the branch ("Merge branch 'redesign'"), made since the rule: enough even with the branch deleted.
+function namedMerge(root, branch, base, baseAtCreation) {
   const escaped = branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const range = baseAtCreation ? `${baseAtCreation}..${base}` : base;
   const merges = git(['log', range, '--merges', '--format=%s', '-n', '500'], root) || '';
-  if (merges.split('\n').some((s) => new RegExp(`(branch '|from [^ ]*/|from )${escaped}(?=['\\s]|$)`).test(s))) return true;
+  return merges.split('\n').some((s) => new RegExp(`(branch '|from [^ ]*/|from )${escaped}(?=['\\s]|$)`).test(s));
+}
+
+function mergedInto(root, branch, base, { baseAtCreation, tipAtCreation, lastTip, baselines = [] }) {
+  if (namedMerge(root, branch, base, baseAtCreation)) return true;
   const tips = [branch, `origin/${branch}`].map((ref) => git(['rev-parse', '--verify', '--quiet', ref], root)).filter(Boolean);
   // Deleted after a merge: what it last pointed at (seen at an earlier check), or when the rule was made.
   if (!tips.length) tips.push(...[lastTip, tipAtCreation].filter(Boolean));
@@ -90,7 +95,12 @@ export function untilMet(root, until) {
       const tag = tags.find((t) => versionAtLeast(t, v));
       return tag ? `release tag \`${tag}\` exists` : null;
     }
-    case 'branch-merged': return !until.pending && branchMerged(root, v, until) ? `branch \`${v}\` was merged` : null; // pending: not made yet
+    case 'branch-merged': {
+      // Not seen yet: only a merge commit naming it counts (made, merged and deleted between two sessions).
+      const base = until.base || defaultBranch(root);
+      const merged = until.pending ? Boolean(base && namedMerge(root, v, base, until.baseAtCreation)) : branchMerged(root, v, until);
+      return merged ? `branch \`${v}\` was merged` : null;
+    }
     default: return null;
   }
 }
@@ -155,6 +165,12 @@ function rejected(line, token) {
   const after = line.slice(at + token.length + 2, at + token.length + 40);
   return /\b(instead of|rather than|not|never|don'?t|avoid|no)\s+((run|use|call)(ning)?\s+)?$/i.test(before) ||
     /^\s*(fails|doesn'?t (work|exist)|does not (work|exist)|is gone|no longer|was removed)/i.test(after);
+}
+
+// Package folders a line names, backticked or not (`apps/web`): their scripts count too.
+function packageDirsNamed(root, line) {
+  return [...new Set([...backticked(line), ...(line.match(/[\w.-]+\/[\w./-]*/g) || [])].map((t) => t.replace(/\/+$/, '')))]
+    .filter((t) => !t.startsWith('.') && fs.existsSync(path.join(root, t, 'package.json')));
 }
 
 // Check one backticked token; return a reason it is stale, or null.
@@ -225,9 +241,7 @@ export function scanInstructions(root) {
       if (inBlock || inFence || !line.trim()) return;
       const where = `${file}:${i + 1}`;
       // Package folders the line names, backticked or not (`apps/web`): their scripts count too.
-      const dirs = [...new Set([...backticked(line), ...(line.match(/[\w.-]+\/[\w./-]*/g) || [])].map((t) => t.replace(/\/+$/, '')))]
-        .filter((t) => !t.startsWith('.') && fs.existsSync(path.join(root, t, 'package.json')));
-      const lineCtx = { ...ctx, line, dirs, lineMentions: (pm) => new RegExp(`\\b${pm}\\b`).test(line) };
+      const lineCtx = { ...ctx, line, dirs: packageDirsNamed(root, line), lineMentions: (pm) => new RegExp(`\\b${pm}\\b`).test(line) };
       // "`e2e/` was removed in phase 9": the line already says the path is gone.
       const saysGone = SAYS_GONE.test(line);
       for (const token of saysGone ? [] : backticked(line).filter((t) => !rejected(line, t))) {
@@ -310,7 +324,7 @@ export function staleRules(root, store) {
     for (const token of backticked(r.text).filter((t) => !rejected(r.text, t))) {
       // A folder rule's scripts are its package's (`packages/web/**` -> packages/web/package.json).
       const dir = path.join(root, (r.scope.paths[0] || '').split(/[*?{[]/)[0]);
-      reason = staleReason(root, token, dir, { ...ctx, line: r.text, lineMentions: (pm) => r.text.includes(pm) });
+      reason = staleReason(root, token, dir, { ...ctx, line: r.text, dirs: packageDirsNamed(root, r.text), lineMentions: (pm) => r.text.includes(pm) });
       if (reason) break;
     }
     reason ||= scopeGone(root, r, ctx.allFiles);

@@ -291,16 +291,28 @@ function commandHere(rule, command, cwdRel) {
 // "Never …", "Don't …": a rule that forbids, as opposed to one that says what to do first.
 // The rule's commands this call runs that the rule bans whole: named in its text with nothing qualifying them
 // in that clause ("Never run npm install, use pnpm" -> npm install; "Don't use npm for installs" -> none).
-function bannedWhole(rule, command) {
+// Where the rule's text names a scope command: the text before it in its clause, and after it.
+function namedIn(rule, c) {
   const lower = rule.text.toLowerCase().replace(/`/g, '');
+  const cmd = c.toLowerCase().replace(/\$$/, '');
+  const at = lower.indexOf(cmd);
+  if (at < 0) return null;
+  const start = Math.max(0, ...[...lower.slice(0, at).matchAll(/[,;.:!?()—–]/g)].map((m) => m.index + 1));
+  return { before: lower.slice(start, at), after: lower.slice(at + cmd.length).split(/[,;.:!?()—–]/)[0] };
+}
+const NEGATED = /\b(never|don'?t|do not|must not|mustn'?t|no|not|avoid|stop)\b/;
+// A scope command the text recommends ("…; use pnpm install"): named, with no negation before it in its clause.
+const recommends = (rule, c) => { const n = namedIn(rule, c); return Boolean(n && !NEGATED.test(n.before)); };
+function bannedWhole(rule, command) {
   return rule.scope.commands.filter((c) => {
-    const at = lower.indexOf(c.toLowerCase().replace(/\$$/, ''));
-    return at >= 0 && commandMatches(command, [c]) && !lower.slice(at + c.replace(/\$$/, '').length).split(/[,;.:!?()—–]/)[0].trim();
+    const n = namedIn(rule, c);
+    return n && NEGATED.test(n.before) && !n.after.trim() && commandMatches(command, [c]);
   });
 }
 
 // `npm --version`, `npm help`: asking about a tool, not using it. Never blocked or escalated.
-const ASKS_ABOUT = /^\S+\s+(-v|-h|--version|--help|version|help)\s*$/;
+// A bare `help` word only for tools where it is informational (`make version` is a project target).
+const ASKS_ABOUT = /^\S+\s+(-v|-h|--version|--help)\s*$|^(npm|pnpm|yarn|bun|node|git|docker|go|cargo)\s+help\s*$/;
 
 // The package a learned lesson is about: its folder, or '' for the project root (not every package under it).
 const lessonDir = (r) => (r.scope.paths[0] || '').replace(/\/\*\*$/, '');
@@ -348,7 +360,8 @@ export function preTool(input, root) {
   // 1. Rules recorded with "enforce": blocked every time, except the forms "unless" allows.
   for (const r of rules.filter((x) => x.enforce)) {
     // Each command in a chain on its own: `pnpm e2e --grep smoke && pnpm e2e` still runs the forbidden form.
-    const forbiddenSeg = (s) => !ASKS_ABOUT.test(s) && commandMatches(s, r.enforce.commands) && !(r.enforce.unless && commandMatches(s, r.enforce.unless));
+    // An informational call is never a breach, unless the rule names exactly that call.
+    const forbiddenSeg = (s) => !(ASKS_ABOUT.test(s) && !r.enforce.commands.some((c) => c.trim().replace(/\s+/g, ' ') === s)) && commandMatches(s, r.enforce.commands) && !(r.enforce.unless && commandMatches(s, r.enforce.unless));
     const segs = command !== null ? commandSegments(command) : [];
     const allowed = r.enforce.unless && (command !== null ? !segs.some(forbiddenSeg) && commandMatches(command, r.enforce.unless) : pathMatches(file, r.enforce.unless));
     if (allowed) continue;
@@ -416,7 +429,7 @@ export function preTool(input, root) {
   }
   if (command !== null) {
     const stop = rules.find((r) => !r.enforce && r.scope.commands.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
-      commandMatches(command, r.scope.commands) && appliesHere(r, root, input, command, cwdRel) &&
+      r.scope.commands.some((c) => commandMatches(command, [c]) && (r.autoLearned || !recommends(r, c))) && appliesHere(r, root, input, command, cwdRel) &&
       !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
     if (stop) {
       session.lessonsShown = [...(session.lessonsShown || []), stop.id];
@@ -508,6 +521,7 @@ const GIT_STATE_CHANGE = /\b(git\s+(merge|pull|fetch|tag|checkout|switch|rebase|
 // First match wins, so the code's own state (failing tests, type errors, lint) is checked before the setup kinds:
 // a test that prints "Cannot find module './cart'" is a failing test, not a missing module in the project.
 const FAILURE_KINDS = [
+  ['command not found', /command not found|is not recognized as|\bsh: \d+: \S+: not found|no such command|unknown command/i],
   ['tests failed', /\d+ (failed|failing)|tests? failed|\bFAIL\b|Test Suites?:/],
   ['type error', /error TS\d+|type error|is not assignable/i],
   ['lint failed', /\d+ problems?|lint(ing)? (error|failed)|eslint/i],
@@ -518,7 +532,6 @@ const FAILURE_KINDS = [
   ['timeout', /timed? ?out|ETIMEDOUT|deadline exceeded/i],
   ['killed', /\bkilled\b|SIGKILL|SIGTERM|SIGINT|exit code (130|137|143)\b|interrupted/i],
   ['missing script', /missing script|no script named|script .* not found|unknown script|command ".*" not found/i],
-  ['command not found', /command not found|is not recognized as|\bsh: \d+: \S+: not found|no such command|unknown command/i],
   ['module not found', /cannot find module|module not found|modulenotfounderror|no module named|cannot find package|could not resolve/i],
   ['missing file', /no such file or directory|ENOENT|file not found|cannot open file/i],
   ['database', /relation .* does not exist|no such table|migration|database .* does not exist|P\d{4}\b/i],
@@ -688,13 +701,18 @@ export function postTool(input, root) {
   const failures = session.failures || [];
   // A lesson the plugin learned by itself ("`npm start` fails here") whose command now works is retired:
   // the project changed, and stopping it every session would be wrong from now on.
-  if (!/\|\|/.test(command)) {
-    const store = load(root);
+  // Only when the exit status is that command's: alone, or in an && chain (not `npm start; echo done`, not `|| true`).
+  const store = load(root);
+  const lessons = store.corrupt ? [] : active(store).filter((r) => r.autoLearned);
+  if (lessons.length && !/[;|\n]/.test(command)) {
     const worked = mainCommand(command, root, { failed: true });
-    const fixed = worked && !store.corrupt && active(store).filter((r) => r.autoLearned && commandMatches(worked, r.scope.commands) &&
-      appliesHere(r, root, input, command, ''));
+    const fixed = worked && lessons.filter((r) => commandMatches(worked, r.scope.commands) && appliesHere(r, root, input, command, ''));
     for (const r of fixed || []) retireRule(root, store, r.id, `\`${worked}\` worked again`, 'ended');
     if (fixed?.length) {
+      // Its failure count starts again: if the command breaks later, the lesson can be learned anew.
+      const state = loadState(root);
+      for (const [k, f] of Object.entries(state.failures)) if (fixed.some((r) => r.id === f.lesson)) delete state.failures[k];
+      saveState(root, state);
       save(root, store);
       renderViews(root, store);
       parts.push(`never-say-it-twice: \`${worked}\` works now, so the lesson that stopped it (${fixed.map((r) => r.id).join(', ')}) was retired.`);

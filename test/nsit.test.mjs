@@ -1494,3 +1494,56 @@ test('Fable review: a rule can wait on a branch that is not made yet; it ends on
   p.sh('merge', '-q', '--no-ff', '-m', "Merge branch 'redesign'", 'redesign');
   assert.match(ctx(p.hook('post-tool', { tool_name: 'Bash', tool_input: { command: 'git merge redesign' } })), /just ended/);
 });
+
+// ---------- after Fable: review of the fixes ----------
+
+test('post-Fable: escaped quotes in a .env value; a recommended command is never stopped or enforced', () => {
+  const p = project({ '.envrc': 'export SERVICE_CONFIG="{\\"user\\":\\"ci\\",\\"password\\":\\"orchard-lantern\\"}"\n' });
+  add(p, { text: 'Use the CI service account', why: 'the fallback is orchard-lantern' });
+  assert.ok(!keptFiles(p).includes('orchard-lantern'));
+  add(p, { text: 'Never run npm install; use pnpm install', why: 'pnpm lockfile', scope: { commands: ['npm install', 'pnpm install'] } });
+  const run = (sid, command) => decision(p.hook('pre-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command } }));
+  p.hook('session-start', { source: 'startup' });
+  assert.notEqual(run(`sp-a-${RUN}`, 'pnpm install'), 'deny');
+  assert.equal(run(`sp-a-${RUN}`, 'npm install'), 'deny');
+  run(`sp-a-${RUN}`, 'npm install');
+  p.hook('session-start', { source: 'startup' });
+  run(`sp-b-${RUN}`, 'npm install');
+  assert.equal(run(`sp-b-${RUN}`, 'npm install'), 'deny');
+  assert.notEqual(run(`sp-b-${RUN}`, 'pnpm install'), 'deny');
+  assert.deepEqual(JSON.parse(p.read('.claude/nsit/rules.json')).rules[1].enforce.commands, ['npm install']);
+});
+
+test('post-Fable: a pending branch made, merged and deleted between sessions still ends the rule', () => {
+  const p = project({ 'src/checkout.js': 'x' });
+  add(p, { text: 'Leave the checkout page alone', why: 'redesign', scope: { paths: ['src/checkout.js'] }, until: 'branch-merged:redesign' });
+  p.sh('checkout', '-qb', 'redesign');
+  fs.writeFileSync(path.join(p.dir, 'src/checkout.js'), 'new');
+  p.sh('commit', '-qam', 'redesign');
+  p.sh('checkout', '-q', 'main');
+  p.sh('merge', '-q', '--no-ff', '-m', "Merge branch 'redesign'", 'redesign');
+  p.sh('branch', '-qd', 'redesign');
+  assert.match(p.hook('session-start', { source: 'startup' }).systemMessage, /ended/);
+});
+
+test('post-Fable: lessons retire only on a real success and can be learned again; make version stays banned', () => {
+  const p = project({ 'package.json': '{"scripts":{}}' });
+  const fail = (sid) => p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm start' }, error: 'npm error Missing script: "start"' });
+  fail(`sq-a-${RUN}`); fail(`sq-b-${RUN}`);
+  const status = (i) => JSON.parse(p.read('.claude/nsit/rules.json')).rules[i]?.status;
+  p.hook('post-tool', { session_id: `sq-c-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm start; echo done' } });
+  assert.equal(status(0), 'active', 'the status was echo\'s');
+  p.hook('post-tool', { session_id: `sq-c-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm start' } });
+  assert.equal(status(0), 'ended');
+  fail(`sq-d-${RUN}`); fail(`sq-e-${RUN}`);
+  assert.equal(status(1), 'active', 'learned again after it broke again');
+  add(p, { text: 'Version bumps only in release CI', why: 'tags', enforce: { commands: ['make version'] } });
+  assert.equal(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'make version' } })), 'deny');
+  assert.equal(p.hook('post-tool-failure', { session_id: `sq-f-${RUN}`, tool_name: 'Bash', tool_input: { command: 'eslint .' }, error: 'sh: eslint: command not found' }).hookSpecificOutput.additionalContext.includes('command not found'), true);
+});
+
+test('post-Fable: a stored rule naming a package folder looks up its scripts there', () => {
+  const p = project({ 'package.json': '{"scripts":{}}', 'apps/web/package.json': '{"scripts":{"dev":"vite"}}' });
+  add(p, { text: 'Run `pnpm dev` in `apps/web`', why: 'the app lives there' });
+  assert.doesNotMatch(p.run(['check']), /stale/);
+});

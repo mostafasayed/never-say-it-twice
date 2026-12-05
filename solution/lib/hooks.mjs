@@ -8,7 +8,7 @@ import {
   appendHistory, bannedCommands, envScanIncomplete,
 } from './store.mjs';
 import {
-  untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, bashRemovedSources, CONDITIONAL,
+  untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, bashRemovedSources, bashCopySources, CONDITIONAL,
 } from './checks.mjs';
 
 // A scoped rule that hasn't come up in this many sessions is offered for retirement.
@@ -200,7 +200,9 @@ export function userPrompt(input, root) {
   const promptWords = new Set(lower.split(/[^a-z0-9_-]+/).filter(Boolean));
   const due = active(store).filter((r) => !session.shown.includes(r.id) && (
     r.scope.keywords.some((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(lower)) ||
-    pathWords(r.scope.paths).some((w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, '')))) &&
+    pathWords(r.scope.paths).some((w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, ''))) ||
+    // The folder named outright ("what applies in packages/api?"), even when its words are generic.
+    r.scope.paths.some((p) => { const d = p.split(/[*?{[]/)[0].replace(/^\.\/|\/+$/g, '').toLowerCase(); return d.includes('/') && lower.includes(d); })) &&
     !endedNow(root, store, r));
   if (due.length) {
     const state = loadState(root);
@@ -294,7 +296,9 @@ export function preTool(input, root) {
   // A folder written into (`mv x src/checkout/`) counts as a file in it.
   const moved = new Set(command !== null ? shellTargets(command, root, input.cwd, bashRemovedSources) : []);
   const isDir = (f) => { try { return fs.statSync(path.join(root, f)).isDirectory(); } catch { return false; } };
-  const hitsPath = (f, patterns) => pathMatches(f, patterns) || (command !== null && isDir(f) && pathMatches(`${f}/x`, patterns)) ||
+  // Copied or moved into a folder: the file lands under its own name (`cp fixtures/schema.sql packages/api/`).
+  const landing = ['x', ...new Set(command !== null ? bashCopySources(command).map((s) => path.basename(s)) : [])];
+  const hitsPath = (f, patterns) => pathMatches(f, patterns) || (command !== null && isDir(f) && landing.some((b) => pathMatches(`${f}/${b}`, patterns))) ||
     (moved.has(f) && patterns.some((p) => p.replace(/^\.\//, '').split(/[*?{[]/)[0].startsWith(`${f}/`)));
   const cwdRel = relativePath(root, input.cwd || root) || '';
 
@@ -323,15 +327,24 @@ export function preTool(input, root) {
   }
 
   // 1b. Rules backed by a check: an edit that adds the forbidden text is blocked.
-  const newText = String(ti.content ?? ti.new_string ?? (ti.edits || []).map((e) => e.new_string).join('\n') ?? '');
-  const oldText = () => String(ti.old_string ?? (ti.edits ? ti.edits.map((e) => e.old_string).join('\n') : readOr(path.join(root, file))));
+  // The file as it would be after the edit: changing `'dayjs'` to `'moment'` adds `from 'moment'` though the new text alone doesn't hold it.
+  const before = file && command === null ? readOr(path.join(root, file)) : '';
+  let after = before;
+  if (ti.content != null) after = String(ti.content);
+  else {
+    for (const e of ti.edits || [ti]) {
+      if (e.old_string == null) continue;
+      const to = String(e.new_string ?? '');
+      after = e.replace_all ? after.split(e.old_string).join(to) : after.replace(e.old_string, () => to);
+    }
+  }
   const count = (text, needle) => text.split(needle).length - 1;
-  if (file && newText) {
+  if (file && after !== before) {
     for (const r of rules.filter((x) => x.check)) {
       if (file.startsWith('.claude/') || ['CLAUDE.md', 'AGENTS.md'].includes(path.basename(file))) continue; // instructions may name the forbidden text
       if (r.check.paths.length && !pathMatches(file, r.check.paths)) continue;
       if (r.check.exclude && pathMatches(file, r.check.exclude)) continue;
-      const added = forbidden(r).find((t) => count(newText, t) > count(oldText(), t)); // only edits that add it
+      const added = forbidden(r).find((t) => count(after, t) > count(before, t)); // only edits that add it
       if (!added || endsNow(r)) continue;
       markUsed(state, [r], 'blocked');
       saveState(root, state);

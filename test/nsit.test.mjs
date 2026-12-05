@@ -1355,3 +1355,23 @@ test('sixteenth review: a plugin path with a space is quoted in the commands Cla
   delete process.env.CLAUDE_PLUGIN_ROOT;
   assert.equal(ok, true, 'and still runs without a permission prompt');
 });
+
+// ---------- seventeenth review ----------
+
+test('seventeenth review: an edit that completes the forbidden text with the line around it is blocked', () => {
+  const p = project({ 'src/a.js': "import date from 'dayjs';\n" });
+  add(p, { text: 'No moment', why: 'heavy', check: { forbid: ["from 'moment'"], paths: ['src/**'] } });
+  const edit = (input) => decision(p.hook('pre-tool', { tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, 'src/a.js'), ...input } }));
+  assert.equal(edit({ old_string: "'dayjs'", new_string: "'moment'" }), 'deny');
+  assert.notEqual(edit({ old_string: 'date', new_string: 'day' }), 'deny');
+});
+
+test('seventeenth review: copying into a folder checks the file it lands as; naming a folder recalls its rules', () => {
+  const p = project({ 'packages/api/schema.sql': 'x', 'fixtures/schema.sql': 'y', 'fixtures/seed.sql': 'z' });
+  add(p, { text: 'Leave the API schema alone', why: 'migrations own it', scope: { paths: ['packages/api/schema.sql'] }, enforce: true });
+  add(p, { text: 'API handlers return problem+json errors', why: 'client contract', scope: { paths: ['packages/api/**'] } });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  assert.equal(bash('cp fixtures/schema.sql packages/api/'), 'deny');
+  assert.notEqual(bash('cp fixtures/seed.sql packages/api/'), 'deny');
+  assert.match(ctx(p.hook('user-prompt', { prompt: 'What conventions apply in packages/api?' })), /problem\+json/);
+});

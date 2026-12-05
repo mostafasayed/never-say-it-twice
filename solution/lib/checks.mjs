@@ -435,6 +435,17 @@ export function bashRemovedSources(command) {
   return out;
 }
 
+// What `cp`, `mv`, `ln`, `install`, `rsync` and `git mv` copy or move: every operand but the destination.
+export function bashCopySources(command) {
+  const out = [];
+  for (const seg of commandSegments(command)) {
+    const { pos } = parts(seg);
+    const args = pos.slice(pos[0] === 'git' ? 2 : 1).filter((a) => a !== "''" && a !== '""');
+    if (WRITES_LAST.test(pos[0] || '') || pos[0] === 'mv' || (pos[0] === 'git' && pos[1] === 'mv')) out.push(...args.slice(0, -1));
+  }
+  return out;
+}
+
 // "Never run `npm install`", "Use `pnpm`, not `npm`", "Don't edit `src/gen/`": written rules that forbid
 // a command or path. The token must come right after the negation (and an optional verb), so
 // "never merge a PR that fails `npm run lint`" or "do not skip `pnpm typecheck`" forbid nothing.

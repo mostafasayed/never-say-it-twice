@@ -97,7 +97,7 @@ function envFiles(root) {
     let entries = [];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
-      if (e.isFile() && /^\.env(\..+)?$/.test(e.name) && !/\.(example|sample|template|dist|defaults)$/.test(e.name)) found.push(path.join(dir, e.name));
+      if ((e.isFile() || e.isSymbolicLink()) && /^\.env(\..+)?$/.test(e.name) && !/\.(example|sample|template|dist|defaults)$/.test(e.name)) found.push(path.join(dir, e.name));
       else if (e.isDirectory() && !e.isSymbolicLink() && !SKIP_DIRS.has(e.name)) {
         if (--budget <= 0) { found.incomplete = true; return; }
         walk(path.join(dir, e.name));
@@ -127,11 +127,14 @@ function envValues(root) {
       // A quoted value ends at its closing quote (a # inside it is part of it); only an unquoted one has comments.
       const raw = m[2].trim();
       const quoted = raw.match(/^(["'])(.*?)\1/);
-      const value = quoted ? quoted[2] : raw.replace(/\s+#.*$/, '');
+      // Unquoted: dotenv ends the value at any #, but a shell keeps `a#b` whole. Both are redacted.
+      const candidates = quoted ? [quoted[2]] : [raw.replace(/\s+#.*$/, ''), raw.replace(/#.*$/, '').trim()];
       const secretKey = SECRET_NAME.test(m[1]);
-      if (value.length < 4 || PLAIN_VALUE.test(value) || (!secretKey && SHORT_NUMBER.test(value))) continue;
-      // Any value of a secret-named key; any other value long enough to be one (`APP_NAME=shop` stays readable).
-      if (secretKey || value.length >= 8) values.add(value);
+      for (const value of candidates) {
+        if (value.length < 4 || PLAIN_VALUE.test(value) || (!secretKey && SHORT_NUMBER.test(value))) continue;
+        // Any value of a secret-named key; any other value long enough to be one (`APP_NAME=shop` stays readable).
+        if (secretKey || value.length >= 8) values.add(value);
+      }
     }
   }
   // Longest first, so a value that contains another is removed whole.

@@ -912,3 +912,38 @@ test('sixth review: an ended "never run" rule stops blocking the first try at on
   assert.doesNotMatch(ctx(after), /release job/, 'not brought up either');
   assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].status, 'ended');
 });
+
+// ---------- seventh review ----------
+
+test('seventh review: an unquoted # with no space before it, and a .env symlink, are still redacted', () => {
+  const p = project({ '.env': 'DB_PASSWORD=orchardcanary#development\n', 'config/settings.txt': 'API_SECRET=linkedSecret42\n' });
+  fs.symlinkSync('config/settings.txt', path.join(p.dir, '.env.local'));
+  add(p, { text: 'Use the local database', why: 'password orchardcanary, key linkedSecret42' });
+  const kept = keptFiles(p);
+  assert.ok(!kept.includes('orchardcanary'));
+  assert.ok(!kept.includes('linkedSecret42'));
+});
+
+test('seventh review: replay keeps no task text when not every .env file could be read', () => {
+  const p = project({ 'package.json': '{}' });
+  add(p, { text: 'Use pnpm, never npm install', why: 'pnpm lockfile', enforce: { commands: ['npm install'] } });
+  // Whichever .env the scan misses, the task text could hold its password: none of it is kept.
+  for (let i = 0; i <= 20000; i++) fs.mkdirSync(path.join(p.dir, 'many', String(i)), { recursive: true });
+  const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-claude.mjs');
+  execFileSync('node', [NSIT, 'replay', 'r1', 'add dayjs with replayPw2024x'], {
+    cwd: p.dir, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: p.dir, NSIT_CLAUDE: fake },
+  });
+  assert.ok(JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].replays.length, 'the verdict is kept');
+  assert.ok(!keptFiles(p).includes('replayPw2024x'));
+});
+
+test('seventh review: an ended rule is retired, not enforced, when broken', () => {
+  const p = project();
+  add(p, { text: 'Use pnpm, not npm', why: 'pnpm lockfile', until: 'file-exists:release.ready' });
+  p.hook('session-start', { source: 'startup' });
+  fs.writeFileSync(path.join(p.dir, 'release.ready'), '');
+  assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npm install' } })), 'deny');
+  const rule = JSON.parse(p.read('.claude/nsit/rules.json')).rules[0];
+  assert.equal(rule.status, 'ended');
+  assert.equal(rule.enforce, undefined);
+});

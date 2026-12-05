@@ -155,14 +155,16 @@ async function main() {
       }
       console.log(`\nVerdict: ${result.verdict}.`);
       // The runs took minutes: save against the store as it is now, not as it was before them.
+      // Not every .env file was read (a huge tree): the task could hold a password redaction misses.
+      const taskText = store.envScanIncomplete(root) ? 'not kept: too many folders to check it for secrets' : store.redact(task, root);
       store.withLock(root, () => {
         const now = store.load(root);
         const kept = store.active(now).find((r) => r.id === id);
         if (!kept) return;
-        kept.replays = [...(kept.replays || []), { date: new Date().toISOString().slice(0, 10), task: store.redact(task, root), changed: result.changed }];
-        store.appendHistory(root, { action: 'replayed', id, task: store.redact(task, root), changed: result.changed, verdict: result.verdict });
+        kept.replays = [...(kept.replays || []), { date: new Date().toISOString().slice(0, 10), task: taskText, changed: result.changed }];
+        store.appendHistory(root, { action: 'replayed', id, task: taskText, changed: result.changed, verdict: result.verdict });
         if (retire && result.changed === false) { // never on an inconclusive replay
-          store.retireRule(root, now, id, `replay showed no difference for "${store.redact(task, root)}"`);
+          store.retireRule(root, now, id, `replay showed no difference for "${taskText}"`);
           console.log(`Retired ${id}: it made no difference.`);
         }
         store.save(root, now);

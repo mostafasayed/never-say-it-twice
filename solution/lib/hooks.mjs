@@ -334,7 +334,7 @@ export function preTool(input, root) {
     for (const r of rules.filter((x) => !x.enforce && !x.autoLearned && seenBefore(x))) {
       if (!commandHere(r, command, cwdRel)) continue;
       const banned = bannedCommands(r.text).filter((c) => commandMatches(command, [c]));
-      if (!banned.length) continue;
+      if (!banned.length || endsNow(r)) continue;
       r.enforce = { commands: banned, paths: [] };
       save(root, store);
       renderViews(root, store);

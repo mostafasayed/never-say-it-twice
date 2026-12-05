@@ -410,8 +410,9 @@ function parts(segment) {
   }
   // `git push -f` and `--force-with-lease` are force pushes to a rule about `git push --force`; a rule naming the flag
   // alone ("use `--force-with-lease`, never `--force`") sees only the flags as written.
+  if (pos[0] === 'git' && pos[1] === 'push' && flags.has('-f')) flags.add('--force'); // the same flag, short
   const rawFlags = new Set(flags);
-  if (pos[0] === 'git' && pos[1] === 'push' && (flags.has('-f') || flags.has('--force-with-lease'))) flags.add('--force');
+  if (pos[0] === 'git' && pos[1] === 'push' && flags.has('--force-with-lease')) flags.add('--force');
   return { pos, flags, rawFlags };
 }
 

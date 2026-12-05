@@ -291,7 +291,10 @@ function namesDir(command, dir) {
 function commandHere(rule, command, cwdRel) {
   const dirs = rule.scope.paths.map((g) => g.split(/[*?{[]/)[0].replace(/\/+$/, '')).filter(Boolean);
   if (!rule.scope.paths.length || dirs.length < rule.scope.paths.length) return true;
-  return dirs.some((d) => cwdRel === d || cwdRel.startsWith(`${d}/`) || namesDir(command, d));
+  // Where the command runs: the session's folder, or the one a leading `cd` moves to (quoted too: `cd "Mobile App" && …`).
+  const cd = leadingCd(command);
+  const at = cd ? path.posix.normalize(path.posix.join(cwdRel || '.', cd.replace(/\\/g, '/'))).replace(/^\.\/?|\/$/g, '') : cwdRel;
+  return dirs.some((d) => [cwdRel, at].some((w) => w === d || w.startsWith(`${d}/`)) || namesDir(command, d));
 }
 
 // "Never …", "Don't …": a rule that forbids, as opposed to one that says what to do first.
@@ -429,7 +432,10 @@ export function preTool(input, root) {
   // try in a session and say why. A second try goes through (the environment may be fixed, or the rule followed).
   // (Lessons like "migrate before seeding" are only brought up, in step 3: they may already be followed.)
   const session = loadSession(input.session_id, root);
-  if (command !== null && !store.corrupt) {
+  // `npm --version` asks about a tool: never stopped or escalated, unless a rule names exactly that call.
+  const informational = command !== null && commandSegments(command).every((s) => ASKS_ABOUT.test(s) &&
+    !rules.some((r) => r.scope.commands.some((c) => c.trim().replace(/\s+/g, ' ') === s)));
+  if (command !== null && !store.corrupt && !informational) {
     // Stopped once in an earlier session and run again anyway, now again after this session's stop: reminding
     // does not work, so the command the rule names is blocked from now on. Only a command the rule bans whole
     // ("Never run `npm install`"), not one it limits ("Don't use npm for installs").
@@ -446,7 +452,7 @@ export function preTool(input, root) {
       return deny(`Blocked by never-say-it-twice: the project rule "${again.text}" (${again.id}) was already stopped in an earlier session and is being broken again, so it is now enforced: ${again.enforce.commands.map((c) => `\`${c}\``).join(', ')} is blocked every time. Why: ${again.why.replace(/[.\s]+$/, '')}. From: ${again.who}, ${again.when}. Do it the way the rule says, and tell the person in one line that ${again.id} is now enforced.`);
     }
   }
-  if (command !== null) {
+  if (command !== null && !informational) {
     // Not a task rule (keywords): this call may be outside that task.
     const stop = rules.find((r) => !r.enforce && r.scope.commands.length && !r.scope.keywords.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
       // A command the text recommends is never stopped, nor one it only qualifies ("never push to main with `git push`").

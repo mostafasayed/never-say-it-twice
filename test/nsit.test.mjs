@@ -1702,3 +1702,21 @@ test('post-Fable: prose passwords, leading conditions, unnamed commands, quoted 
   assert.notEqual(run('npm --version'), 'deny');
   assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[1].enforce, undefined, 'the CI-only rule was not escalated');
 });
+
+test('post-Fable: quoted prose passwords with spaces, quoted cd for command rules, git push -f, informational calls never escalate', () => {
+  const p = project({ 'Mobile App/package.json': '{}', 'CLAUDE.md': '- Use `--force-with-lease`, never `--force`\n' });
+  add(p, { text: 'Use the CI login', why: 'password = "correct horse battery staple"; pin: 4821' });
+  const kept = keptFiles(p);
+  assert.ok(!kept.includes('horse battery') && !kept.includes('4821'));
+  add(p, { text: 'Never run npm install in the app', why: 'pnpm', scope: { paths: ['Mobile App/**'] }, enforce: { commands: ['npm install'] } });
+  add(p, { text: 'Never use npm', why: 'pnpm only', scope: { commands: ['npm'] } });
+  const run = (sid, command) => decision(p.hook('pre-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command } }));
+  assert.equal(run(`sb-a-${RUN}`, 'cd "Mobile App" && npm install'), 'deny');
+  assert.equal(run(`sb-a-${RUN}`, 'git push -f origin feature/cart'), 'deny');
+  for (const sid of [`sb-b-${RUN}`, `sb-c-${RUN}`]) {
+    p.hook('session-start', { source: 'startup' });
+    assert.notEqual(run(sid, 'npm --version'), 'deny');
+    run(sid, 'npm --version');
+  }
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules[2].enforce, undefined);
+});

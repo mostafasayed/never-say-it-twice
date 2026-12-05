@@ -1547,3 +1547,21 @@ test('post-Fable: a stored rule naming a package folder looks up its scripts the
   add(p, { text: 'Run `pnpm dev` in `apps/web`', why: 'the app lives there' });
   assert.doesNotMatch(p.run(['check']), /stale/);
 });
+
+test('post-Fable: backslashes kept, reversed package managers, test output, task rules, help calls and -v', () => {
+  const p = project({ '.envrc': 'export DB_PASSWORD="maple\\leaf92"\n', 'package.json': '{"scripts":{"test":"jest"}}' });
+  add(p, { text: 'Use the staging DB', why: 'the password is maple\\leaf92' });
+  assert.ok(!keptFiles(p).includes('maple\\leaf92'));
+  add(p, { text: 'Never run pnpm install; use npm install', why: 'npm lockfile', scope: { commands: ['pnpm install', 'npm install'] } });
+  add(p, { text: 'Never run prisma migrate reset', why: 'release data', scope: { commands: ['prisma migrate reset'], keywords: ['release'] } });
+  add(p, { text: 'Run tests through tox', why: 'env matrix', enforce: { commands: ['pytest'] } });
+  const run = (sid, command) => decision(p.hook('pre-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command } }));
+  for (const sid of [`sr-a-${RUN}`, `sr-b-${RUN}`]) {
+    p.hook('session-start', { source: 'startup' });
+    assert.notEqual(run(sid, 'npm install'), 'deny');
+    assert.notEqual(run(sid, 'npx prisma migrate reset'), 'deny');
+    assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm test' }, error: 'Expected: "unknown command"\nTest Suites: 1 failed' }), null);
+  }
+  assert.notEqual(run(`sr-c-${RUN}`, 'npm test'), 'deny');
+  assert.equal(run(`sr-c-${RUN}`, 'pytest -v'), 'deny');
+});

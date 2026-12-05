@@ -98,7 +98,9 @@ export function untilMet(root, until) {
     case 'branch-merged': {
       // Not seen yet: only a merge commit naming it counts (made, merged and deleted between two sessions).
       const base = until.base || defaultBranch(root);
-      const merged = until.pending ? Boolean(base && namedMerge(root, v, base, until.baseAtCreation)) : branchMerged(root, v, until);
+      const named = () => (base && namedMerge(root, v, base, until.baseAtCreation)) ||
+        (until.upstreamAtCreation && git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], root) && namedMerge(root, v, `origin/${base}`, until.upstreamAtCreation));
+      const merged = until.pending ? Boolean(named()) : branchMerged(root, v, until);
       return merged ? `branch \`${v}\` was merged` : null;
     }
     default: return null;

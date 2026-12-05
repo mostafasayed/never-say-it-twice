@@ -154,7 +154,8 @@ function envValues(root) {
       // Unquoted: dotenv ends the value at any #, but a shell keeps `a#b` whole. Both are redacted.
       // A quote that doesn't close on this line opens a value over several lines: its first line is still a value.
       const bare = raw.replace(/^["'`]/, '');
-      const candidates = quoted ? [quoted[2]] : [bare.replace(/\s+#.*$/, ''), bare.replace(/#.*$/, '').trim()];
+      // Both readings of a double-quoted value: unescaped, and as written (a shell keeps `\l` in "maple\leaf").
+      const candidates = quoted ? [...new Set([quoted[2], dq ? dq[1] : quoted[2]])] : [bare.replace(/\s+#.*$/, ''), bare.replace(/#.*$/, '').trim()];
       // The rest of a value over several lines (a quote not closed on its own line): every line of it.
       const open = !quoted && raw.match(/^(["'`])/)?.[1];
       for (let j = i + 1; open && j < lines.length; j++) {

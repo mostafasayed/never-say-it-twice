@@ -295,7 +295,7 @@ function commandHere(rule, command, cwdRel) {
 function namedIn(rule, c) {
   const lower = rule.text.toLowerCase().replace(/`/g, '');
   const cmd = c.toLowerCase().replace(/\$$/, '');
-  const at = lower.indexOf(cmd);
+  const at = lower.search(new RegExp(`(?<![\\w-])${cmd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`)); // `npm install` is not inside `pnpm install`
   if (at < 0) return null;
   const start = Math.max(0, ...[...lower.slice(0, at).matchAll(/[,;.:!?()—–]/g)].map((m) => m.index + 1));
   return { before: lower.slice(start, at), after: lower.slice(at + cmd.length).split(/[,;.:!?()—–]/)[0] };
@@ -312,7 +312,8 @@ function bannedWhole(rule, command) {
 
 // `npm --version`, `npm help`: asking about a tool, not using it. Never blocked or escalated.
 // A bare `help` word only for tools where it is informational (`make version` is a project target).
-const ASKS_ABOUT = /^\S+\s+(-v|-h|--version|--help)\s*$|^(npm|pnpm|yarn|bun|node|git|docker|go|cargo)\s+help\s*$/;
+// `-v`/`-h` only for tools where they print the version or help (`pytest -v` runs the suite).
+const ASKS_ABOUT = /^\S+\s+(--version|--help)\s*$|^(npm|pnpm|yarn|bun|node|deno|git|docker)\s+(-v|-h|help)\s*$/;
 
 // The package a learned lesson is about: its folder, or '' for the project root (not every package under it).
 const lessonDir = (r) => (r.scope.paths[0] || '').replace(/\/\*\*$/, '');
@@ -414,7 +415,7 @@ export function preTool(input, root) {
     // Stopped once in an earlier session and run again anyway, now again after this session's stop: reminding
     // does not work, so the command the rule names is blocked from now on. Only a command the rule bans whole
     // ("Never run `npm install`"), not one it limits ("Don't use npm for installs").
-    const again = rules.find((r) => !r.enforce && !r.autoLearned && r.scope.commands.length && PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text) &&
+    const again = rules.find((r) => !r.enforce && !r.autoLearned && r.scope.commands.length && !r.scope.keywords.length && PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text) &&
       (session.lessonsShown || []).includes(r.id) && (state.usage[r.id]?.stoppedIn ?? state.sessions) < state.sessions &&
       bannedWhole(r, command).length && appliesHere(r, root, input, command, cwdRel) && !endsNow(r));
     if (again) {
@@ -428,7 +429,8 @@ export function preTool(input, root) {
     }
   }
   if (command !== null) {
-    const stop = rules.find((r) => !r.enforce && r.scope.commands.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
+    // Not a task rule (keywords): this call may be outside that task.
+    const stop = rules.find((r) => !r.enforce && r.scope.commands.length && !r.scope.keywords.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
       r.scope.commands.some((c) => commandMatches(command, [c]) && (r.autoLearned || !recommends(r, c))) && appliesHere(r, root, input, command, cwdRel) &&
       !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
     if (stop) {
@@ -521,10 +523,11 @@ const GIT_STATE_CHANGE = /\b(git\s+(merge|pull|fetch|tag|checkout|switch|rebase|
 // First match wins, so the code's own state (failing tests, type errors, lint) is checked before the setup kinds:
 // a test that prints "Cannot find module './cart'" is a failing test, not a missing module in the project.
 const FAILURE_KINDS = [
-  ['command not found', /command not found|is not recognized as|\bsh: \d+: \S+: not found|no such command|unknown command/i],
+  // The shell saying it has no such program (`sh: eslint: command not found`), before anything a test could print.
+  ['command not found', /^(?:\S*sh: (?:line )?(?:\d+: )?)?(?:command not found: \S+|\S+: command not found|\S+: not found)\s*$|is not recognized as an internal or external command/im],
   ['tests failed', /\d+ (failed|failing)|tests? failed|\bFAIL\b|Test Suites?:/],
   ['type error', /error TS\d+|type error|is not assignable/i],
-  ['lint failed', /\d+ problems?|lint(ing)? (error|failed)|eslint/i],
+  ['lint failed', /\d+ problems?|lint(ing)? (error|failed)/i],
   // A relative import that doesn't resolve (`./cart`) is the code's state; a missing package (`dotenv`) is setup.
   ['import error', /cannot find module ['"]\.{0,2}\/|can't resolve|could not resolve ['"]\.{0,2}\/|failed to compile|build failed/i],
   ['auth', /\b(401|403)\b|unauthori[sz]ed|forbidden|authentication|not logged in|login required|permission denied \(publickey\)|invalid (api )?(key|token|credentials)|expired token/i],
@@ -532,6 +535,7 @@ const FAILURE_KINDS = [
   ['timeout', /timed? ?out|ETIMEDOUT|deadline exceeded/i],
   ['killed', /\bkilled\b|SIGKILL|SIGTERM|SIGINT|exit code (130|137|143)\b|interrupted/i],
   ['missing script', /missing script|no script named|script .* not found|unknown script|command ".*" not found/i],
+  ['command not found', /command not found|no such command|unknown command/i],
   ['module not found', /cannot find module|module not found|modulenotfounderror|no module named|cannot find package|could not resolve/i],
   ['missing file', /no such file or directory|ENOENT|file not found|cannot open file/i],
   ['database', /relation .* does not exist|no such table|migration|database .* does not exist|P\d{4}\b/i],
@@ -704,7 +708,8 @@ export function postTool(input, root) {
   // Only when the exit status is that command's: alone, or in an && chain (not `npm start; echo done`, not `|| true`).
   const store = load(root);
   const lessons = store.corrupt ? [] : active(store).filter((r) => r.autoLearned);
-  if (lessons.length && !/[;|\n]/.test(command)) {
+  // Not a help or version call (`npm start --help`), and not a background job that has only just started.
+  if (lessons.length && !/[;|\n]/.test(command) && !/\s(--help|-h|--version)\b/.test(command) && !input.tool_input?.run_in_background) {
     const worked = mainCommand(command, root, { failed: true });
     const fixed = worked && lessons.filter((r) => commandMatches(worked, r.scope.commands) && appliesHere(r, root, input, command, ''));
     for (const r of fixed || []) retireRule(root, store, r.id, `\`${worked}\` worked again`, 'ended');

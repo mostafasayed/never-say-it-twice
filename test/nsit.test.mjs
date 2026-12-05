@@ -1279,3 +1279,48 @@ test('fourteenth review: a lesson about a missing script is not stale; a masked 
   p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm run build' }, error: 'npm error Missing script: "build"' });
   assert.equal(p.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm run compile || true' } }), null);
 });
+
+// ---------- fifteenth review ----------
+
+test('fifteenth review: local main catching up to origin/main does not end a fresh branch freeze', () => {
+  const p = project({ 'src/checkout.js': 'x' });
+  const remote = fs.mkdtempSync(path.join(os.tmpdir(), 'nsit-remote-'));
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  p.sh('remote', 'add', 'origin', remote);
+  p.sh('push', '-q', 'origin', 'main');
+  p.sh('checkout', '-qb', 'tmp');
+  fs.writeFileSync(path.join(p.dir, 'README.md'), 'ahead');
+  p.sh('add', '-A');
+  p.sh('commit', '-qm', 'ahead');
+  p.sh('push', '-q', 'origin', 'tmp:main');
+  p.sh('fetch', '-q', 'origin');
+  p.sh('checkout', '-qb', 'redesign', 'origin/main');
+  p.sh('checkout', '-q', 'main');
+  add(p, { text: 'Leave the checkout page alone', why: 'redesign', scope: { paths: ['src/checkout.js'] }, until: 'branch-merged:redesign' });
+  p.sh('merge', '-q', '--ff-only', 'origin/main');
+  assert.doesNotMatch(p.hook('session-start', { source: 'startup' }).systemMessage, /ended/);
+});
+
+test('fifteenth review: moving or deleting a folder that holds a protected one is blocked; rg -- --flag is not', () => {
+  const p = project({ 'src/checkout/page.js': 'x', 'CLAUDE.md': '- Never use `--no-verify`\n' });
+  add(p, { text: 'Leave the checkout folder alone', why: 'redesign', scope: { paths: ['src/checkout/**'] }, enforce: true });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  assert.equal(bash('git mv src/checkout src/payment'), 'deny');
+  assert.equal(bash('rm -rf src'), 'deny');
+  assert.notEqual(bash('mkdir -p src/other'), 'deny');
+  assert.notEqual(bash('rg -- --no-verify'), 'deny');
+  assert.equal(bash('git commit --no-verify -m x'), 'deny');
+});
+
+test('fifteenth review: a rule for a planned folder notices when that folder later moves', () => {
+  const p = project({ 'src/app.js': 'x' });
+  add(p, { text: 'Keep payment code framework-free', why: 'shared with the mobile app', scope: { paths: ['src/payments/**'] } });
+  fs.mkdirSync(path.join(p.dir, 'src/payments'), { recursive: true });
+  fs.writeFileSync(path.join(p.dir, 'src/payments/card.js'), 'x');
+  p.sh('add', '-A');
+  p.sh('commit', '-qm', 'payments');
+  p.hook('session-start', { source: 'startup' });
+  p.sh('mv', 'src/payments', 'src/billing');
+  p.sh('commit', '-qm', 'move');
+  assert.match(ctx(p.hook('session-start', { source: 'startup' })), /src\/payments\/\*\*` matches no file/);
+});

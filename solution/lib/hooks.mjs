@@ -78,6 +78,14 @@ export function refresh(root) {
     if (rule.until) delete rule.until.lastTip;
     if (why) ended.push(retireRule(root, store, rule.id, `its end condition was met: ${why}`, 'ended'));
   }
+  // A folder for work not started yet (`src/payments/**`) is watched once files appear in it, so a later move is noticed.
+  const files = (git(['ls-files', '--cached', '--others', '--exclude-standard'], root) || '').split('\n').filter(Boolean);
+  let seenChanged = false;
+  for (const rule of active(store).filter((r) => r.seenPaths)) {
+    const globs = [...new Set([...rule.scope.paths, ...(rule.enforce?.paths || []), ...(rule.check?.paths || [])])];
+    const now = globs.filter((g) => !rule.seenPaths.includes(g) && files.some((f) => pathMatches(f, [g])));
+    if (now.length) { rule.seenPaths.push(...now); seenChanged = true; }
+  }
   const staleChanges = staleRules(root, store);
   for (const { rule, reason } of staleChanges) {
     // The reason names paths from the tree (where a file moved to): redacted like everything else that is kept.
@@ -86,7 +94,7 @@ export function refresh(root) {
     else delete rule.stale;
   }
   if (state.tips) saveState(root, state);
-  if (ended.length || staleChanges.length) save(root, store);
+  if (ended.length || staleChanges.length || seenChanged) save(root, store);
   if (store.rules.length) renderViews(root, store);
   return { store, ended, stale: active(store).filter((r) => r.stale) };
 }
@@ -280,6 +288,10 @@ export function preTool(input, root) {
   if (command === null && !file) return null;
   // The files this call changes: the one being edited, or what a shell command writes, moves or deletes.
   const touched = command !== null ? shellTargets(command, root, input.cwd) : [file];
+  // `rm -rf src` or `git mv src/checkout src/payment` moves everything under it: a protected folder inside counts.
+  const movesFolders = command !== null && commandSegments(command).some((s) => /^(rm|rmdir|mv|git (rm|mv))\s/.test(s));
+  const hitsPath = (f, patterns) => pathMatches(f, patterns) ||
+    (movesFolders && patterns.some((p) => p.replace(/^\.\//, '').split(/[*?{[]/)[0].startsWith(`${f}/`)));
   const cwdRel = relativePath(root, input.cwd || root) || '';
 
   const store = load(root);
@@ -298,7 +310,7 @@ export function preTool(input, root) {
     const allowed = r.enforce.unless && (command !== null ? !segs.some(forbiddenSeg) && commandMatches(command, r.enforce.unless) : pathMatches(file, r.enforce.unless));
     if (allowed) continue;
     const hit = (command !== null && segs.some(forbiddenSeg) && commandHere(r, command, cwdRel)) ||
-      touched.find((f) => pathMatches(f, r.enforce.paths));
+      touched.find((f) => hitsPath(f, r.enforce.paths));
     if (!hit || endsNow(r)) continue;
     const n = bump(r.id);
     markUsed(state, [r], 'blocked');
@@ -372,7 +384,7 @@ export function preTool(input, root) {
     const here = !p.dir || cwdRel === p.dir || cwdRel.startsWith(`${p.dir}/`) || namesDir(command || '', p.dir);
     const hit = p.kind === 'command'
       ? (command !== null && here && commandMatches(command, [p.pattern]))
-      : touched.some((f) => pathMatches(f, [p.pattern]) && (!p.onlyPaths?.length || pathMatches(f, p.onlyPaths)));
+      : touched.some((f) => hitsPath(f, [p.pattern]) && (!p.onlyPaths?.length || hitsPath(f, p.onlyPaths)));
     if (!hit) continue;
     if (p.ruleId) { const r = rules.find((x) => x.id === p.ruleId); if (!r || endsNow(r)) continue; }
     if (p.conditional) {

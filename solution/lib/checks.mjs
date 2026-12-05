@@ -33,11 +33,13 @@ function branchMerged(root, branch, opts = {}) {
   // The fetched copy too: a PR merged on the remote counts once fetched, though local main is behind (no network call).
   // Measured from where that copy was when the rule was made (it may have been ahead of local main then).
   const upstream = !opts.base && opts.upstreamAtCreation && git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], root);
-  return mergedInto(root, branch, base, opts) ||
-    Boolean(upstream && mergedInto(root, branch, `origin/${base}`, { ...opts, baseAtCreation: opts.upstreamAtCreation }));
+  // A tip already in either copy when the rule was made (a fresh branch) is not "merged" when local main catches up.
+  const baselines = [opts.baseAtCreation, opts.upstreamAtCreation].filter(Boolean);
+  return mergedInto(root, branch, base, { ...opts, baselines }) ||
+    Boolean(upstream && mergedInto(root, branch, `origin/${base}`, { ...opts, baselines, baseAtCreation: opts.upstreamAtCreation }));
 }
 
-function mergedInto(root, branch, base, { baseAtCreation, tipAtCreation, lastTip }) {
+function mergedInto(root, branch, base, { baseAtCreation, tipAtCreation, lastTip, baselines = [] }) {
   const escaped = branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const range = baseAtCreation ? `${baseAtCreation}..${base}` : base;
   const merges = git(['log', range, '--merges', '--format=%s', '-n', '500'], root) || '';
@@ -45,7 +47,7 @@ function mergedInto(root, branch, base, { baseAtCreation, tipAtCreation, lastTip
   const tips = [branch, `origin/${branch}`].map((ref) => git(['rev-parse', '--verify', '--quiet', ref], root)).filter(Boolean);
   // Deleted after a merge: what it last pointed at (seen at an earlier check), or when the rule was made.
   if (!tips.length) tips.push(...[lastTip, tipAtCreation].filter(Boolean));
-  const newSince = (sha) => !baseAtCreation || git(['merge-base', '--is-ancestor', sha, baseAtCreation], root) === null;
+  const newSince = (sha) => baselines.every((b) => git(['merge-base', '--is-ancestor', sha, b], root) === null);
   for (const tip of tips) {
     if (git(['merge-base', '--is-ancestor', tip, base], root) !== null) {
       // Contained now. A branch already contained when the rule was made (fresh, no commits) is not "merged".
@@ -366,6 +368,7 @@ function parts(segment) {
     const w = words[i];
     // `2>&1`, `> out.txt`, `>>log`: where output goes, not part of the command.
     if (/^(\d?>{1,2}|&>|<)/.test(w)) { if (/^(\d?>{1,2}|&>|<)$/.test(w)) i++; continue; }
+    if (w === '--') { pos.push(...words.slice(i + 1).filter((x) => !/^(\d?>{1,2}|&>|<)/.test(x))); break; } // `rg -- --no-verify`: operands, not flags
     if (!w.startsWith('-')) { pos.push(w); continue; }
     const flag = w.split('=')[0];
     if (/^-[A-Za-z]{2,}$/.test(flag)) for (const c of flag.slice(1)) flags.add(`-${c}`); // -rf = -r -f

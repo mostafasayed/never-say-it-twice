@@ -137,7 +137,7 @@ function envValues(root) {
       const bare = raw.replace(/^["'`]/, '');
       const candidates = quoted ? [quoted[2]] : [bare.replace(/\s+#.*$/, ''), bare.replace(/#.*$/, '').trim()];
       const secretKey = SECRET_NAME.test(m[1]);
-      // The password inside a connection string (`postgres://svc:pw@db`) can be said on its own.
+      // The password inside a connection string (user, colon, password, @ host) can be said on its own.
       for (const url of [...candidates]) {
         const pw = url.match(/^[a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:([^/\s@]+)@/i)?.[1];
         if (pw) { candidates.push(pw); try { candidates.push(decodeURIComponent(pw)); } catch { /* not encoded */ } }

@@ -368,7 +368,11 @@ function parts(segment) {
     const w = words[i];
     // `2>&1`, `> out.txt`, `>>log`: where output goes, not part of the command.
     if (/^(\d?>{1,2}|&>|<)/.test(w)) { if (/^(\d?>{1,2}|&>|<)$/.test(w)) i++; continue; }
-    if (w === '--') { pos.push(...words.slice(i + 1).filter((x) => !/^(\d?>{1,2}|&>|<)/.test(x))); break; } // `rg -- --no-verify`: operands, not flags
+    if (w === '--') {
+      if (/^(npm|pnpm|yarn|bun)$/.test(pos[0])) continue; // `npm run e2e -- --grep x` passes the flags on to the script
+      pos.push(...words.slice(i + 1).filter((x) => !/^(\d?>{1,2}|&>|<)/.test(x))); // `rg -- --no-verify`: operands, not flags
+      break;
+    }
     if (!w.startsWith('-')) { pos.push(w); continue; }
     const flag = w.split('=')[0];
     if (/^-[A-Za-z]{2,}$/.test(flag)) for (const c of flag.slice(1)) flags.add(`-${c}`); // -rf = -r -f
@@ -414,6 +418,21 @@ export function bashWriteTargets(command) {
     else if (pos[0] === 'git' && ['rm', 'mv', 'checkout', 'restore'].includes(pos[1])) out.push(...args.slice(1));
   }
   return [...new Set(out.map(unquote).filter((t) => t && !/^\/dev\//.test(t) && !/^[$&]/.test(t)))];
+}
+
+// What a shell command moves away or deletes, whole folders included: the sources of `mv` and `git mv`, the
+// operands of `rm`, `rmdir` and `git rm`. Not a destination: `mv helpers.ts src/` doesn't move `src/`.
+export function bashRemovedSources(command) {
+  const out = [];
+  for (const seg of commandSegments(command)) {
+    const { pos } = parts(seg);
+    const git = pos[0] === 'git';
+    const op = git ? pos[1] : pos[0];
+    const args = pos.slice(git ? 2 : 1).filter((a) => a !== "''" && a !== '""');
+    if (['rm', 'rmdir'].includes(op) && (!git || op === 'rm')) out.push(...args);
+    else if (op === 'mv') out.push(...args.slice(0, -1));
+  }
+  return out;
 }
 
 // "Never run `npm install`", "Use `pnpm`, not `npm`", "Don't edit `src/gen/`": written rules that forbid

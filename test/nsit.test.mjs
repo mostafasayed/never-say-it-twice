@@ -1324,3 +1324,34 @@ test('fifteenth review: a rule for a planned folder notices when that folder lat
   p.sh('commit', '-qm', 'move');
   assert.match(ctx(p.hook('session-start', { source: 'startup' })), /src\/payments\/\*\*` matches no file/);
 });
+
+// ---------- sixteenth review ----------
+
+test('sixteenth review: moving a file next to a protected folder is fine; into it is not', () => {
+  const p = project({ 'src/checkout/page.js': 'x', 'helpers.ts': 'x' });
+  add(p, { text: 'Leave the checkout folder alone', why: 'redesign', scope: { paths: ['src/checkout/**'] }, enforce: true });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  assert.notEqual(bash('mv helpers.ts src/'), 'deny');
+  assert.equal(bash('mv helpers.ts src/checkout/'), 'deny');
+});
+
+test('sixteenth review: flags passed on after -- still match an allowed form', () => {
+  const p = project();
+  add(p, { text: 'Never run the whole e2e suite', why: 'an hour', enforce: { commands: ['npm run e2e'], unless: ['npm run e2e --grep'] } });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  assert.notEqual(bash('npm run e2e -- --grep smoke'), 'deny');
+  assert.equal(bash('npm run e2e'), 'deny');
+});
+
+test('sixteenth review: a plugin path with a space is quoted in the commands Claude is shown', () => {
+  const p = project();
+  const out = execFileSync('node', [NSIT, 'hook', 'session-start'], {
+    cwd: p.dir, encoding: 'utf8', input: JSON.stringify({ cwd: p.dir, source: 'startup' }),
+    env: { ...process.env, CLAUDE_PROJECT_DIR: p.dir, CLAUDE_PLUGIN_ROOT: '/Users/sam/Work Projects/nsit' },
+  });
+  assert.match(ctx(JSON.parse(out)), /"\/Users\/sam\/Work Projects\/nsit\/bin\/nsit" add <<'EOF'/);
+  process.env.CLAUDE_PLUGIN_ROOT = '/Users/sam/Work Projects/nsit';
+  const ok = isOwnCommand(`"/Users/sam/Work Projects/nsit/bin/nsit" add <<'EOF'\n{"text":"x"}\nEOF`);
+  delete process.env.CLAUDE_PLUGIN_ROOT;
+  assert.equal(ok, true, 'and still runs without a permission prompt');
+});

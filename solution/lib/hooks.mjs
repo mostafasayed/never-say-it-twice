@@ -8,13 +8,15 @@ import {
   appendHistory, bannedCommands, envScanIncomplete,
 } from './store.mjs';
 import {
-  untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, CONDITIONAL,
+  untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, bashRemovedSources, CONDITIONAL,
 } from './checks.mjs';
 
 // A scoped rule that hasn't come up in this many sessions is offered for retirement.
 export const UNUSED_AFTER_SESSIONS = 20;
 
-const NSIT = process.env.CLAUDE_PLUGIN_ROOT ? path.join(process.env.CLAUDE_PLUGIN_ROOT, 'bin', 'nsit') : 'nsit';
+// Quoted when the plugin's path has a space (`/Users/sam/Work Projects/…`), so the commands Claude is shown run as written.
+const NSIT_PATH = process.env.CLAUDE_PLUGIN_ROOT ? path.join(process.env.CLAUDE_PLUGIN_ROOT, 'bin', 'nsit') : 'nsit';
+const NSIT = /\s/.test(NSIT_PATH) ? `"${NSIT_PATH}"` : NSIT_PATH;
 
 // ---------- per-session scratch state (not kept between sessions) ----------
 
@@ -248,10 +250,10 @@ function relativePath(root, file) {
 }
 
 // Where a shell command writes, as paths relative to the project (`cd web && rm -rf dist` -> web/dist).
-function shellTargets(command, root, cwd) {
+function shellTargets(command, root, cwd, find = bashWriteTargets) {
   const cd = command.match(/^\s*cd\s+([^\s;&|]+)\s*&&/);
   const base = path.resolve(cwd || root, cd ? cd[1] : '.');
-  return bashWriteTargets(command).map((t) => relativePath(root, path.resolve(base, t))).filter(Boolean);
+  return find(command).map((t) => relativePath(root, path.resolve(base, t))).filter(Boolean);
 }
 
 // The command works in that folder: `cd packages/web && …`, `npm --prefix packages/web …`, `-C packages/web`.
@@ -288,10 +290,12 @@ export function preTool(input, root) {
   if (command === null && !file) return null;
   // The files this call changes: the one being edited, or what a shell command writes, moves or deletes.
   const touched = command !== null ? shellTargets(command, root, input.cwd) : [file];
-  // `rm -rf src` or `git mv src/checkout src/payment` moves everything under it: a protected folder inside counts.
-  const movesFolders = command !== null && commandSegments(command).some((s) => /^(rm|rmdir|mv|git (rm|mv))\s/.test(s));
-  const hitsPath = (f, patterns) => pathMatches(f, patterns) ||
-    (movesFolders && patterns.some((p) => p.replace(/^\.\//, '').split(/[*?{[]/)[0].startsWith(`${f}/`)));
+  // `rm -rf src` or `git mv src/checkout src/payment` takes everything under it along: a protected folder inside counts.
+  // A folder written into (`mv x src/checkout/`) counts as a file in it.
+  const moved = new Set(command !== null ? shellTargets(command, root, input.cwd, bashRemovedSources) : []);
+  const isDir = (f) => { try { return fs.statSync(path.join(root, f)).isDirectory(); } catch { return false; } };
+  const hitsPath = (f, patterns) => pathMatches(f, patterns) || (command !== null && isDir(f) && pathMatches(`${f}/x`, patterns)) ||
+    (moved.has(f) && patterns.some((p) => p.replace(/^\.\//, '').split(/[*?{[]/)[0].startsWith(`${f}/`)));
   const cwdRel = relativePath(root, input.cwd || root) || '';
 
   const store = load(root);

@@ -15,7 +15,7 @@ In Claude Code:
 
 On Claude Code 2.1.275 or newer this also works as one line: `/plugin install never-say-it-twice --marketplace mostafasayed/never-say-it-twice`.
 
-Requires Node.js 18 or newer on `PATH` (the hooks are Node scripts; the tests pass on Node 20.9, 20.11, 22 and 24). If Node is missing, the plugin says so at session start and stays off.
+Requires Node.js 18 or newer on `PATH` (the hooks are Node scripts; the tests pass on Node 18.20, 20.9, 20.11, 22 and 24). If Node is missing, the plugin says so at session start and stays off.
 
 ## What it writes, and where
 

@@ -450,6 +450,14 @@ export function stances(text, extra = new Set()) {
   return out;
 }
 
+// The commands a rule bans outright: `Use pnpm, not npm` -> ['npm']. A tool the rule only limits
+// ("never run npm audit fix", "not npm for installs") is not banned whole, so it is left out.
+export function bannedCommands(text, extra) {
+  const avoided = [...stances(text, extra)].filter(([, side]) => side < 0).map(([t]) => t);
+  const clauses = String(text).split(/[,;.!?()—–]|\s-\s|\bbut\b/i).map((c) => c.toLowerCase().replace(/`/g, '').trim());
+  return avoided.filter((t) => clauses.some((c) => c === t || c.endsWith(` ${t}`)));
+}
+
 // How two instructions relate: they take opposite sides on something, or the same side on everything they share.
 // `loose`: one saying all the other says on the same side counts as the same ("Always use pnpm" and
 // "Use pnpm, not npm"): for a note to Claude when adding, not for a cleanup finding.

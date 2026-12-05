@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   load, save, renderViews, retireRule, addRule, active, loadState, saveState, redact, isProjectWide, renderRule, forbidden, similarity, git,
+  appendHistory, bannedCommands,
 } from './store.mjs';
 import {
   untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, CONDITIONAL,
@@ -33,6 +34,7 @@ function markUsed(state, rules, kind) {
   for (const r of rules) {
     const u = (state.usage[r.id] ||= { shown: 0, blocked: 0 });
     u[kind] += 1;
+    if (kind === 'shown') u.firstShown ??= state.sessions;
     u.lastSession = state.sessions;
   }
 }
@@ -302,6 +304,25 @@ export function preTool(input, root) {
       return deny(stop.autoLearned
         ? `Stopped by never-say-it-twice before it fails again: lesson ${stop.id} says "${stop.text}". Why: ${stop.why}. Do it the way the lesson says. If you have reason to think the command works now, run it again: it won't be stopped a second time this session.`
         : `Stopped by never-say-it-twice: the project rule "${stop.text}" (${stop.id}) is about this command. Why: ${stop.why.replace(/[.\s]+$/, '')}. From: ${stop.who}, ${stop.when}. If this call breaks it, do it the way the rule says. If it already follows the rule, run it again: it won't be stopped a second time this session.`);
+    }
+  }
+
+  // 1d. A rule the person gave in an earlier session, broken anyway: reminding did not work, so it is
+  // enforced from now on. Only for a tool the rule bans outright ("Use pnpm, not npm"), never one it limits.
+  if (command !== null && !store.corrupt) {
+    const seenBefore = (r) => (isProjectWide(r)
+      ? (r.createdSession ?? 0) < state.sessions
+      : (state.usage[r.id]?.firstShown ?? state.usage[r.id]?.lastSession ?? state.sessions) < state.sessions);
+    for (const r of rules.filter((x) => !x.enforce && !x.autoLearned && seenBefore(x))) {
+      const banned = bannedCommands(r.text).filter((c) => commandMatches(command, [c]));
+      if (!banned.length) continue;
+      r.enforce = { commands: banned, paths: [] };
+      save(root, store);
+      renderViews(root, store);
+      appendHistory(root, { action: 'escalated', id: r.id, enforce: banned, reason: 'broken after it was given in an earlier session' });
+      markUsed(state, [r], 'blocked');
+      saveState(root, state);
+      return deny(`Blocked by never-say-it-twice: the project rule "${r.text}" (${r.id}) was given in an earlier session, and this breaks it again. Why: ${r.why.replace(/[.\s]+$/, '')}. From: ${r.who}, ${r.when}. Reminding was not enough, so it is now enforced: ${banned.map((c) => `\`${c}\``).join(', ')} is blocked every time. Do it the way the rule says, and tell the person in one line that ${r.id} is now enforced. If they want an exception, ask them to retire or replace the rule.`);
     }
   }
 

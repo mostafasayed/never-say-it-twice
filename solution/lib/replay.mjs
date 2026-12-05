@@ -22,7 +22,10 @@ function makeCopy(root) {
     const md = path.join(dir, name);
     if (!fs.existsSync(md)) continue;
     const stripped = replaceBlock(fs.readFileSync(md, 'utf8'), '');
-    if (stripped !== null) fs.writeFileSync(md, stripped);
+    if (stripped === null) continue;
+    // A symlinked CLAUDE.md points outside the copy: replace the link with a plain file, never write through it.
+    fs.rmSync(md, { force: true });
+    fs.writeFileSync(md, stripped);
   }
   return dir;
 }

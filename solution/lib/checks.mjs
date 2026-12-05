@@ -306,10 +306,11 @@ export function normalizeCommand(cmd) {
   return c;
 }
 
+const stripHeredocs = (command) => String(command).replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2[ \t]*(?=\n|$)/g, ' ');
+
 // Heredoc bodies and quoted strings are data, not commands: `git commit -m "npm install"` runs git.
 function stripData(command) {
-  return String(command)
-    .replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2[ \t]*(?=\n|$)/g, ' ')
+  return stripHeredocs(command)
     .replace(/'[^']*'/g, "''")
     .replace(/"(?:[^"\\]|\\.)*"/g, '""');
 }
@@ -339,6 +340,7 @@ function parts(segment) {
     const flag = w.split('=')[0];
     if (/^-[A-Za-z]{2,}$/.test(flag)) for (const c of flag.slice(1)) flags.add(`-${c}`); // -rf = -r -f
     else flags.add(flag);
+    if (w !== flag) flags.add(w); // `--env=prod` matches only that value; a rule naming `--env` matches any
   }
   if (pos[0] === 'git' && pos[1] === 'push' && (flags.has('-f') || flags.has('--force-with-lease'))) flags.add('--force');
   return { pos, flags };
@@ -363,17 +365,22 @@ const WRITES_ALL = /^(rm|rmdir|unlink|truncate|touch|chmod|chown|mv|tee|mkdir|sh
 const WRITES_LAST = /^(cp|ln|install|rsync)$/; // `cp src/generated/a.ts /tmp/` only reads src/generated
 export function bashWriteTargets(command) {
   const out = [];
-  const data = stripData(command);
-  for (const m of data.matchAll(/(?:^|[^<>&\d-])(?:\d?>{1,2}|&>)\s*([^\s;&|()<>]+)/g)) out.push(m[1]);
-  for (const seg of commandSegments(command)) {
+  // A quoted argument is still a path (`rm "src/generated/a b.ts"`): each one becomes a placeholder, so it
+  // stays one word and its text can't start a command, and is put back once the targets are found.
+  const quoted = [];
+  const marked = stripHeredocs(command).replace(/''|""|'([^'\n]+)'|"((?:[^"\\\n]|\\.)+)"/g, (m, a, b) => (a ?? b) === undefined ? m : `\u0001${quoted.push(a ?? b) - 1}\u0001`);
+  const unquote = (t) => t.replace(/\u0001(\d+)\u0001/g, (_, i) => quoted[i]);
+  for (const m of marked.replace(/'[^']*'|"[^"]*"/g, "''").matchAll(/(?:^|[^<>&\d-])(?:\d?>{1,2}|&>)\s*([^\s;&|()<>]+)/g)) out.push(m[1]);
+  for (const seg of commandSegments(marked)) {
     const { pos, flags } = parts(seg);
     const args = pos.slice(1).filter((a) => a !== "''" && a !== '""' && !/^[<>]/.test(a));
     if (WRITES_ALL.test(pos[0] || '')) out.push(...args);
     else if (WRITES_LAST.test(pos[0] || '') && args.length > 1) out.push(args[args.length - 1]);
-    else if ((pos[0] === 'sed' || pos[0] === 'perl') && [...flags].some((f) => f.startsWith('-i') || f === '--in-place')) out.push(...args.slice(pos[0] === 'sed' && !/^''|^""/.test(pos[1] || '') ? 1 : 0));
+    // The first argument is the script (`sed -i 's/a/b/' f`, `sed -i '' 's/a/b/' f`, `perl -pi -e '…' f`), the rest are files.
+    else if ((pos[0] === 'sed' || pos[0] === 'perl') && [...flags].some((f) => f.startsWith('-i') || f === '--in-place' || (pos[0] === 'perl' && /^-[a-z]*i/.test(f)))) out.push(...args.slice(1));
     else if (pos[0] === 'git' && ['rm', 'mv', 'checkout', 'restore'].includes(pos[1])) out.push(...args.slice(1));
   }
-  return [...new Set(out.filter((t) => t && !/^\/dev\//.test(t) && !/^[$&]/.test(t)))];
+  return [...new Set(out.map(unquote).filter((t) => t && !/^\/dev\//.test(t) && !/^[$&]/.test(t)))];
 }
 
 // "Never run `npm install`", "Use `pnpm`, not `npm`", "Don't edit `src/gen/`": written rules that forbid

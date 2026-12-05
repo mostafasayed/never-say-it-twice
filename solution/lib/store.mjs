@@ -15,7 +15,7 @@ const DEFAULT_SOURCE = 'said in a Claude Code session';
 
 export function git(args, cwd) {
   try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim();
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, maxBuffer: 256 * 1024 * 1024 }).trim();
   } catch {
     return null;
   }
@@ -82,7 +82,9 @@ const SECRET_NAME = new RegExp(String.raw`(^|[_-])${SECRET_WORD}([_-]|$)|PRIVATE
 const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^/\s@]+@/gi;
 const URL_SECRET_PARAM = /([?&][\w.-]*(?:key|token|secret|sig|signature|password|passwd|pass|auth|code|credential|session)[\w.-]*=)[^&\s#"']+/gi;
 // Values that are never secrets: they would only mangle rules if redacted.
-const PLAIN_VALUE = /^(true|false|yes|no|on|off|null|none|localhost|127\.0\.0\.1|0\.0\.0\.0|development|production|test|testing|staging|debug|info|warn|warning|error)$/i;
+const FLAG_VALUE = /^(true|false|yes|no|on|off|null|none)$/i;
+// Usually not secrets, but under a secret name (`DB_PASSWORD=development`) they are one: then redacted as a whole word.
+const PLAIN_VALUE = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|development|production|test|testing|staging|debug|info|warn|warning|error)$/i;
 // A short number (`PORT=3000`, `TIMEOUT=30`) is plain too, unless the key says it is a secret (`DB_PASS=84920175`).
 const SHORT_NUMBER = /^\d{1,7}(\.\d+)*$/;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', 'vendor', '.venv', 'venv', '.next', '.turbo', 'coverage', 'target', '.cache']);
@@ -113,9 +115,11 @@ const envCache = new Map();
 const envIncomplete = new Set();
 // True when the .env scan stopped early in this project (a very large tree): redaction may miss a value.
 export const envScanIncomplete = (root) => { envValues(root); return envIncomplete.has(root); };
+// { values: redacted wherever they appear, words: short or plain secrets, redacted only as a whole word }
 function envValues(root) {
   if (envCache.has(root)) return envCache.get(root);
   const values = new Set();
+  const words = new Set();
   const files = envFiles(root);
   if (files.incomplete) envIncomplete.add(root);
   for (const file of files) {
@@ -131,16 +135,24 @@ function envValues(root) {
       const candidates = quoted ? [quoted[2]] : [raw.replace(/\s+#.*$/, ''), raw.replace(/#.*$/, '').trim()];
       const secretKey = SECRET_NAME.test(m[1]);
       for (const value of candidates) {
-        if (value.length < 4 || PLAIN_VALUE.test(value) || (!secretKey && SHORT_NUMBER.test(value))) continue;
-        // Any value of a secret-named key; any other value long enough to be one (`APP_NAME=shop` stays readable).
-        if (secretKey || value.length >= 8) values.add(value);
+        if (FLAG_VALUE.test(value)) continue;
+        // A secret-named key's value always goes (`ADMIN_PIN=007`, `DB_PASSWORD=dev`): a short or plain one
+        // as a whole word only, so `dev` doesn't also cut "devops" apart.
+        if (secretKey) {
+          if (value.length < 3) continue;
+          (value.length < 8 || PLAIN_VALUE.test(value) ? words : values).add(value);
+          continue;
+        }
+        // Any other value long enough to be one (`APP_NAME=shop`, `PORT=3000` stay readable).
+        if (value.length >= 8 && !PLAIN_VALUE.test(value) && !SHORT_NUMBER.test(value)) values.add(value);
       }
     }
   }
   // Longest first, so a value that contains another is removed whole.
-  const sorted = [...values].sort((a, b) => b.length - a.length);
-  envCache.set(root, sorted);
-  return sorted;
+  const longestFirst = (set) => [...set].sort((a, b) => b.length - a.length);
+  const found = { values: longestFirst(values), words: longestFirst(words) };
+  envCache.set(root, found);
+  return found;
 }
 
 // Shannon entropy in bits per character: random keys are high, words and identifiers are low.
@@ -162,7 +174,9 @@ function looksRandom(token) {
 export function redact(text, root) {
   if (typeof text !== 'string' || !text) return text;
   let out = text;
-  for (const value of envValues(root)) out = out.split(value).join('[redacted]');
+  const env = envValues(root);
+  for (const value of env.values) out = out.split(value).join('[redacted]');
+  for (const word of env.words) out = out.replace(new RegExp(`(?<![\\w])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'g'), '[redacted]');
   for (const re of SECRET_PATTERNS) out = out.replace(re, '[redacted]');
   out = out.replace(URL_PASSWORD, '$1[redacted]@');
   out = out.replace(URL_SECRET_PARAM, '$1[redacted]');
@@ -327,8 +341,9 @@ export function saveState(root, state) {
 
 // One writer at a time per repo: sessions running side by side must not lose each other's rules.
 // The lock is a file made with O_EXCL; a lock older than 30 s is from a process that died.
-// Fails open: after waiting, it goes on without the lock rather than stop the session.
-export function withLock(root, fn, { waitMs = 5000 } = {}) {
+// Hooks fail open: after waiting, they go on without the lock rather than stop the session.
+// `required` (nsit add, retire, replay) refuses instead, so a rule is never saved over another writer's.
+export function withLock(root, fn, { waitMs = 5000, required = false } = {}) {
   const key = crypto.createHash('sha1').update(commonGitDir(root) || path.resolve(root)).digest('hex').slice(0, 16);
   const file = path.join(os.tmpdir(), 'nsit-locks', `${key}.lock`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -344,6 +359,7 @@ export function withLock(root, fn, { waitMs = 5000 } = {}) {
       Atomics.wait(sleeper, 0, 0, 10 + Math.floor(Math.random() * 20));
     }
   }
+  if (!held && required) throw new Error('another session is saving rules right now: nothing was saved, run the same command again');
   try {
     return fn();
   } finally {
@@ -658,7 +674,9 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   }
   if (input.replaces_line && !dryRun) {
     const removed = removeInstructionLine(root, clean(input.replaces_line));
-    if (removed) {
+    if (removed?.ambiguous) {
+      notes.push(`replaces_line matches more than one line (${removed.ambiguous.join(', ')}), so none was removed: edit the right one by hand`);
+    } else if (removed) {
       removed.text = redact(removed.text, root);
       rule.replacedLine = { file: removed.file, text: removed.text };
       appendHistory(root, { action: 'line-replaced', id: rule.id, file: removed.file, text: removed.text });
@@ -720,23 +738,27 @@ export const isManagedFile = (f) => path.basename(f).startsWith(RULE_FILE_PREFIX
 
 const stripBullet = (s) => s.trim().replace(/^[-*+]\s+(\[[ x]\]\s+)?/, '').trim();
 
+// One word set holding the other: the same line with words added or dropped ("Run `npm start`" and
+// "Run `npm start` locally"), never one with a word swapped ("…to staging" is another agreement than "…to production").
+const subsetOf = (a, b) => { const A = words(a); const B = words(b); return A.size > 0 && [...A].every((w) => B.has(w)); };
+
+// Removes the one hand-written line meant. Exact first (case, spacing, bullets and a closing full stop aside),
+// then the same line with words added or dropped. A line that matches in two places is left alone: which one is
+// meant can't be told. Returns { file, text }, { ambiguous: [where] }, or null.
 function removeInstructionLine(root, wanted) {
   const target = stripBullet(wanted);
   if (!target) return null;
   const files = instructionFiles(root).filter((f) => !isManagedFile(f));
-  // An exact match anywhere wins over a close match in an earlier file.
-  for (const exact of [true, false]) {
-    for (const file of files) {
-      const full = path.join(root, file);
-      const lines = fs.readFileSync(full, 'utf8').split('\n');
-      const i = lines.findIndex((l) => (exact
-        ? stripBullet(l) === target
-        : stripBullet(l).length > 10 && !l.includes('*From:*') && similarity(stripBullet(l), target) >= 0.8));
-      if (i < 0) continue;
-      const [text] = lines.splice(i, 1);
-      writeAtomic(full, lines.join('\n'));
-      return { file, text: text.trim() };
-    }
+  const near = (l) => l.length > 10 && !l.includes('*From:*') && (subsetOf(l, target) || subsetOf(target, l)) && similarity(l, target) >= 0.6;
+  for (const matches of [(l) => sameWords(l, target), near]) {
+    const hits = files.flatMap((file) => readLines(root, file).map((l, i) => ({ file, i, l })).filter((x) => matches(stripBullet(x.l))));
+    if (hits.length > 1) return { ambiguous: hits.map((h) => `${h.file}:${h.i + 1}`) };
+    if (!hits.length) continue;
+    const { file, i } = hits[0];
+    const lines = readLines(root, file);
+    const [text] = lines.splice(i, 1);
+    writeAtomic(path.join(root, file), lines.join('\n'));
+    return { file, text: text.trim() };
   }
   return null;
 }

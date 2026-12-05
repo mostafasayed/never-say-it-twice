@@ -58,7 +58,7 @@ async function main() {
         store.save(root, s);
         store.renderViews(root, s);
         return out;
-      }, { waitMs: 10000 });
+      }, { waitMs: 10000, required: true });
       for (const { rule, notes } of results) {
         const where = rule.scope.paths.length ? `.claude/rules/nsit-${rule.id}-*.md` : store.isProjectWide(rule) ? 'CLAUDE.md' : '.claude/nsit/rules.json (brought up at the moment it applies)';
         console.log(`kept ${rule.id}: "${rule.text}" — applies to ${store.describeScope(rule)}${rule.until ? `, ends ${store.describeUntil(rule.until)}` : ''}${rule.enforce ? ', enforced' : ''}. Written to ${where}.`);
@@ -74,7 +74,7 @@ async function main() {
         store.save(root, s);
         store.renderViews(root, s);
         return r;
-      }, { waitMs: 10000 });
+      }, { waitMs: 10000, required: true });
       console.log(`retired ${rule.id}: "${rule.text}" (${rule.endedBecause})`);
       return;
     }
@@ -107,8 +107,15 @@ async function main() {
     }
     case 'verify': {
       // Rules backed by a check, run over the code: like a lint rule, exits 1 when the code breaks one.
-      const checked = store.active(store.load(root)).filter((r) => r.check);
-      const files = (store.git(['ls-files', '--cached', '--others', '--exclude-standard'], root) || '').split('\n').filter(Boolean);
+      // A rule whose end condition has come is over, even before the next session retires it.
+      const checked = store.active(store.load(root)).filter((r) => r.check && !checks.untilMet(root, r.until));
+      const listed = checked.length ? store.git(['ls-files', '--cached', '--others', '--exclude-standard'], root) : '';
+      if (listed === null) {
+        console.log('Could not list the project files (git ls-files failed, or this is not a git repository), so nothing was checked.');
+        process.exitCode = 2;
+        return;
+      }
+      const files = listed.split('\n').filter(Boolean);
       let broken = 0;
       for (const r of checked) {
         const inScope = (x) => !x.startsWith('.claude/') && !['CLAUDE.md', 'AGENTS.md'].includes(path.basename(x)) &&
@@ -169,7 +176,7 @@ async function main() {
         }
         store.save(root, now);
         store.renderViews(root, now);
-      }, { waitMs: 10000 });
+      }, { waitMs: 10000, required: true });
       return;
     }
     default:

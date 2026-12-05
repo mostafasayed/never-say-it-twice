@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   load, save, renderViews, retireRule, addRule, active, loadState, saveState, redact, isProjectWide, renderRule, forbidden, similarity, git,
-  appendHistory, bannedCommands,
+  appendHistory, bannedCommands, envScanIncomplete,
 } from './store.mjs';
 import {
   untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, CONDITIONAL,
@@ -51,6 +51,16 @@ const context = (event, text, extra = {}) => ({
 
 // ---------- end conditions and staleness, shared by SessionStart and after git commands ----------
 
+// A rule whose end condition came mid-session (`touch migration.ready`) ends now: it is not brought up or blocked.
+function endedNow(root, store, rule) {
+  const why = !store.corrupt && rule.until && untilMet(root, rule.until);
+  if (!why) return false;
+  retireRule(root, store, rule.id, `its end condition was met: ${why}`, 'ended');
+  save(root, store);
+  renderViews(root, store);
+  return true;
+}
+
 export function refresh(root) {
   const store = load(root);
   if (store.corrupt) return { store, ended: [], stale: [] };
@@ -70,7 +80,8 @@ export function refresh(root) {
   }
   const staleChanges = staleRules(root, store);
   for (const { rule, reason } of staleChanges) {
-    if (reason) rule.stale = reason; else delete rule.stale;
+    // The reason names paths from the tree (where a file moved to): redacted like everything else that is kept.
+    if (reason) rule.stale = redact(reason, root); else delete rule.stale;
   }
   if (state.tips) saveState(root, state);
   if (ended.length || staleChanges.length) save(root, store);
@@ -174,9 +185,11 @@ export function userPrompt(input, root) {
   const session = loadSession(input.session_id);
   const lower = prompt.toLowerCase();
   const promptWords = new Set(lower.split(/[^a-z0-9_-]+/).filter(Boolean));
-  const due = active(load(root)).filter((r) => !session.shown.includes(r.id) && (
+  const store = load(root);
+  const due = active(store).filter((r) => !session.shown.includes(r.id) && (
     r.scope.keywords.some((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(lower)) ||
-    pathWords(r.scope.paths).some((w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, '')))));
+    pathWords(r.scope.paths).some((w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, '')))) &&
+    !endedNow(root, store, r));
   if (due.length) {
     const state = loadState(root);
     markUsed(state, due, 'shown');
@@ -266,14 +279,7 @@ export function preTool(input, root) {
   const state = loadState(root);
   const bump = (key) => { state.violations[key] = (state.violations[key] || 0) + 1; saveState(root, state); return state.violations[key]; };
   // A rule's end condition may have come since the session started (`touch migration.ready`): end it now, don't block.
-  const endsNow = (r) => {
-    const why = !store.corrupt && r.until && untilMet(root, r.until);
-    if (!why) return false;
-    retireRule(root, store, r.id, `its end condition was met: ${why}`, 'ended');
-    save(root, store);
-    renderViews(root, store);
-    return true;
-  };
+  const endsNow = (r) => endedNow(root, store, r);
   const tried = (n) => (n > 1 ? ` It has been tried ${n - 1} time${n > 2 ? 's' : ''} before.` : '');
 
   // 1. Rules recorded with "enforce": blocked every time, except the forms "unless" allows.
@@ -368,7 +374,8 @@ export function preTool(input, root) {
   // 3. Rules scoped to this file or command: bring them up now, once per session.
   const due = rules.filter((r) => r.status === 'active' && !session.shown.includes(r.id) && !isProjectWide(r) && (
     (r.scope.paths.length && touched.some((f) => pathMatches(f, r.scope.paths))) ||
-    (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands) && commandHere(r, command, cwdRel))));
+    (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands) && commandHere(r, command, cwdRel))) &&
+    !endsNow(r));
   if (due.length) {
     session.shown.push(...due.map((r) => r.id));
     saveSession(input.session_id, session);
@@ -424,7 +431,9 @@ const READ_ONLY = /^(cd|echo|printf|tail|head|grep|egrep|rg|cat|less|ls|true|fal
 // The command that matters in a chain, secrets removed before it is cut short (a cut can split a token).
 // In a pipe, the exit status is the last stage's: `npm test | grep x` failing means grep found nothing,
 // so a pipe that ends in a filter is not a failure of anything worth learning (null).
-export function mainCommand(command, root) {
+// `failed`: a chain with more than one real command (`npm ci && npm run absent`) can't say which one failed,
+// so nothing is learned from it (null), and a chain of only `echo`, `cat`… has nothing to learn either.
+export function mainCommand(command, root, { failed = false } = {}) {
   const chains = String(command).split(/&&|\|\||;|\n/).filter((c) => c.trim());
   const last = chains[chains.length - 1] || '';
   if (/(^|[^|])\|(?!\|)/.test(last)) {
@@ -434,6 +443,7 @@ export function mainCommand(command, root) {
   }
   const segs = commandSegments(command);
   const real = segs.filter((s) => !READ_ONLY.test(s));
+  if (failed && real.length !== 1) return null;
   return redact(commandName(real[0] || segs[0] || ''), root);
 }
 
@@ -451,11 +461,23 @@ export function commandName(segment) {
   return out.join(' ') || words[0].slice(0, 40).replace(/[^\w.-]/g, '');
 }
 
-const failureKey = (main, kind) => `${main}|${kind}`;
+const failureKey = (main, kind, dir = '') => `${dir ? `${dir}:` : ''}${main}|${kind}`;
+
+// The package a command ran in (`cd packages/api && npm start` -> packages/api): the nearest folder with its own
+// manifest. A missing script there says nothing about packages/web. '' for the project root.
+const MANIFESTS = ['package.json', 'Makefile', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'composer.json', 'Gemfile'];
+function packageDir(root, cwd, command) {
+  const cd = String(command).match(/^\s*cd\s+([^\s;&|]+)\s*&&/);
+  for (let d = path.resolve(cwd || root, cd ? cd[1] : '.'); ; d = path.dirname(d)) {
+    const rel = relativePath(root, d);
+    if (rel === null || rel === '') return '';
+    if (MANIFESTS.some((m) => fs.existsSync(path.join(d, m)))) return rel;
+  }
+}
 
 // The same command failing in separate sessions becomes a lesson without anyone asking.
-function learnFromRepeatedFailure(root, state, main, kind) {
-  const f = state.failures[failureKey(main, kind)];
+function learnFromRepeatedFailure(root, state, main, kind, dir) {
+  const f = state.failures[failureKey(main, kind, dir)];
   if (!f || f.lesson || f.sessions.length < 2) return null;
   const store = load(root);
   if (store.corrupt) return null;
@@ -468,7 +490,7 @@ function learnFromRepeatedFailure(root, state, main, kind) {
     why: `it failed in ${f.sessions.length} separate sessions (${kind})`,
     who: 'the plugin, from repeated failures',
     source: `same failure in ${f.sessions.length} sessions`,
-    scope: { commands: [main] },
+    scope: { commands: [main], paths: dir ? [`${dir}/**`] : [] },
   }, { sessions: state.sessions });
   rule.autoLearned = true;
   save(root, store);
@@ -498,16 +520,18 @@ export function postToolFailure(input, root) {
   const command = String(input.tool_input?.command || '');
   if (!command || isOwnCommand(command)) return null;
   const kind = failureKind(input);
-  const main = mainCommand(command, root);
-  // Nothing to learn about the project (see LEARNABLE), or a filter at the end of a pipe.
+  // Not every .env file was read (a huge tree): an argument could be a password redaction misses, so only the program is kept.
+  const main = envScanIncomplete(root) ? firstWord(mainCommand(command, root, { failed: true }) || '') || null : mainCommand(command, root, { failed: true });
+  // Nothing to learn about the project (see LEARNABLE), a filter at the end of a pipe, or a chain where the failing command is unknown.
   if (!LEARNABLE.has(kind) || main === null) return null;
+  const dir = packageDir(root, input.cwd, command);
   const session = loadSession(input.session_id);
-  session.failures = [...(session.failures || []).slice(-4), { main, kind }]; // the name only: never the arguments
+  session.failures = [...(session.failures || []).slice(-4), { main, kind, dir }]; // the name only: never the arguments
   saveSession(input.session_id, session);
   const state = loadState(root);
-  const f = (state.failures[failureKey(main, kind)] ||= { command: main, kind, sessions: [] });
+  const f = (state.failures[failureKey(main, kind, dir)] ||= { command: main, kind, ...(dir && { dir }), sessions: [] });
   if (!f.sessions.includes(input.session_id)) f.sessions = [...f.sessions, input.session_id].slice(-5);
-  const lesson = learnFromRepeatedFailure(root, state, main, kind);
+  const lesson = learnFromRepeatedFailure(root, state, main, kind, dir);
   saveState(root, state);
   if (lesson) {
     return context('PostToolUseFailure', `never-say-it-twice: \`${main}\` has now failed the same way in ${f.sessions.length} sessions, so the plugin kept a lesson (${lesson.id}): "${lesson.text}". Tell the person in one line. If you find the command that works, update it: nsit add with "replaces":"${lesson.id}".`, { systemMessage: `never-say-it-twice: learned from a repeated failure: ${lesson.text}` });
@@ -529,7 +553,7 @@ export function postTool(input, root) {
     const related = main && !READ_ONLY.test(main) && failures.find((f) => f.main && f.main !== main && doesSameJob(f.main, main));
     if (related) {
       const state = loadState(root);
-      const f = related.main && state.failures[failureKey(related.main, related.kind)];
+      const f = related.main && state.failures[failureKey(related.main, related.kind, related.dir)];
       if (f && main !== related.main) { f.fix = main; saveState(root, state); }
       parts.push(`never-say-it-twice: \`${command.slice(0, 120)}\` worked after \`${related.main}\` failed (${related.kind}). If this is how the project really works, record the lesson now (nsit add, "kind":"lesson", "why": what went wrong in your own words, not the raw error; "replaces_line" if an instruction said otherwise).`);
       session.failures = failures.filter((f) => f !== related);

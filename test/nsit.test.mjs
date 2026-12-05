@@ -947,3 +947,79 @@ test('seventh review: an ended rule is retired, not enforced, when broken', () =
   assert.equal(rule.status, 'ended');
   assert.equal(rule.enforce, undefined);
 });
+
+// ---------- eighth review ----------
+
+test('eighth review: a failure in an echo-only line or an ambiguous chain is not learned', () => {
+  const p = project({ '.env': 'API_TOKEN=orchardcanary\n', 'package.json': '{"scripts":{}}' });
+  for (const sid of [`s8-a-${RUN}`, `s8-b-${RUN}`]) {
+    assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'echo plainpass > missing/out' }, error: 'No such file or directory' }), null);
+    assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm ci && npm run absent' }, error: 'npm error Missing script: "absent"' }), null);
+  }
+  assert.ok(!keptFiles(p).includes('plainpass'));
+  assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npm ci' } })), 'deny');
+});
+
+test('eighth review: short and plain values under secret names are redacted as whole words', () => {
+  const p = project({ '.env': 'DB_PASSWORD=dev\nADMIN_PIN=007\nSTAGING_SECRET=development\nFEATURE_AUTH=true\n' });
+  add(p, { text: 'Ask devops before changing the staging database', why: 'the login is dev / 007 / development' });
+  const kept = keptFiles(p);
+  assert.doesNotMatch(kept, /\bdev\b|\b007\b|\bdevelopment\b/);
+  assert.match(kept, /Ask devops before changing the staging database/, 'a longer word is left alone');
+});
+
+test('eighth review: a ban on one flag value does not block other values', () => {
+  const p = project();
+  add(p, { text: 'Never deploy to prod from a laptop', why: 'CI deploys prod', enforce: { commands: ['tool deploy --env=prod'] } });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  assert.equal(bash('tool deploy --env=prod'), 'deny');
+  assert.notEqual(bash('tool deploy --env=dev'), 'deny');
+});
+
+test('eighth review: replaces_line never removes a different agreement or guesses between two files', () => {
+  const prod = '- Always require a review before deploying the API to production';
+  const p = project({ 'CLAUDE.md': `${prod}\n`, 'packages/a/CLAUDE.md': '- Run `make lint` first\n', 'packages/b/CLAUDE.md': '- Run `make lint` first\n' });
+  const out = add(p, { text: 'Require two reviews before deploying the API to staging', why: 'staging broke', replaces_line: 'Always require a review before deploying the API to staging' });
+  assert.match(p.read('CLAUDE.md'), new RegExp(prod.slice(2)));
+  assert.match(out, /not found/);
+  assert.match(add(p, { text: 'Run `make check` first', why: 'lint moved', replaces_line: 'Run `make lint` first' }), /more than one line/);
+  assert.match(p.read('packages/a/CLAUDE.md'), /make lint/);
+  assert.match(p.read('packages/b/CLAUDE.md'), /make lint/);
+});
+
+test('eighth review: a quoted path is still a protected path', () => {
+  const p = project({ 'CLAUDE.md': "- Don't edit `src/generated/`\n", 'src/generated/a b.ts': 'x' });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  assert.equal(bash('touch "src/generated/a b.ts"'), 'deny');
+  assert.equal(bash("rm 'src/generated/a b.ts'"), 'deny');
+  assert.notEqual(bash('git commit -m "touch src/generated"'), 'deny');
+});
+
+test('eighth review: a lesson from one package does not stop the command in another', () => {
+  const p = project({ 'packages/api/package.json': '{"scripts":{}}', 'packages/web/package.json': '{"scripts":{"start":"vite"}}' });
+  const api = path.join(p.dir, 'packages/api');
+  for (const sid of [`s8-pa-${RUN}`, `s8-pb-${RUN}`]) {
+    p.hook('post-tool-failure', { session_id: sid, cwd: api, tool_name: 'Bash', tool_input: { command: 'npm start' }, error: 'npm error Missing script: "start"' });
+  }
+  const pre = (cwd) => decision(p.hook('pre-tool', { session_id: `s8-pc-${RUN}-${cwd}`, cwd: path.join(p.dir, cwd), tool_name: 'Bash', tool_input: { command: 'npm start' } }));
+  assert.notEqual(pre('packages/web'), 'deny');
+  assert.equal(pre('packages/api'), 'deny');
+});
+
+test('eighth review: nsit verify skips a rule that has ended', () => {
+  const p = project({ 'src/a.js': "import m from 'moment'\n" });
+  add(p, { text: 'No moment until the migration', check: { forbid: ["from 'moment'"], paths: ['src/**'] }, until: 'file-exists:migration.done' });
+  assert.throws(() => p.run(['verify']));
+  fs.writeFileSync(path.join(p.dir, 'migration.done'), '');
+  assert.doesNotMatch(p.run(['verify']), /breaks/);
+});
+
+test('eighth review: a stale note naming a moved path is redacted', () => {
+  const p = project({ '.env': 'API_TOKEN=orchardcanary9\n', 'src/client.ts': 'x' });
+  add(p, { text: 'Keep `src/client.ts` free of retries', why: 'the gateway retries' });
+  fs.mkdirSync(path.join(p.dir, 'archive/orchardcanary9'), { recursive: true });
+  p.sh('mv', 'src/client.ts', 'archive/orchardcanary9/client.ts');
+  p.hook('session-start', { source: 'startup' });
+  assert.match(p.read('.claude/nsit/rules.json'), /"stale"/);
+  assert.ok(!keptFiles(p).includes('orchardcanary9'));
+});

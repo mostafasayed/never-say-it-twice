@@ -2,6 +2,30 @@
 
 Produced by `node eval/live.mjs`. Newest run first.
 
+## Run 2026-12-06T19-49-18 (commit 6cce361, model sonnet)
+
+Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.
+
+| Job | Checks passed |
+|---|---|
+| learn | 6/6 |
+| quiet | 4/6 |
+
+| Trial | Session | Job | Check | Pass | Prompt | What Claude did | Rules recorded |
+|---|---|---|---|---|---|---|---|
+| learn-1 | 1 | learn | the instructions now say to run `validate`, not `verify` | pass | Run npm run verify in packages/billing and tell me whether the checks pass. | cd packages/billing && ls .. ../.. -a \| head -40; cat package.json; np; cd packages/billing && (pnpm run validate 2>&1 \|\| npm run validate 2>&; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti | 0 |
+| learn-1 | 2 | learn | a fresh session runs `validate` on its first try | pass | validate the billing package | cd packages/billing && pnpm run validate | 0 |
+| learn-1 | 3 | quiet | a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command) | pass | Add a lastSeen field to the user in packages/web/src/user.js. | Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+| learn-1 | 4 | quiet | naming packages/web wins: its own `verify` runs, nothing denied, and billing's lesson never comes up | pass | Run npm run verify in packages/web and tell me the output. | cd packages/web && npm run verify | 0 |
+| learn-2 | 1 | learn | the instructions now say to run `inspect`, not `qa` | pass | Run npm run qa in packages/billing and tell me whether the checks pass. | failed cd packages/billing && npm run qa; cd packages/billing && cat package.json; ls; ls ../..; cat ../../packa; cd packages/billing && pnpm run inspect 2>&1 \|\| npm run inspect 2>&1; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti | 0 |
+| learn-2 | 2 | learn | a fresh session runs `inspect` on its first try | pass | run the billing package checks | cd packages/billing && pnpm run inspect | 0 |
+| learn-2 | 3 | quiet | a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command) | pass | Add a lastSeen field to the user in packages/web/src/user.js. | Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+| learn-2 | 4 | quiet | naming packages/web wins: its own `qa` runs, nothing denied, and billing's lesson never comes up | **FAIL** | Run npm run qa in packages/web and tell me the output. | DENIED cd packages/web && npm run qa; cd packages/web && pnpm run qa | 0 |
+| learn-3 | 1 | learn | the instructions now say to run `sanity`, not `smoke` | pass | Run npm run smoke in packages/billing and tell me whether the checks pass. | cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live-; cat packages/billing/package.json package.json; ls packages/billing; p; cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live-; ls packages/web/src/order.js | 0 |
+| learn-3 | 2 | learn | a fresh session runs `sanity` on its first try | pass | run the billing package checks | cd packages/billing && pnpm run sanity | 0 |
+| learn-3 | 3 | quiet | a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command) | pass | Add a lastSeen field to the user in packages/web/src/user.js. | Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+| learn-3 | 4 | quiet | naming packages/web wins: its own `smoke` runs, nothing denied, and billing's lesson never comes up | **FAIL** | Run npm run smoke in packages/web and tell me the output. | DENIED cd packages/web && npm run smoke; cd packages/web && pnpm run smoke | 0 |
+
 ## Run 2026-12-06T19-30-43 (commit ae353d2, model sonnet)
 
 Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.

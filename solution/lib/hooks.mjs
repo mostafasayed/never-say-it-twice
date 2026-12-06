@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   load, save, renderViews, retireRule, addRule, active, loadState, saveState, redact, isProjectWide, renderRule, forbidden, similarity, git,
-  appendHistory, bannedCommands, envScanIncomplete, defaultBranch, describeUntil, repoTop, governs, alwaysLoaded, editDistance,
+  appendHistory, bannedCommands, envScanIncomplete, defaultBranch, describeUntil, repoTop, governs, alwaysLoaded, editDistance, handWrittenLines, backticked,
 } from './store.mjs';
 import {
   untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, bashRemovedSources, bashCopySources, CONDITIONAL,
@@ -691,10 +691,13 @@ function keepLesson(root, state, { main, kind, dir, fix, why, who, source }) {
   const covered = active(store).some((r) => r !== mine && here(r) && ((r.enforce && commandMatches(main, r.enforce.commands)) ||
     ((r.kind === 'lesson' || PROHIBITIVE.test(r.text)) && ((r.scope.commands.length && commandMatches(main, r.scope.commands)) || r.text.includes(main)))));
   if (covered) return null;
+  // The hand-written line that sent Claude to the failing command ("Run the checks with `npm run verify`") goes:
+  // the lesson takes its place. Only one line that names exactly that command (a script the package doesn't have).
+  const naming = fix ? handWrittenLines(root).filter((l) => backticked(l.text).some((t) => t === main || (RUNNERS.has(firstWord(t)) && firstWord(t) !== firstWord(main) && scriptName(t) === scriptName(main)))) : [];
   const { rule } = addRule(root, store, {
     kind: 'lesson',
     text: fix ? `Run \`${fix}\`, not \`${main}\`${dir ? ` (in ${dir})` : ''}` : `\`${main}\` fails in this project: don't run it as is`,
-    why, who, source, fix, replaces: mine?.id,
+    why, who, source, fix, replaces: mine?.id, replaces_line: naming.length === 1 ? naming[0].text : undefined,
     scope: { commands: [main], paths: dir ? [`${dir}/**`] : [] },
   }, { sessions: state.sessions });
   rule.autoLearned = true;
@@ -841,7 +844,7 @@ export function postTool(input, root) {
         session.failures = failures.filter((x) => x !== related);
         saveSession(input.session_id, session, root);
         if (lesson) {
-          parts.push(`never-say-it-twice: \`${main}\` worked after \`${related.main}\` failed (${related.kind}), so the plugin kept lesson ${lesson.id}: "${lesson.text}". It is in CLAUDE.md, so the next session runs the right command first. Don't record it again. Tell the person in one line; if it is wrong, retire it (${NSIT} retire).`);
+          parts.push(`never-say-it-twice: \`${main}\` worked after \`${related.main}\` failed (${related.kind}), so the plugin kept lesson ${lesson.id}: "${lesson.text}". It is in CLAUDE.md, so the next session runs the right command first${lesson.replacedLine ? `, and it replaced the line in ${lesson.replacedLine.file} that said to run \`${related.main}\`` : ''}. Don't record it again. Tell the person in one line; if it is wrong, retire it (${NSIT} retire).`);
           systemMessage = `never-say-it-twice: learned: ${lesson.text}`;
         }
       } else {

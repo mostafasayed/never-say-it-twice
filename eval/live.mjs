@@ -122,7 +122,8 @@ function parseLog(raw) {
 
 const bashCalls = (s) => s.calls.filter((c) => c.name === 'Bash').map((c) => ({ ...c, command: String(c.input?.command || '') }));
 const denied = (c) => c.error && /never-say-it-twice/.test(c.text || '');
-const isNsit = (c) => /\bnsit\b/.test(c.command);
+// The plugin's own command (`…/bin/nsit add`), not a path that merely contains the word (`/tmp/nsit-live-A-…`).
+const isNsit = (c) => /(^|[\s/])nsit\s+(add|retire|list|check|verify|replay)\b/.test(c.command);
 
 // ---------- what to check ----------
 

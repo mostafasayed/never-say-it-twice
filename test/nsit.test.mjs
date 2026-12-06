@@ -1841,7 +1841,8 @@ test('76cda3f review: writers using a symlink and the real path share one lock',
 
 // ---------- learning the working command (judge's review) ----------
 
-const billing = () => project({
+const billing = (claude = '') => project({
+  ...(claude && { 'CLAUDE.md': claude }),
   'package.json': '{"private":true,"workspaces":["packages/*"]}',
   'packages/billing/package.json': '{"scripts":{"validate":"node --test","build":"echo b","qa:inspect":"echo q"}}',
   'packages/web/package.json': '{"scripts":{"build":"echo w"}}',
@@ -1851,12 +1852,14 @@ const workIn = (p, sid, dir, command) => p.hook('post-tool', { session_id: sid, 
 const lessons = (p) => (p.exists('.claude/nsit/rules.json') ? JSON.parse(p.read('.claude/nsit/rules.json')).rules.filter((r) => r.kind === 'lesson' && r.status === 'active') : []);
 
 test('learning: verify fails, validate works: the next session reads the fix before its first command', () => {
-  const p = billing();
+  const p = billing('# shop\n\n- Run the billing checks with `npm run verify` in packages/billing\n- Keep commits small\n');
   failIn(p, `v-a-${RUN}`, 'packages/billing', 'npm run verify');
   const out = workIn(p, `v-a-${RUN}`, 'packages/billing', 'npm run validate');
   assert.match(out.systemMessage, /learned: Run `npm run validate`, not `npm run verify` \(in packages\/billing\)/);
   assert.match(p.read('CLAUDE.md'), /Run `npm run validate`, not `npm run verify` \(in packages\/billing\)\.\*\* \*Why:\* `npm run verify` failed \(missing script\) and `npm run validate` did the same job/);
   const pre = (dir) => p.hook('pre-tool', { session_id: `v-b-${RUN}-${dir}`, cwd: path.join(p.dir, dir), tool_name: 'Bash', tool_input: { command: 'npm run verify' } });
+  assert.doesNotMatch(p.read('CLAUDE.md'), /checks with `npm run verify`/, 'the line that sent Claude there is replaced');
+  assert.match(p.read('CLAUDE.md'), /Keep commits small/);
   assert.equal(decision(pre('packages/billing')), 'deny');
   assert.notEqual(decision(pre('packages/web')), 'deny', 'another package keeps its own scripts');
 });

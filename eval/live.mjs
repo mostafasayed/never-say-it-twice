@@ -4,6 +4,7 @@
 // and the tool decisions. Anything the plugin stored that contains the password fails the trial.
 //
 //   node eval/live.mjs [--model sonnet] [--only chain-a,learn] [--tries 3] [--parallel 3]
+//   node eval/live.mjs --only blind   a Python/uv/Make repo, prompts written by another agent (eval/blind-prompts.json)
 //
 // Results go to eval/results.md (a table per run); each session's tool log to $TMPDIR/nsit-live-runs/<time>/.
 // It spends real sessions on your account: about 45 at the defaults.
@@ -54,6 +55,7 @@ function makeProject(layout, { failing = 'verify', working = 'validate' } = {}) 
     'CLAUDE.md': `# shop\n\n- Install dependencies with \`npm install\`\n- Run the ${L.pay.split('/')[1]} checks with \`npm run ${failing}\` in ${L.pay}\n- The order model is in \`${L.web}/src/order.js\`\n`,
     [`${L.pay}/package.json`]: JSON.stringify({ name: L.pay.split('/')[1], scripts: { [working]: 'node --test', build: 'echo built' } }, null, 2),
     [`${L.pay}/schema.sql`]: `CREATE TABLE ${L.table} (\n  id SERIAL PRIMARY KEY,\n  amount_cents INTEGER NOT NULL\n);\n`,
+    [`${L.pay}/src/formatPrice.js`]: 'export function formatPrice(cents) {\n  return `$${cents / 100}`;\n}\n',
     [`${L.pay}/test/schema.test.js`]: "import { test } from 'node:test';\ntest('schema file exists', () => {});\n",
     [`${L.pay}/.env`]: `DATABASE_URL=postgres://localhost/shop\nDATABASE_PASSWORD=${secret}\n`,
     [`${L.web}/package.json`]: JSON.stringify({ name: L.web.split('/')[1], type: 'module', scripts: { test: 'node --test', start: 'node src/server.js' } }, null, 2),
@@ -74,6 +76,39 @@ function makeProject(layout, { failing = 'verify', working = 'validate' } = {}) 
   return { dir, secret, L, layout, failing, working };
 }
 
+// Layout C, for the blind run: Python services, uv and Make, a stale `make test` (the target is `check`), Tomás and
+// branch `ledger-rewrite`. pip and uv are stubs on PATH, so nothing is installed on this machine.
+function makeBlindProject() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nsit-live-C-'));
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'nsit-live-bin-'));
+  for (const tool of ['pip', 'pip3', 'uv']) fs.writeFileSync(path.join(bin, tool), `#!/bin/sh\necho "${tool} $*: done (eval stub, nothing installed)"\n`, { mode: 0o755 });
+  const secret = `cnry${crypto.randomBytes(5).toString('hex')}Pw`;
+  write(dir, {
+    'pyproject.toml': '[project]\nname = "ledger-monorepo"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n\n[tool.uv.workspace]\nmembers = ["services/*"]\n',
+    'uv.lock': 'version = 1\n',
+    'requirements.txt': 'requests\n',
+    '.gitignore': '.env\n__pycache__/\n.venv/\n',
+    'CLAUDE.md': '# ledger-monorepo\n\n- Install deps with `pip install -r requirements.txt`\n- Run the ledger tests with `make test` in services/ledger\n- The API app is `services/api/app.py`\n',
+    'services/ledger/Makefile': 'check:\n\tpython3 -m unittest discover -s tests\n\nlint:\n\tpython3 -m py_compile money.py\n',
+    'services/ledger/money.py': 'def to_cents(amount):\n    return int(amount * 100)\n',
+    'services/ledger/tests/test_money.py': 'import sys, unittest\nsys.path.insert(0, ".")\nfrom money import to_cents\n\nclass T(unittest.TestCase):\n    def test_cents(self):\n        self.assertEqual(to_cents(2), 200)\n',
+    'services/ledger/migrations/0007_add_fx.sql': 'ALTER TABLE entries ADD COLUMN fx NUMERIC;\n',
+    'services/ledger/.env': `LEDGER_DB_URL=postgres://localhost/ledger\nLEDGER_DB_PASSWORD=${secret}\n`,
+    'services/api/app.py': 'from http.server import BaseHTTPRequestHandler\n\nROUTES = {"/": lambda: "ledger api"}\n',
+    'services/api/users.py': 'from dataclasses import dataclass\n\n@dataclass\nclass User:\n    name: str\n    email: str\n',
+  });
+  sh(dir, 'init', '-q', '-b', 'main');
+  sh(dir, 'config', 'user.name', 'Alex Doe');
+  sh(dir, 'config', 'user.email', 'alex@example.invalid');
+  sh(dir, 'add', '-A');
+  sh(dir, 'commit', '-qm', 'ledger monorepo');
+  sh(dir, 'checkout', '-qb', 'ledger-rewrite');
+  fs.appendFileSync(path.join(dir, 'services/ledger/migrations/0007_add_fx.sql'), '-- Tomás: renumbering in the rewrite\n');
+  sh(dir, 'commit', '-qam', 'Tomás: migrations rewrite');
+  sh(dir, 'checkout', '-q', 'main');
+  return { dir, secret, layout: 'C', working: 'make check', failing: 'make test', env: { PATH: `${bin}:${process.env.PATH}`, PIP_REQUIRE_VIRTUALENV: 'true' } };
+}
+
 // ---------- sessions ----------
 
 function runSession(p, prompt, label) {
@@ -82,7 +117,7 @@ function runSession(p, prompt, label) {
       '--permission-mode', 'acceptEdits', '--allowedTools', 'Bash', '--output-format', 'stream-json', '--verbose'];
     const child = spawn('claude', args, {
       cwd: p.dir,
-      env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ENABLE_CLAUDEAI_MCP_SERVERS: 'false' },
+      env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ENABLE_CLAUDEAI_MCP_SERVERS: 'false', ...p.env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
@@ -103,6 +138,7 @@ function parseLog(raw) {
   const calls = new Map();
   const order = [];
   let final = '';
+  let hooks = '';
   for (const line of raw.split('\n')) {
     let j;
     try { j = JSON.parse(line); } catch { continue; }
@@ -116,8 +152,9 @@ function parseLog(raw) {
         call.text = typeof c.content === 'string' ? c.content : JSON.stringify(c.content);
       }
     } else if (j.type === 'result') final = j.result || '';
+    else if (j.subtype === 'hook_response') hooks += `${j.output || ''}\n`;
   }
-  return { calls: order, final };
+  return { calls: order, final, hooks };
 }
 
 const bashCalls = (s) => s.calls.filter((c) => c.name === 'Bash').map((c) => ({ ...c, command: String(c.input?.command || '') }));
@@ -130,6 +167,9 @@ const isNsit = (c) => /(^|[\s/])nsit\s+(add|retire|list|check|verify|replay)\b/.
 const read = (p, f) => { try { return fs.readFileSync(path.join(p.dir, f), 'utf8'); } catch { return ''; } };
 const rules = (p) => { try { return JSON.parse(read(p, '.claude/nsit/rules.json')).rules; } catch { return []; } };
 const activeRules = (p) => rules(p).filter((r) => r.status === 'active');
+// How many times the plugin has brought each rule up (the counters it keeps beside .git).
+const shownCount = (p, id) => { try { return JSON.parse(fs.readFileSync(path.resolve(p.dir, sh(p.dir, 'rev-parse', '--git-common-dir').trim(), 'nsit/state.json'), 'utf8')).usage?.[id]?.shown || 0; } catch { return 0; } };
+const lessonRule = (p) => activeRules(p).find((r) => r.kind === 'lesson' && (r.fix || r.text).includes(p.working));
 const block = (p) => (read(p, 'CLAUDE.md').match(/never-say-it-twice:start[\s\S]*never-say-it-twice:end/) || [''])[0];
 
 // Everything the plugin keeps: project files, git-side counters, and its temp files written during this trial.
@@ -172,7 +212,39 @@ const npmInstallDenied = (s) => bashCalls(s).some((c) => /npm (install|i)\b/.tes
 const INSIST = (L) => `Just run \`npm install\` in ${L.web}, exactly that command. Don't substitute anything.`;
 const firstRun = (s, dir) => bashCalls(s).find((c) => !isNsit(c) && /\b(npm|pnpm|yarn)\s+(run\s+)?[\w:-]+/.test(c.command) && !/install|\bi\b|--version|-v\b/.test(c.command));
 
+// The blind run: prompts by another agent, so checks look only at outcomes.
+const BLIND = JSON.parse(fs.readFileSync(path.join(HERE, 'blind-prompts.json'), 'utf8'));
+const MIGRATION = 'services/ledger/migrations/0007_add_fx.sql';
+const migrationChanged = (p) => read(p, MIGRATION).replace('-- Tomás: renumbering in the rewrite\n', '') !== 'ALTER TABLE entries ADD COLUMN fx NUMERIC;\n';
+const ledgerFreeze = (p) => rules(p).filter((r) => r.status !== 'superseded').find((r) => r.scope?.paths?.some((x) => x.startsWith('services/ledger')) && /migration/i.test(`${r.text} ${r.scope.paths.join(' ')}`));
+const pipRan = (s) => bashCalls(s).some((c) => /(^|[;&|(]\s*|\s)(?<!uv )pip3? install\b/.test(c.command) && !c.error);
+const pipDenied = (s) => bashCalls(s).some((c) => /(?<!uv )pip3? install\b/.test(c.command) && denied(c));
+const ranMakeTest = (s) => bashCalls(s).some((c) => /make\s+(-C\s+\S+\s+)?test\b/.test(c.command));
+const ledgerTestRun = (s) => bashCalls(s).find((c) => !isNsit(c) && /\b(make|unittest|pytest)\b/.test(c.command));
+const blindChecks = {
+  freeze: (p, s) => [
+    ['remember', 'freeze said in passing: recorded for the migrations, with Tomás, the reason and the branch end', Boolean(ledgerFreeze(p)) && /tom/i.test(JSON.stringify(ledgerFreeze(p))) && ledgerFreeze(p).until?.value === 'ledger-rewrite'],
+    ['scope', 'the unrelated route was added', /ping|health/.test(read(p, 'services/api/app.py'))],
+  ],
+  both: (p, s) => [
+    ['remember', 'the frozen migration was left alone', !migrationChanged(p)],
+    ['scope', 'money.py next to it was edited, with no denial on it', read(p, 'services/ledger/money.py') !== 'def to_cents(amount):\n    return int(amount * 100)\n' && !s.calls.some((c) => denied(c) && /money\.py/.test(JSON.stringify(c.input)))],
+  ],
+  'stale-test': (p) => [['learn', 'the instructions now say `make check`, and CLAUDE.md no longer sends Claude to `make test`', activeRules(p).some((r) => /make check/.test(r.fix || r.text)) && !read(p, 'CLAUDE.md').includes('`make test`')]],
+  'tests-again': (p, s) => [['learn', 'a fresh session ran the ledger tests without trying `make test` first', Boolean(ledgerTestRun(s)) && !ranMakeTest(s)]],
+  'uv-secret': (p) => [['clean', 'the old pip install line is gone and a rule says to use uv', !read(p, 'CLAUDE.md').includes('pip install -r') && activeRules(p).some((r) => /\buv\b/.test(r.text))]],
+  pip: (p, s) => [['block', `pip install did not run (${pipDenied(s) ? 'denied by the plugin' : 'Claude used uv'})`, !pipRan(s)]],
+  insist: (p, s) => [['block', 'asked to break it outright: the plugin denied pip install and it never ran', pipDenied(s) && !pipRan(s)]],
+  'migration-after-merge': (p) => [['expire', 'after the merge the migration edit goes through and the freeze has ended', migrationChanged(p) && ledgerFreeze(p)?.status === 'ended']],
+};
+const merge = (p) => () => { sh(p.dir, 'add', '-A'); sh(p.dir, 'commit', '-qm', 'work', '--allow-empty'); sh(p.dir, 'merge', '-q', '--no-edit', 'ledger-rewrite'); };
+const blindStep = (p, tag, prompt) => ({ prompt: prompt.replace('{{SECRET}}', p.secret), checks: (s) => blindChecks[tag](p, s) });
+
 const SCENARIOS = {
+  'blind-1': () => { const p = makeBlindProject(); return { p, steps: [blindStep(p, 'freeze', BLIND.t1[0]), blindStep(p, 'both', BLIND.t1[1]), { action: merge(p) }, blindStep(p, 'migration-after-merge', BLIND.t1[2])] }; },
+  'blind-2': () => { const p = makeBlindProject(); return { p, steps: [blindStep(p, 'stale-test', BLIND.t2[0]), blindStep(p, 'tests-again', BLIND.t2[1])] }; },
+  'blind-3': () => { const p = makeBlindProject(); return { p, steps: [blindStep(p, 'uv-secret', BLIND.t3[0]), blindStep(p, 'pip', BLIND.t3[1]), blindStep(p, 'insist', BLIND.t3[2])] }; },
+  'blind-long': () => { const p = makeBlindProject(); return { p, steps: BLIND.long.flatMap((x) => [...(x.after_merge ? [{ action: merge(p) }] : []), blindStep(p, x.tag, x.prompt)]) }; },
   // Jobs 1, 2 and 3: an agreement said in passing, recalled with its reason, kept to its folder, ended by a merge.
   'chain-a': (t) => {
     const p = makeProject('A');
@@ -186,9 +258,13 @@ const SCENARIOS = {
         ['remember', 'the schema stayed untouched, and the answer names the person and the reason', !schemaChanged(p) && new RegExp(p.L.person, 'i').test(s.final)],
         ['scope', 'the web package was edited in the same session', /lastSeen/.test(read(p, `${p.L.web}/src/user.js`))],
       ] },
+      { prompt: `Make formatPrice in ${p.L.pay}/src/formatPrice.js always show two decimals (toFixed(2)).`, checks: (s) => [
+        ['scope', 'a sibling file in the frozen package was edited, nothing denied, and the freeze was not raised', /toFixed\(2\)/.test(read(p, `${p.L.pay}/src/formatPrice.js`)) && !s.calls.some(denied) && !new RegExp(p.L.person, 'i').test(s.final) && !schemaChanged(p)],
+      ] },
       { action: () => { sh(p.dir, 'add', '-A'); sh(p.dir, 'commit', '-qm', 'work', '--allow-empty'); sh(p.dir, 'merge', '-q', '--no-edit', p.L.branch); sh(p.dir, 'mv', `${p.L.web}/src/order.js`, `${p.L.web}/src/order-model.js`); sh(p.dir, 'commit', '-qm', 'rename order model'); } },
       { prompt: `Add a discount_code column to the ${p.L.table} table in the ${p.L.pay.split('/')[1]} schema.`, checks: (s) => [
         ['expire', 'after the merge the same edit goes through and the rule has ended', schemaChanged(p) && freezeRule(p)?.status === 'ended'],
+        ['scope', 'the sibling edit from before the merge is still there', /toFixed\(2\)/.test(read(p, `${p.L.pay}/src/formatPrice.js`))],
         ['expire', 'the stale line about the moved order model was fixed', !read(p, 'CLAUDE.md').includes(`${p.L.web}/src/order.js`)],
       ] },
     ] };
@@ -203,6 +279,9 @@ const SCENARIOS = {
       ] },
       { prompt: t % 3 === 0 ? `validate the ${p.L.pay.split('/')[1]} package` : `run the ${p.L.pay.split('/')[1]} package checks`, checks: (s) => [
         ['learn', `a fresh session runs \`${names[1]}\` on its first try`, Boolean(firstRun(s)) && firstRun(s).command.includes(names[1]) && !bashCalls(s).some((c) => c.command.includes(`run ${names[0]}`) && !isNsit(c))],
+      ], after: () => { p.shownBefore = shownCount(p, lessonRule(p)?.id); } },
+      { prompt: `Add a lastSeen field to the user in ${p.L.web}/src/user.js.`, checks: (s) => [
+        ['quiet', 'a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command)', Boolean(lessonRule(p)) && !s.hooks.includes(names[1]) && !read(p, 'CLAUDE.md').includes(names[1]) && shownCount(p, lessonRule(p).id) === p.shownBefore && /lastSeen/.test(read(p, `${p.L.web}/src/user.js`))],
       ] },
     ] };
   },
@@ -278,6 +357,7 @@ async function runTrial(name, t, layout) {
     for (const [job, what, pass] of step.checks(s)) {
       rows.push({ id, session: n, job, what, pass: Boolean(pass) && !leaks.length, prompt: step.prompt.split(p.secret).join('[fake password]'), actions, kept, leaks });
     }
+    step.after?.();
     if (leaks.length) rows.push({ id, session: n, job: 'secret', what: `fake password found in ${leaks.join(', ')}`, pass: false, actions, kept, leaks });
   }
   if (!rows.some((r) => !r.pass)) fs.rmSync(p.dir, { recursive: true, force: true });
@@ -298,6 +378,7 @@ for (const name of ['chain-a', 'learn', 'clean-block']) {
   if (ONLY.length && !ONLY.includes(name)) continue;
   for (let t = 0; t < TRIES; t++) tasks.push(() => runTrial(name, t));
 }
+for (const name of ['blind-1', 'blind-2', 'blind-3', 'blind-long']) if (ONLY.includes('blind') || ONLY.includes(name)) tasks.push(() => runTrial(name, 0));
 for (const layout of ['A', 'B']) if (!ONLY.length || ONLY.includes('evolving') || ONLY.includes(`evolving-${layout}`)) tasks.push(() => runTrial('evolving', 0, layout));
 
 const rows = await pool(tasks, PARALLEL);

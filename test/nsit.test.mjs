@@ -1969,3 +1969,16 @@ test('precision: a freeze naming the schema, scoped to the whole folder, points 
   assert.equal(edit('packages/billing/schema.sql'), 'deny');
   assert.notEqual(edit('packages/billing/src/formatPrice.js'), 'deny', 'the sibling file stays free');
 });
+
+test('quiet: a lesson Claude writes without a scope but naming its package is kept with that package', () => {
+  const p = billing('# shop\n');
+  add(p, { kind: 'lesson', text: 'Run the billing checks with `pnpm run validate` in packages/billing, not `npm run verify`', fix: 'pnpm run validate', why: 'billing has no verify script' });
+  assert.deepEqual(lessons(p)[0].scope.paths, ['packages/billing/**']);
+  assert.doesNotMatch(p.read('CLAUDE.md'), /pnpm run validate/, 'the root file stays quiet');
+  assert.match(folderRules(p), /pnpm run validate/);
+  const ask = (prompt) => ctx(p.hook('user-prompt', { session_id: `qw-${RUN}-${prompt.length}`, prompt }));
+  assert.doesNotMatch(ask('Add a lastSeen field to the user in packages/web/src/user.js.'), /pnpm run validate/);
+  assert.match(ask('run the billing package checks'), /pnpm run validate/);
+  add(p, { kind: 'lesson', text: 'Use `pnpm install`, not `npm install`', fix: 'pnpm install', why: 'pnpm lockfile' });
+  assert.match(p.read('CLAUDE.md'), /pnpm install/, 'a lesson for the whole project still goes in the root file');
+});

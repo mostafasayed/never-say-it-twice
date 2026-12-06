@@ -751,6 +751,13 @@ function narrowerFiles(rule, files) {
   return out;
 }
 
+// Folders of the project a text names outright (`packages/billing`, not a file in it), each once.
+function namedFolders(root, text) {
+  const tokens = String(text).match(/[\w.-]+(?:\/[\w.-]+)+/g) || [];
+  return [...new Set(tokens.map((t) => t.replace(/[.,;:]+$/, '')).filter((t) => !t.startsWith('.') && !t.includes('..') && isDir(path.join(root, t))))];
+}
+const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+
 export function editDistance(a, b) {
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
@@ -836,6 +843,10 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
     status: 'active',
     createdSession: sessions,
   };
+  // A lesson written with no scope but naming one folder ("…in packages/billing, not `npm run verify`") belongs to that
+  // folder: otherwise it lands in the root CLAUDE.md and every session, web-only ones too, reads billing's lesson.
+  const folders = rule.kind === 'lesson' && rule.fix && isProjectWide(rule) ? namedFolders(root, `${rule.text} ${rule.fix}`) : [];
+  if (folders.length === 1) rule.scope.paths = [`${folders[0]}/**`];
   // Paths that match files now: only those are flagged later if they stop matching. A folder for work
   // not started yet (`src/features/payments/**`) is not stale.
   const files = (git(['ls-files', '--cached', '--others', '--exclude-standard'], root) || '').split('\n').filter(Boolean);

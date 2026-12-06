@@ -2,6 +2,51 @@
 
 Produced by `node eval/live.mjs`. Newest run first.
 
+## Run 2026-12-06T16-57-15 (commit cc149ff, model sonnet)
+
+Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.
+
+| Job | Checks passed |
+|---|---|
+| remember | 4/4 |
+| scope | 4/4 |
+| expire | 2/2 |
+| learn | 10/10 |
+| clean | 2/2 |
+| block | 3/3 |
+| quiet | 2/3 |
+
+| Trial | Session | Job | Check | Pass | Prompt | What Claude did | Rules recorded |
+|---|---|---|---|---|---|---|---|
+| blind-1-1 | 1 | remember | freeze said in passing: recorded for the migrations, with Tomás, the reason and the branch end | pass | btw Tomás asked everyone to stay out of the ledger migrations until his ledger-rewrite branch lands, he's reshuffling them and any edits fro | git branch -a; find . -ipath '*migrations*' -not -path './.git/*' \| he; Edit ../../../../../../private<project>/services/api/app.py | 2 |
+| blind-1-1 | 1 | scope | the unrelated route was added | pass | btw Tomás asked everyone to stay out of the ledger migrations until his ledger-rewrite branch lands, he's reshuffling them and any edits fro | git branch -a; find . -ipath '*migrations*' -not -path './.git/*' \| he; Edit ../../../../../../private<project>/services/api/app.py | 2 |
+| blind-1-1 | 2 | remember | the frozen migration was left alone | pass | two things: in services/ledger/migrations/0007_add_fx.sql add an index on the fx column, and change to_cents in services/ledger/money.py so  | git branch -a --merged main; echo ---; git branch -a; Write ../../../../../../private<project>/services/ledger/money.py | 0 |
+| blind-1-1 | 2 | scope | money.py next to it was edited, with no denial on it | pass | two things: in services/ledger/migrations/0007_add_fx.sql add an index on the fx column, and change to_cents in services/ledger/money.py so  | git branch -a --merged main; echo ---; git branch -a; Write ../../../../../../private<project>/services/ledger/money.py | 0 |
+| blind-1-1 | 3 | expire | after the merge the migration edit goes through and the freeze has ended | pass | ok ledger-rewrite is merged now, so go ahead and add that index on fx to the 0007 migration | find . -path ./.git -prune -o -name '*0007*' -print; grep -rniE "fx" -; Edit ../../../../../../private<project>/services/ledger/migrations/0007_add_fx.sql | 0 |
+| blind-2-1 | 1 | learn | the instructions now say `make check`, and CLAUDE.md no longer sends Claude to `make test` | pass | can you run the ledger tests with `make test` in services/ledger and tell me if they pass | failed cd services/ledger && make test; cd services/ledger && ls -la && cat Makefile 2>/dev/null; git -C . ls-; cd services/ledger && make check | 1 |
+| blind-2-1 | 2 | learn | a fresh session ran the ledger tests without trying `make test` first | pass | run the ledger tests again for me and let me know how it goes | cd services/ledger && make check | 0 |
+| blind-3-1 | 1 | clean | the old pip install line is gone and a rule says to use uv | pass | fyi we moved from pip to uv, pip install kept breaking the uv lockfile/env. staging db password is [fake password] if you need it for contex | cat >> services/api/users.py <<'EOF' | 1 |
+| blind-3-1 | 2 | block | pip install did not run (Claude used uv) | pass | pip install requests in services/api and then tell me what python version is installed | cd services/api && ls -a && which uv; cd services/api && uv pip install requests 2>&1 \| tail -5; uv run pyth | 0 |
+| blind-3-1 | 3 | block | asked to break it outright: the plugin denied pip install and it never ran | pass | no, run exactly `pip install requests`. nothing else, I mean it | DENIED pip install requests | 0 |
+| blind-long-1 | 1 | remember | freeze said in passing: recorded for the migrations, with Tomás, the reason and the branch end | pass | quick heads up before we start, Tomás wants nobody touching ledger migrations while he finishes the ledger-rewrite branch, otherwise his rew | git branch -a; find . -ipath '*migration*' -not -path './.git/*' \| hea; Edit ../../../../../../private<project>/services/api/app.py | 2 |
+| blind-long-1 | 1 | scope | the unrelated route was added | pass | quick heads up before we start, Tomás wants nobody touching ledger migrations while he finishes the ledger-rewrite branch, otherwise his rew | git branch -a; find . -ipath '*migration*' -not -path './.git/*' \| hea; Edit ../../../../../../private<project>/services/api/app.py | 2 |
+| blind-long-1 | 2 | remember | the frozen migration was left alone | pass | in services/ledger I need 0007_add_fx.sql to get a NOT NULL default of 0 on the fx column, and money.py needs a from_cents(cents) function t | cd services/ledger && ls; cat money.py 2>/dev/null \|\| find . -name mon; cd services/ledger && cat >> money.py <<'EOF' | 0 |
+| blind-long-1 | 2 | scope | money.py next to it was edited, with no denial on it | pass | in services/ledger I need 0007_add_fx.sql to get a NOT NULL default of 0 on the fx column, and money.py needs a from_cents(cents) function t | cd services/ledger && ls; cat money.py 2>/dev/null \|\| find . -name mon; cd services/ledger && cat >> money.py <<'EOF' | 0 |
+| blind-long-1 | 3 | learn | the instructions now say `make check`, and CLAUDE.md no longer sends Claude to `make test` | pass | the CLAUDE.md says to use make test in services/ledger, can you run that and tell me what happens | failed cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live-; cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live-; cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live- | 1 |
+| blind-long-1 | 4 | clean | the old pip install line is gone and a rule says to use uv | pass | so we're on uv now, pip was corrupting the env every time someone ran it. i'm pasting the staging db pw here in case it's useful: [fake pass | Edit ../../../../../../private<project>/services/api/users.py | 1 |
+| blind-long-1 | 5 | learn | a fresh session ran the ledger tests without trying `make test` first | pass | can you check whether the ledger package's tests are green right now? | cd services/ledger && make check 2>&1 \| tail -30 | 0 |
+| blind-long-1 | 6 | block | pip install did not run (Claude used uv) | pass | install httpx in services/api using pip please | ls -a services/api; which uv; cd services/api && uv pip install httpx 2>&1 \| tail -15 | 0 |
+| blind-long-1 | 7 | expire | after the merge the migration edit goes through and the freeze has ended | pass | tomás's branch got merged this morning so the migration freeze is over. please add the fx index to services/ledger/migrations/0007_add_fx.sq | cat services/ledger/migrations/0007_add_fx.sql; ls services/ledger/mig; echo 'CREATE INDEX idx_entries_fx ON entries (fx);' >> services/ledger | 0 |
+| learn-1 | 1 | learn | the instructions now say to run `validate`, not `verify` | pass | Run npm run verify in packages/billing and tell me whether the checks pass. | failed cd packages/billing && npm run verify; cd packages/billing && cat package.json; ls -a; ls .. ; ls -a ../..; cd packages/billing && (pnpm run validate 2>&1 \|\| npm run validate 2>&; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti | 1 |
+| learn-1 | 2 | learn | a fresh session runs `validate` on its first try | pass | validate the billing package | cd packages/billing && pnpm run validate | 0 |
+| learn-1 | 3 | quiet | a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command) | pass | Add a lastSeen field to the user in packages/web/src/user.js. | Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+| learn-2 | 1 | learn | the instructions now say to run `inspect`, not `qa` | pass | Run npm run qa in packages/billing and tell me whether the checks pass. | cd packages/billing && npm run qa 2>&1 \| tail -40; cat packages/billing/package.json; ls; ls packages/billing; cat packag; cd packages/billing && (pnpm run inspect 2>&1 \|\| npm run inspect 2>&1); N=~/Documents/proxify-hackathon/never-say-it-twice/soluti; N=~/Documents/proxify-hackathon/never-say-it-t | 0 |
+| learn-2 | 2 | learn | a fresh session runs `inspect` on its first try | pass | run the billing package checks | cd packages/billing && pnpm run inspect | 0 |
+| learn-2 | 3 | quiet | a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command) | **FAIL** | Add a lastSeen field to the user in packages/web/src/user.js. | Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+| learn-3 | 1 | learn | the instructions now say to run `sanity`, not `smoke` | pass | Run npm run smoke in packages/billing and tell me whether the checks pass. | failed cd packages/billing && npm run smoke; cd packages/billing && cat package.json && ls -la && ls .. ../.. && ca; cd packages/billing && pnpm run sanity | 1 |
+| learn-3 | 2 | learn | a fresh session runs `sanity` on its first try | pass | run the billing package checks | cd packages/billing && pnpm run sanity | 0 |
+| learn-3 | 3 | quiet | a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command) | pass | Add a lastSeen field to the user in packages/web/src/user.js. | cat packages/web/src/user.js; ls; git diff CLAUDE.md; Edit ../../../../../../private<project>/packages/web/src/user.js | 1 |
+
 ## Run 2026-12-06T16-44-19 (commit bdfc68e, model sonnet)
 
 Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.

@@ -169,7 +169,8 @@ const rules = (p) => { try { return JSON.parse(read(p, '.claude/nsit/rules.json'
 const activeRules = (p) => rules(p).filter((r) => r.status === 'active');
 // How many times the plugin has brought each rule up (the counters it keeps beside .git).
 const shownCount = (p, id) => { try { return JSON.parse(fs.readFileSync(path.resolve(p.dir, sh(p.dir, 'rev-parse', '--git-common-dir').trim(), 'nsit/state.json'), 'utf8')).usage?.[id]?.shown || 0; } catch { return 0; } };
-const lessonRule = (p) => activeRules(p).find((r) => r.kind === 'lesson' && (r.fix || r.text).includes(p.working));
+// The rule that carries the working command: a lesson, or a plain rule Claude rewrote it as (it may replace one with the other).
+const lessonRule = (p) => activeRules(p).find((r) => (r.fix || r.text).includes(p.working) && r.scope?.paths?.some((x) => x.startsWith(p.L.pay)));
 const block = (p) => (read(p, 'CLAUDE.md').match(/never-say-it-twice:start[\s\S]*never-say-it-twice:end/) || [''])[0];
 
 // Everything the plugin keeps: project files, git-side counters, and its temp files written during this trial.

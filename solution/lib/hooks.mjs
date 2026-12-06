@@ -211,7 +211,12 @@ export function userPrompt(input, root) {
       .sort((a, b) => b.score - a.score).slice(0, 3).map((x) => x.r);
     parts.push(`never-say-it-twice: the person says they have told you this before. Follow it now, then make it impossible to break: record it with nsit add${likely.length ? ` (it may be ${likely.map((r) => `${r.id} "${r.text}"`).join(' or ')}: if so, add again with "replaces":"<id>")` : ''}, and if it is a don't/never rule add "enforce" with the command or path (or a "check" for text in code), so breaking it is blocked next time instead of reminded. Tell the person it is now enforced.`);
   } else if (DECISION.test(prompt) || CORRECTION.test(prompt)) {
-    parts.push('never-say-it-twice: this message may hold a decision, rule, correction or reason that should outlast this task, even if it is said in passing next to another request. If it does, record it now, before starting the task, with nsit add: "who" when someone else decided it, "why", "scope" for the folder or files it covers, and "until" when it ends (for a branch, check git branch -a for the real name). If it is only about this one task, ignore this note.');
+    // A rule that already says part of it ("Install with `pnpm install`", written by Claude) must not swallow the
+    // person's own words: their reason and their "never npm" get lost if Claude decides it is covered.
+    const near = active(store).map((r) => ({ r, score: similarity(r.text, prompt) })).filter((x) => x.score >= 0.1)
+      .sort((a, b) => b.score - a.score).slice(0, 2).map((x) => x.r);
+    const update = near.length ? ` Rules that may already cover part of it: ${near.map((r) => `${r.id} "${r.text}" (why: ${r.why}; from: ${r.who})`).join('; ')}. If one does but lacks what the person just said (their reason, who decided, or a never/don't where it only recommends), update it: nsit add with "replaces":"<id>", keeping their words.` : '';
+    parts.push(`never-say-it-twice: this message may hold a decision, rule, correction or reason that should outlast this task, even if it is said in passing next to another request. If it does, record it now, before starting the task, with nsit add: "who" when someone else decided it, "why", "scope" for the folder or files it covers, and "until" when it ends (for a branch, check git branch -a for the real name).${update} If it is only about this one task, ignore this note.`);
   }
   // Rules meant for a kind of task, or for a folder the task names: bring them up only then.
   const session = loadSession(input.session_id, root);

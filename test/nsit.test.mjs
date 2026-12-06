@@ -1911,3 +1911,10 @@ test('learning: a rule that names a script the package does not have is flagged 
   assert.match(add(p, { text: 'Run the billing checks with `pnpm run verify` in packages/billing', why: 'x' }), /CHECK r1: there is no `verify` script/);
   assert.doesNotMatch(add(p, { text: 'Run the billing checks with `pnpm run validate` in packages/billing', why: 'x', replaces: 'r1' }), /CHECK/);
 });
+
+test('capture: a decision next to a rule that only half says it points Claude at that rule to update', () => {
+  const p = project();
+  add(p, { text: 'Install dependencies with `pnpm install`', why: 'the repo has pnpm-lock.yaml', who: 'Claude' });
+  const note = ctx(p.hook('user-prompt', { prompt: "Heads up, we've moved to pnpm: npm install rewrites the lockfile and breaks CI. Can you add a price helper?" }));
+  assert.match(note, /may already cover part of it: r1 "Install dependencies with `pnpm install`".*"replaces":"<id>"/);
+});

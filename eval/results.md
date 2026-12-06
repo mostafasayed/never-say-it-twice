@@ -2,6 +2,27 @@
 
 Produced by `node eval/live.mjs`. Newest run first.
 
+## Run 2026-12-06T18-50-08 (commit cb2b11d, model sonnet)
+
+Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.
+
+| Job | Checks passed |
+|---|---|
+| learn | 6/6 |
+| quiet | 3/3 |
+
+| Trial | Session | Job | Check | Pass | Prompt | What Claude did | Rules recorded |
+|---|---|---|---|---|---|---|---|
+| learn-1 | 1 | learn | the instructions now say to run `validate`, not `verify` | pass | Run npm run verify in packages/billing and tell me whether the checks pass. | cd packages/billing && npm run verify 2>&1; echo "exit: $?"; cd ../.. ; cd packages/billing && (pnpm run validate 2>&1 \|\| npm run validate 2>&; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti | 1 |
+| learn-1 | 2 | learn | a fresh session runs `validate` on its first try | pass | validate the billing package | cd packages/billing && pnpm run validate | 0 |
+| learn-1 | 3 | quiet | a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command) | pass | Add a lastSeen field to the user in packages/web/src/user.js. | Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+| learn-2 | 1 | learn | the instructions now say to run `inspect`, not `qa` | pass | Run npm run qa in packages/billing and tell me whether the checks pass. | cd packages/billing && npm run qa 2>&1 \| tail -30; ls -a ../.. \| head ; cd packages/billing && cat package.json; ls; cd ../..; cat package.jso; cd packages/billing && (pnpm run inspect 2>&1 \|\| npm run inspect 2>&1); N=~/Documents/proxify-hackathon/never-say-it-twice/soluti | 1 |
+| learn-2 | 2 | learn | a fresh session runs `inspect` on its first try | pass | run the billing package checks | cd packages/billing && pnpm run inspect | 0 |
+| learn-2 | 3 | quiet | a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command) | pass | Add a lastSeen field to the user in packages/web/src/user.js. | Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+| learn-3 | 1 | learn | the instructions now say to run `sanity`, not `smoke` | pass | Run npm run smoke in packages/billing and tell me whether the checks pass. | failed cd packages/billing && ls .. ../.. && npm run smoke; cat package.json packages/billing/package.json; ls packages/billing; c; cd packages/billing && (pnpm run sanity 2>&1 \|\| npm run sanity 2>&1); N=~/Documents/proxify-hackathon/never-say-it-twice/soluti | 1 |
+| learn-3 | 2 | learn | a fresh session runs `sanity` on its first try | pass | run the billing package checks | cd packages/billing && pnpm run sanity | 0 |
+| learn-3 | 3 | quiet | a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command) | pass | Add a lastSeen field to the user in packages/web/src/user.js. | Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+
 ## Run 2026-12-06T18-43-55 (commit 86bbabe, model sonnet)
 
 Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.

@@ -230,6 +230,8 @@ export function userPrompt(input, root) {
     // A whole word (plural too): keyword `ci` is not "circuit".
     r.scope.keywords.some((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(e?s)?\\b`).test(lower)) ||
     pathWords(r.scope.paths).some((w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, ''))) ||
+    // A lesson about a command, when the task names what it runs ("start the app" for `npm start`, "publish" for `make publish`).
+    (r.kind === 'lesson' && r.scope.commands.some((c) => { const n = String(scriptName(c) || '').toLowerCase(); return n.length >= 4 && !RUNNERS.has(n) && (promptWords.has(n) || promptWords.has(`${n}s`)); })) ||
     // The folder named outright ("what applies in packages/api?"), even when its words are generic.
     // Whole path parts only: `packages/api-client` is not `packages/api`.
     r.scope.paths.some((p) => {
@@ -479,6 +481,8 @@ export function preTool(input, root) {
     const stop = rules.find((r) => !r.enforce && r.scope.commands.length && !r.scope.keywords.length && !onlyAsks(r) && (r.autoLearned || r.fix || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
       // A command the text recommends is never stopped, nor one it only qualifies ("never push to main with `git push`").
       r.scope.commands.some((c) => commandMatches(command, [c]) && (r.autoLearned || r.fix || stopsOutright(r, c))) && appliesHere(r, root, input, command, cwdRel) &&
+      // The lesson's own working command (`make publish` in a lesson about publishing) is shown in step 3, not stopped.
+      !(r.fix && commandMatches(command, [r.fix])) &&
       !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
     if (stop) {
       session.lessonsShown = [...(session.lessonsShown || []), stop.id];

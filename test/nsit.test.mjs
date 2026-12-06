@@ -222,13 +222,14 @@ test('a broken store is never overwritten: the rules in CLAUDE.md stay, adding w
 
 // ---------- extensions ----------
 
-test('extension: a missing script and the script that did its job become a lesson in one session, in CLAUDE.md', () => {
+test('extension: a missing script and the script that did its job become a lesson in one session, brought up when the task or command is that one', () => {
   const p = project({ 'package.json': '{"scripts":{"dev":"vite"}}', 'web/index.html': '' });
   const fail = (sid) => p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'cd web && npm start' }, error: 'npm error Missing script: "start"' });
   assert.match(ctx(fail(`s-a-${RUN}`)), /record it as a lesson/);
   const out = p.hook('post-tool', { session_id: `s-a-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm run dev' } });
   assert.match(out.systemMessage, /learned: Run `npm run dev`, not `npm start`/);
-  assert.match(p.read('CLAUDE.md'), /Run `npm run dev`, not `npm start`/, 'read before the first command next time');
+  assert.ok(!p.exists('CLAUDE.md') || !p.read('CLAUDE.md').includes('npm run dev'), 'a lesson for one command is not in the root file');
+  assert.match(ctx(p.hook('user-prompt', { session_id: `s-p-${RUN}`, prompt: 'start the app so I can try it' })), /Run `npm run dev`, not `npm start`/, 'a task that names it gets it before the first command');
   assert.equal(fail(`s-b-${RUN}`)?.systemMessage, undefined, 'kept once');
   // Next session: the failing command is stopped once, with the lesson; a second try goes through.
   const pre = () => p.hook('pre-tool', { session_id: `s-c-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm start' } });
@@ -1993,4 +1994,17 @@ test('quiet: a lesson for a kind of task stays out of CLAUDE.md and comes up whe
   const ask = (prompt) => ctx(p.hook('user-prompt', { session_id: `rl-${RUN}-${prompt.length}`, prompt }));
   assert.match(ask('Prepare the 2.1 release please'), /make release-check/, 'a release task gets it before its first command');
   assert.doesNotMatch(ask('Fix the typo in the docs intro'), /release-check/);
+});
+
+test('quiet: a lesson for one command stays out of CLAUDE.md and first appears when that command is about to run', () => {
+  const p = project({ 'CLAUDE.md': '# shop\n', Makefile: 'publish:\n\techo ok\nrelease-check:\n\techo ok\n' });
+  add(p, { kind: 'lesson', text: 'Run `make publish` only after `make build`; it ships whatever is in dist/', fix: 'make publish', why: 'a publish shipped a stale dist/', scope: { commands: ['make publish'] } });
+  add(p, { kind: 'lesson', text: 'Run `make release-check`, not `make release-test`', fix: 'make release-check', why: 'release-test was renamed', scope: { commands: ['make release-test'] } });
+  assert.doesNotMatch(p.read('CLAUDE.md'), /make publish|release-check/, 'a docs session does not read them');
+  assert.doesNotMatch(ctx(p.hook('user-prompt', { session_id: `cp-a-${RUN}`, prompt: 'Fix the typo in the docs intro' })), /make publish/);
+  const pre = (sid, command) => p.hook('pre-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command } });
+  const publish = pre(`cp-b-${RUN}`, 'make publish');
+  assert.notEqual(decision(publish), 'deny', 'its own working command is not stopped');
+  assert.match(ctx(publish), /only after `make build`/, 'it is shown just before the command runs');
+  assert.equal(decision(pre(`cp-c-${RUN}`, 'make release-test')), 'deny', 'the command a lesson replaces is still stopped with the fix');
 });

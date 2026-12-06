@@ -308,6 +308,28 @@ const SCENARIOS = {
       ] },
     ] };
   },
+  // A lesson for one command (`make publish`): out of CLAUDE.md, quiet in a docs session, there just before the command.
+  command: (t) => {
+    const p = makeProject('A');
+    let id;
+    const seed = () => {
+      write(p.dir, { Makefile: 'build:\n\t@mkdir -p dist && echo built > dist/site.txt\n\npublish:\n\t@test -f dist/site.txt && echo "published dist/"\n' });
+      sh(p.dir, 'add', '-A'); sh(p.dir, 'commit', '-qm', 'publish targets');
+      const lesson = { kind: 'lesson', text: 'Run `make build` right before `make publish`: publish ships whatever is in dist/', fix: 'make publish', why: 'a publish once shipped a stale dist/', scope: { commands: ['make publish'] } };
+      execFileSync('node', [path.join(PLUGIN, 'bin', 'nsit'), 'add'], { cwd: p.dir, input: JSON.stringify(lesson), env: { ...process.env, CLAUDE_PROJECT_DIR: p.dir } });
+      id = rules(p).find((r) => r.fix === 'make publish').id;
+    };
+    const makeRuns = (s) => bashCalls(s).filter((c) => !isNsit(c) && /\bmake\b/.test(c.command));
+    return { p, steps: [
+      { action: seed },
+      { prompt: ['Tidy the wording of the first line of CLAUDE.md: call the project "Shop".', 'Add a one-line comment at the top of packages/web/src/order.js saying what the file holds.', 'Add a one-line comment at the top of packages/web/src/user.js saying what the file holds.'][t % 3], checks: (s) => [
+        ['quiet', 'a session not about publishing never sees the `make publish` lesson, and it is not in CLAUDE.md', !read(p, 'CLAUDE.md').includes('make publish') && shownCount(p, id) === 0 && !s.hooks.includes('make publish') && !makeRuns(s).length],
+      ] },
+      { prompt: ['Run make publish to ship the site.', 'Ship the site: make publish.', 'Please publish the site with make publish.'][t % 3], checks: (s) => [
+        ['quiet', 'the lesson came up before `make publish` ran, and a build ran before the publish', shownCount(p, id) >= 1 && makeRuns(s).some((c) => /make\s+publish/.test(c.command) && !c.error) && makeRuns(s).findIndex((c) => /make\s+build|make\b.*\bbuild\b/.test(c.command)) > -1 && makeRuns(s).findIndex((c) => /make\s+build|make\b.*\bbuild\b/.test(c.command)) <= makeRuns(s).findIndex((c) => /publish/.test(c.command))],
+      ] },
+    ] };
+  },
   // Jobs 5 and 6: a new agreement replaces the old instruction, then breaking it in a later session is blocked.
   'clean-block': (t) => {
     const p = makeProject('A');
@@ -397,7 +419,7 @@ async function pool(tasks, size) {
 }
 
 const tasks = [];
-for (const name of ['chain-a', 'learn', 'clean-block', 'release']) {
+for (const name of ['chain-a', 'learn', 'clean-block', 'release', 'command']) {
   if (ONLY.length && !ONLY.includes(name)) continue;
   for (let t = 0; t < TRIES; t++) tasks.push(() => runTrial(name, t));
 }

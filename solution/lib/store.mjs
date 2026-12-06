@@ -240,7 +240,7 @@ export function secretsSaid(text) {
   }
   // `REDIS_PASSWORD=…`, `api_key: …`: the value of a secret-named key too.
   for (const m of String(text ?? '').matchAll(KEY_VALUE)) {
-    const v = m[3].replace(/^(["'])(.*)\1$/, '$2');
+    const v = m[3].replace(/^(["'])(.*)\1$/, '$2').replace(/[`'".,;:)\]]+$/, ''); // not the Markdown around it: `KEY=value`.
     if (v.length >= 4 && !v.includes('[redacted]')) out.push(v);
   }
   return out;

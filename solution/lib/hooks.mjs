@@ -290,13 +290,14 @@ function namesDir(command, dir) {
 // (`cd packages/web && …`). A rule whose paths have no folder (`**/*.ts`) applies anywhere.
 // Where a command runs, relative to the project: the session folder, or the one a leading `cd` moves to, resolved from
 // it (`cd ../api`, an absolute path). null outside the project.
-const workDir = (command, cwdRel, root) => {
-  const cd = leadingCd(command);
-  // `npm --prefix ../api install`, `make -C sub`: the folder it works in, from where it runs.
-  const prefix = String(command).match(/(?:^|\s)(?:--prefix|--dir|--cwd|-C)[\s=]+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/)?.slice(1).find(Boolean);
-  if (!cd && !prefix) return cwdRel;
-  return relativePath(root, path.resolve(root, cwdRel || '.', cd || '.', prefix || '.'));
-};
+// `npm --prefix ../api install`, `make -C sub`: the folder it works in. Not past `--`: `npm run deploy -- --dir dist`
+// passes that to the script.
+const prefixOf = (command) => String(command).split(/\s--(?:\s|$)/)[0]
+  .match(/(?:^|\s)(?:--prefix|--dir|--cwd|-C)[\s=]+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/)?.slice(1).find(Boolean);
+// The absolute folder a command works in, from `base`: a leading `cd`, then a prefix option, resolved in that order.
+const workPath = (command, base) => path.resolve(base, leadingCd(command) || '.', prefixOf(command) || '.');
+const workDir = (command, cwdRel, root) => (leadingCd(command) || prefixOf(command)
+  ? relativePath(root, workPath(command, path.resolve(root, cwdRel || '.'))) : cwdRel);
 
 function commandHere(rule, command, cwdRel, root) {
   const dirs = rule.scope.paths.map((g) => g.split(/[*?{[]/)[0].replace(/\/+$/, '')).filter(Boolean);
@@ -445,7 +446,7 @@ export function preTool(input, root) {
   // Per rule: the parts of this line its commands match are only `npm --version`-style calls it doesn't name exactly.
   const onlyAsks = (r) => {
     // The commands the rule forbids, not ones it recommends ("Never use npm; use pnpm instead").
-    const forbids = r.scope.commands.filter((c) => !recommends(r, c));
+    const forbids = r.autoLearned ? r.scope.commands : r.scope.commands.filter((c) => !recommends(r, c));
     const hits = command === null ? [] : commandSegments(command).filter((s) => commandMatches(s, forbids));
     return hits.length > 0 && hits.every((s) => ASKS_ABOUT.test(s) && !r.scope.commands.some((c) => c.trim().replace(/\s+/g, ' ') === s));
   };
@@ -651,8 +652,7 @@ const MANIFESTS = ['package.json', 'Makefile', 'pyproject.toml', 'Cargo.toml', '
 // null when it can't be told safely: a `cd` to a folder that isn't there (the command never ran), or a folder
 // name that redaction would change (it is kept in the counters).
 function packageDir(root, cwd, command) {
-  const named = leadingCd(command) || String(command).match(/(?:^|\s)(?:--prefix|--dir|--cwd|-C)[\s=]+([^\s;&|]+)/)?.[1];
-  const start = path.resolve(cwd || root, named || '.');
+  const start = workPath(command, cwd || root);
   if (!fs.existsSync(start)) return null;
   const top = fs.realpathSync(root); // real paths: on macOS /var and /private/var are one folder
   for (let d = fs.realpathSync(start); ; d = path.dirname(d)) {

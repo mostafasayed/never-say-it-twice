@@ -1763,3 +1763,18 @@ test('post-Fable: key=value secrets across fields, exact replaces_line with a se
   assert.doesNotMatch(reason(`se-b-${RUN}`, 'npm --prefix ../api install', 'packages/web'), /No npm install in web/);
   assert.match(reason(`se-c-${RUN}`, 'npm --prefix ../web install', 'packages/api'), /No npm install in web/);
 });
+
+test('post-Fable: Markdown around a key=value secret, -- before --dir, cd plus --prefix in learning, python --version vs a lesson', () => {
+  const p = project({ 'packages/web/package.json': '{"scripts":{"deploy":"x"}}', 'packages/api/package.json': '{"scripts":{}}' });
+  add(p, { text: 'Ping with `redis-cli -a orchard-river-7 PING`', why: 'CI exports `REDIS_PASSWORD=orchard-river-7`.' });
+  assert.ok(!keptFiles(p).includes('orchard-river-7'));
+  add(p, { text: 'No deploys from web', why: 'CI deploys', scope: { paths: ['packages/web/**'] }, enforce: { commands: ['npm run deploy'] } });
+  const reason = (sid, command, cwd = '') => p.hook('pre-tool', { session_id: sid, cwd: path.join(p.dir, cwd), tool_name: 'Bash', tool_input: { command } })?.hookSpecificOutput?.permissionDecisionReason || '';
+  assert.match(reason(`sf2-a-${RUN}`, 'npm run deploy -- --dir ../dist', 'packages/web'), /No deploys from web/);
+  for (const sid of [`sf2-b-${RUN}`, `sf2-c-${RUN}`]) {
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'cd packages && npm --prefix api start' }, error: 'npm error Missing script: "start"' });
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'python scripts/x.py' }, error: 'zsh: command not found: python' });
+  }
+  assert.doesNotMatch(reason(`sf2-d-${RUN}`, 'npm start'), /fails/);
+  assert.equal(reason(`sf2-e-${RUN}`, 'python --version'), '');
+});

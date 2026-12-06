@@ -489,8 +489,9 @@ export const isProjectWide = (rule) =>
   !rule.scope.paths.length && !rule.scope.commands.length && !rule.scope.keywords.length;
 // In the CLAUDE.md block: project-wide rules, and project-wide lessons that say which command works. A lesson for one
 // package (`packages/billing/**`) goes in its folder's rule file and is brought up when the task or folder is that package:
-// someone working only on web never reads it, and the root file doesn't grow with every package's lessons.
-export const alwaysLoaded = (rule) => isProjectWide(rule) || (Boolean(rule.fix) && !rule.scope.paths.length);
+// someone working only on web never reads it, and the root file doesn't grow with every package's lessons. A lesson for
+// a kind of task ("release") is likewise brought up when the prompt is about that task, not read by a docs session.
+export const alwaysLoaded = (rule) => isProjectWide(rule) || (Boolean(rule.fix) && !rule.scope.paths.length && !rule.scope.keywords.length);
 
 // Backticked tokens in a rule's text: what the rule depends on still existing.
 export function backticked(text) {

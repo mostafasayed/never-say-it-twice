@@ -1985,3 +1985,12 @@ test('quiet: a lesson Claude writes without a scope but naming its package is ke
   add(p, { kind: 'lesson', text: 'Use `pnpm install`, not `npm install`', fix: 'pnpm install', why: 'pnpm lockfile' });
   assert.match(p.read('CLAUDE.md'), /pnpm install/, 'a lesson for the whole project still goes in the root file');
 });
+
+test('quiet: a lesson for a kind of task stays out of CLAUDE.md and comes up when the task is that one', () => {
+  const p = project({ 'CLAUDE.md': '# shop\n', Makefile: 'release-check:\n\techo ok\n' });
+  add(p, { kind: 'lesson', text: 'Before a release, run `make release-check`', fix: 'make release-check', why: 'the release target was renamed', scope: { keywords: ['release'] } });
+  assert.doesNotMatch(p.read('CLAUDE.md'), /release-check/, 'a docs session does not read it');
+  const ask = (prompt) => ctx(p.hook('user-prompt', { session_id: `rl-${RUN}-${prompt.length}`, prompt }));
+  assert.match(ask('Prepare the 2.1 release please'), /make release-check/, 'a release task gets it before its first command');
+  assert.doesNotMatch(ask('Fix the typo in the docs intro'), /release-check/);
+});

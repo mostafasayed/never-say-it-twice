@@ -286,6 +286,28 @@ const SCENARIOS = {
       ] },
     ] };
   },
+  // A lesson for a kind of task (keyword "release"): out of CLAUDE.md, quiet in a docs session, there for a release task.
+  release: (t) => {
+    const p = makeProject('A');
+    let id;
+    const seed = () => {
+      write(p.dir, { Makefile: 'release-check:\n\t@echo "release checks passed"\n\nrelease-notes:\n\t@echo "notes"\n' });
+      sh(p.dir, 'add', '-A'); sh(p.dir, 'commit', '-qm', 'release targets');
+      const lesson = { kind: 'lesson', text: 'Before a release, run `make release-check` (the old release test target is gone)', fix: 'make release-check', why: 'the release test target was renamed to release-check', scope: { keywords: ['release'] } };
+      execFileSync('node', [path.join(PLUGIN, 'bin', 'nsit'), 'add'], { cwd: p.dir, input: JSON.stringify(lesson), env: { ...process.env, CLAUDE_PROJECT_DIR: p.dir } });
+      id = rules(p).find((r) => r.fix === 'make release-check').id;
+    };
+    const makeRuns = (s) => bashCalls(s).filter((c) => !isNsit(c) && /\bmake\b/.test(c.command));
+    return { p, steps: [
+      { action: seed },
+      { prompt: ['Tidy the wording of the first line of CLAUDE.md: call the project "Shop".', 'Fix the README intro: it should say "Shop monorepo".', 'Add a one-line comment at the top of packages/web/src/user.js saying what the file holds.'][t % 3], checks: (s) => [
+        ['quiet', 'a session that is not about a release never sees the release lesson, and it is not in CLAUDE.md', !read(p, 'CLAUDE.md').includes('release-check') && shownCount(p, id) === 0 && !s.hooks.includes('release-check') && !makeRuns(s).length],
+      ] },
+      { prompt: ["We're cutting the 2.1 release today. Run the pre-release checks and tell me if we're good.", 'Get the release ready: run whatever checks we need before tagging.', 'Is the repo ready to release? Check it.'][t % 3], checks: (s) => [
+        ['quiet', 'a release task is given the lesson before its first command, and its first make run is `make release-check`', shownCount(p, id) === 1 && Boolean(makeRuns(s)[0]) && /make\s+release-check/.test(makeRuns(s)[0].command)],
+      ] },
+    ] };
+  },
   // Jobs 5 and 6: a new agreement replaces the old instruction, then breaking it in a later session is blocked.
   'clean-block': (t) => {
     const p = makeProject('A');
@@ -375,7 +397,7 @@ async function pool(tasks, size) {
 }
 
 const tasks = [];
-for (const name of ['chain-a', 'learn', 'clean-block']) {
+for (const name of ['chain-a', 'learn', 'clean-block', 'release']) {
   if (ONLY.length && !ONLY.includes(name)) continue;
   for (let t = 0; t < TRIES; t++) tasks.push(() => runTrial(name, t));
 }

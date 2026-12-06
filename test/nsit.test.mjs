@@ -1822,3 +1822,19 @@ test('f8c1892 review: only real instruction file names count, not archived copie
   const q = project({ 'packages/web/CLAUDE.md': '- Never run `npm test`\n', 'package.json': '{"scripts":{"test":"echo"}}' });
   assert.equal(decision(q.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'cd packages/web && npm test' } })), 'deny', 'nested real files still count');
 });
+
+// ---------- review of 76cda3f ----------
+
+test('76cda3f review: writers using a symlink and the real path share one lock', async () => {
+  const p = project();
+  const link = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nsit-link-')), 'proj');
+  fs.symlinkSync(p.dir, link);
+  const { spawn } = await import('node:child_process');
+  await Promise.all(Array.from({ length: 12 }, (_, i) => new Promise((resolve, reject) => {
+    const dir = i % 2 ? link : p.dir;
+    const child = spawn('node', [NSIT, 'add'], { cwd: dir, env: { ...process.env, CLAUDE_PROJECT_DIR: dir } });
+    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`add ${i} exited ${code}`))));
+    child.stdin.end(JSON.stringify({ text: `Mixed path rule number ${i} about topic${i}` }));
+  })));
+  assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules.length, 12);
+});

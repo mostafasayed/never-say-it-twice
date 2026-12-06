@@ -84,7 +84,7 @@ Beyond the six jobs:
 
 - **AGENTS.md.** Rules written in `AGENTS.md` (root or nested) are read (exact file names only: `OLD_CLAUDE.md` or `AGENTS.md.bak` is an archive and governs nothing), checked for staleness and blocked like CLAUDE.md ones. If `CLAUDE.md` imports it (`@AGENTS.md`), the managed block is written into `AGENTS.md`, so Codex, Cursor and other agents see the same rules. A repo with only `AGENTS.md` gets a one-line `CLAUDE.md` that imports it, because Claude Code reads CLAUDE.md. The hooks only run inside Claude Code; for code another agent writes, run `nsit verify` in a pre-commit hook or CI.
 - **Parallel branches.** `rules.json` is plain JSON. When two branches both add rules, git reports a conflict; the next session takes both sides and renumbers ids that clash. `history.jsonl` merges without conflicts (`merge=union`, set in `.claude/nsit/.gitattributes`). A store that cannot be read is never overwritten: nothing is saved until it is fixed, so no rule is lost, and Claude is told to fix it.
-- **Side by side.** Sessions running at the same time take turns writing (a lock file in the temp folder), so none loses another's rules. If `nsit add` or `nsit retire` can't get the lock in 10 seconds, it saves nothing and says to run it again.
+- **Side by side.** Sessions running at the same time take turns writing (a lock file in the temp folder, keyed by the project's real path, so a symlinked path shares it), so none loses another's rules. If `nsit add` or `nsit retire` can't get the lock in 10 seconds, it saves nothing and says to run it again.
 - **Worktrees.** Rules live in the tree, so they are reviewed in PRs with the code. Counters live in the shared git folder, so all worktrees add to the same counts.
 
 ## How it is built
@@ -115,7 +115,7 @@ solution/
 
 ```bash
 ./try-plugin ~/some-project      # Claude in that project with only this plugin
-node --test test/*.test.mjs      # 152 tests: each job, each extension, secrets, robustness, and every review finding
+node --test test/*.test.mjs      # 153 tests: each job, each extension, secrets, robustness, and every review finding
 ```
 
 The tests build throwaway git projects and drive the hooks the way Claude Code does. During the build I also ran real headless sessions on a small demo shop, loaded like `try-plugin`. They covered:

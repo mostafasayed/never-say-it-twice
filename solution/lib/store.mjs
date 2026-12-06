@@ -434,7 +434,11 @@ export function saveState(root, state) {
 // Hooks fail open: after waiting, they go on without the lock rather than stop the session.
 // `required` (nsit add, retire, replay) refuses instead, so a rule is never saved over another writer's.
 export function withLock(root, fn, { waitMs = 5000, required = false } = {}) {
-  const key = crypto.createHash('sha1').update(commonGitDir(root) || path.resolve(root)).digest('hex').slice(0, 16);
+  // The real path: a symlink and the real folder name the same store, so they must share one lock.
+  const where = commonGitDir(root) || path.resolve(root);
+  let real = where;
+  try { real = fs.realpathSync(where); } catch { /* keep the spelling */ }
+  const key = crypto.createHash('sha1').update(real).digest('hex').slice(0, 16);
   const file = path.join(os.tmpdir(), 'nsit-locks', `${key}.lock`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const sleeper = new Int32Array(new SharedArrayBuffer(4));

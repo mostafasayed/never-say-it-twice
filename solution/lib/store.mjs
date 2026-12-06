@@ -15,7 +15,7 @@ const DEFAULT_SOURCE = 'said in a Claude Code session';
 
 export function git(args, cwd) {
   try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim();
+    return execFileSync('git', ['-c', 'core.quotePath=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, maxBuffer: 256 * 1024 * 1024 }).trim();
   } catch {
     return null;
   }
@@ -33,6 +33,12 @@ export function defaultBranch(root) {
 // Outside git, walk up to the folder that already holds the store (or a .claude folder / CLAUDE.md),
 // so `cd sub && nsit add` doesn't start a second store in sub/.
 export function projectRoot(cwd = process.cwd()) {
+  // An existing store wins, from here up to the repo's top: the hooks (given the project folder) and `nsit add`
+  // (run wherever Claude's shell is) then use the same store, even when Claude was started in a subfolder.
+  for (let d = path.resolve(cwd); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, STORE_DIR, 'rules.json'))) return d;
+    if (fs.existsSync(path.join(d, '.git')) || d === os.homedir() || path.dirname(d) === d) break;
+  }
   if (process.env.CLAUDE_PROJECT_DIR) return process.env.CLAUDE_PROJECT_DIR;
   const top = git(['rev-parse', '--show-toplevel'], cwd);
   if (top) return top;
@@ -45,7 +51,8 @@ export function projectRoot(cwd = process.cwd()) {
   return cwd;
 }
 
-export const today = () => new Date().toISOString().slice(0, 10);
+// The local date (`sv` formats as YYYY-MM-DD): a rule made after midnight here is dated today, not yesterday in UTC.
+export const today = () => new Date().toLocaleDateString('sv');
 
 export function whoIsUser(root) {
   return git(['config', 'user.name'], root) || process.env.USER || 'the user';
@@ -68,7 +75,8 @@ const SECRET_PATTERNS = [
   /\bglpat-[\w-]{20,}/g,
   /hooks\.slack\.com\/services\/\S+/g,
   /\bBasic [A-Za-z0-9+/=]{12,}/g,
-  /(?<=\s-u\s?)[^\s:]+:\S+/g, // curl -u user:pass
+  /(?<=\s-u\s?)[^\s:]*:\S+/g, // curl -u user:pass (or `-u :token`)
+  /(?<=--user[= ]["']?)[^\s"':]*:[^\s"']+/g, // curl --user user:pass
   /(?<=--(?:token|password|secret|api-key|apikey)[= ])\S+/gi,
   /(?<=\bmysql\b.*\s-p)\S{4,}/g,
 ];
@@ -77,17 +85,31 @@ const SECRET_PATTERNS = [
 const SECRET_WORD = String.raw`(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD|PW|API[_-]?KEY|KEY|SALT|AUTH|CREDENTIALS?|DSN|SIGNATURE|SIG|PIN|OTP)`;
 const SECRET_KEY_NAME = String.raw`(?:[A-Za-z0-9]+[_-])*[A-Za-z0-9]*?${SECRET_WORD}(?:[_-][A-Za-z0-9]+)*`;
 // `API_TOKEN=abc123…`, `password: "hunter22"`, `api_key=abcdefghijklmno`: a value, not prose like "password: hashed with bcrypt".
-const KEY_VALUE = new RegExp(String.raw`\b(${SECRET_KEY_NAME}["']?)(\s*[=:]\s*)("[^"]+"|'[^']+'|(?=[^\s,;&]*\d)[^\s,;&]{6,}|[^\s,;&]{8,})`, 'gi');
+const KEY_VALUE = new RegExp(String.raw`\b(${SECRET_KEY_NAME}["']?)(\s*[=:]\s*)("[^"]+"|'[^']+'|\x60[^\x60]+\x60|(?=[^\s,;&]*\d)[^\s,;&]{6,}|[^\s,;&]{8,})`, 'gi');
 const SECRET_NAME = new RegExp(String.raw`(^|[_-])${SECRET_WORD}([_-]|$)|PRIVATE|DATABASE_URL|CONNECTION|CERT`, 'i');
-const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^/\s@]+@/gi;
+// An Authorization or Cookie header's credential, any scheme (`ApiKey x`), quoted JSON header names too. Only a
+// credential-looking value (a known scheme, a digit, or 16+ characters): "Authorization: require a second reviewer" is a rule.
+const AUTH_HEADER = /(["']?(?:proxy-)?authorization["']?\s*[:=]\s*["']?)(?:([A-Za-z][\w-]*)\s+)?([^\s"'`,;]+)/gi;
+const authHeader = (m, head, scheme, cred) => {
+  const known = /^(bearer|basic|token|digest)$/i.test(scheme || '');
+  if (!known && !/\d/.test(cred) && cred.length < 16) return m;
+  return `${head}${scheme ? `${scheme} ` : ''}[redacted]`;
+};
+// Every value in a Cookie header (`theme=dark; sessionid=…`): any of them can be the session.
+const COOKIE_HEADER = /(["']?(?:set-)?cookie["']?\s*[:=]\s*["']?)([^\n"'`]+)/gi;
+// "The staging password is `orchard-river-7`": a value said in words. Redacted when quoted, or with a digit, or long.
+const PROSE_SECRET = /(\b(?:password|passwd|passphrase|secret|token|api[ _-]?key|pin|credentials?)(?:\s+(?:is|was|are)\s+|\s*[=:]\s*))(?:"([^"\n]+)"|'([^'\n]+)'|`([^`\n]+)`|([^\s"'`,;]+?)(?=[\s,;]|\.(?:\s|$)|$))/gi;
+const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:)[^/\s@]+@/gi; // `redis://:pw@host` has no user
 const URL_SECRET_PARAM = /([?&][\w.-]*(?:key|token|secret|sig|signature|password|passwd|pass|auth|code|credential|session)[\w.-]*=)[^&\s#"']+/gi;
 // Values that are never secrets: they would only mangle rules if redacted.
-const PLAIN_VALUE = /^(true|false|yes|no|on|off|null|none|localhost|127\.0\.0\.1|0\.0\.0\.0|development|production|test|testing|staging|debug|info|warn|warning|error)$/i;
+const FLAG_VALUE = /^(true|false|yes|no|on|off|null|none)$/i;
+// Usually not secrets, but under a secret name (`DB_PASSWORD=development`) they are one: then redacted as a whole word.
+const PLAIN_VALUE = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|development|production|test|testing|staging|debug|info|warn|warning|error)$/i;
 // A short number (`PORT=3000`, `TIMEOUT=30`) is plain too, unless the key says it is a secret (`DB_PASS=84920175`).
 const SHORT_NUMBER = /^\d{1,7}(\.\d+)*$/;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', 'vendor', '.venv', 'venv', '.next', '.turbo', 'coverage', 'target', '.cache']);
 
-// Every .env* file in the project (subfolders too: `apps/api/.env`), except examples.
+// Every .env file in the project (subfolders too: `apps/api/.env`): `.env*`, `*.env` (`secrets.env`) and `.envrc`, except examples.
 function envFiles(root) {
   const found = [];
   // Any depth (`services/shop/deploy/overlays/local/api/.env`). ponytail: bounded by folder count; past it the scan
@@ -97,7 +119,7 @@ function envFiles(root) {
     let entries = [];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
-      if ((e.isFile() || e.isSymbolicLink()) && /^\.env(\..+)?$/.test(e.name) && !/\.(example|sample|template|dist|defaults)$/.test(e.name)) found.push(path.join(dir, e.name));
+      if ((e.isFile() || e.isSymbolicLink()) && isEnvFile(e.name)) found.push(path.join(dir, e.name));
       else if (e.isDirectory() && !e.isSymbolicLink() && !SKIP_DIRS.has(e.name)) {
         if (--budget <= 0) { found.incomplete = true; return; }
         walk(path.join(dir, e.name));
@@ -105,42 +127,91 @@ function envFiles(root) {
     }
   };
   walk(root);
+  // A project inside a bigger repo (`packages/api` in a monorepo) also uses the .env files above it, up to the repo top.
+  // Only inside a repo: a standalone folder has no business with its parents' files.
+  const top = repoTop(root);
+  for (let d = path.resolve(root); top && d !== top && path.dirname(d) !== d;) {
+    d = path.dirname(d);
+    try { for (const e of fs.readdirSync(d, { withFileTypes: true })) if ((e.isFile() || e.isSymbolicLink()) && isEnvFile(e.name)) found.push(path.join(d, e.name)); } catch { break; }
+  }
   return found;
 }
+// The folder holding `.git` (a folder, or a worktree's file) at or above `dir`, or null outside git. No git process.
+export function repoTop(dir) {
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    if (path.dirname(d) === d) return null;
+  }
+}
+const isEnvFile = (name) => /^\.env(\..+)?$|^\.envrc$|.\.env$/.test(name) && !/(example|sample|template|dist|defaults)(\.env)?$/.test(name);
 
 const ENV_SCAN_FOLDERS = 20000;
 const envCache = new Map();
 const envIncomplete = new Set();
 // True when the .env scan stopped early in this project (a very large tree): redaction may miss a value.
 export const envScanIncomplete = (root) => { envValues(root); return envIncomplete.has(root); };
+// { values: redacted wherever they appear, words: short or plain secrets, redacted only as a whole word }
 function envValues(root) {
   if (envCache.has(root)) return envCache.get(root);
   const values = new Set();
+  const words = new Set();
   const files = envFiles(root);
   if (files.incomplete) envIncomplete.add(root);
   for (const file of files) {
     let text = '';
-    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    for (const line of text.split('\n')) {
+    try { text = fs.readFileSync(file, 'utf8'); } catch { envIncomplete.add(root); continue; } // found but unreadable: the scan is not complete
+    const lines = text.split(/\r?\n/); // a .env saved on Windows ends its lines with \r\n
+    for (const [i, line] of lines.entries()) {
       const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[=:]\s*(.*)$/);
       if (!m) continue;
       // A quoted value ends at its closing quote (a # inside it is part of it); only an unquoted one has comments.
       const raw = m[2].trim();
-      const quoted = raw.match(/^(["'])(.*?)\1/);
+      // A double-quoted value may hold escaped quotes (`"{\"password\":\"…\"}"`): read to the real closing quote, then unescape.
+      const dq = raw.match(/^"((?:[^"\\]|\\.)*)"/);
+      const quoted = dq ? [dq[0], '"', dq[1].replace(/\\(.)/g, '$1')] : raw.match(/^(['`])(.*?)\1/);
       // Unquoted: dotenv ends the value at any #, but a shell keeps `a#b` whole. Both are redacted.
-      const candidates = quoted ? [quoted[2]] : [raw.replace(/\s+#.*$/, ''), raw.replace(/#.*$/, '').trim()];
+      // A quote that doesn't close on this line opens a value over several lines: its first line is still a value.
+      const bare = raw.replace(/^["'`]/, '');
+      // Both readings of a double-quoted value: unescaped, and as written (a shell keeps `\l` in "maple\leaf").
+      const candidates = quoted ? [...new Set([quoted[2], dq ? dq[1] : quoted[2]])] : [bare.replace(/\s+#.*$/, ''), bare.replace(/#.*$/, '').trim()];
+      // The rest of a value over several lines (a quote not closed on its own line): every line of it.
+      const open = !quoted && raw.match(/^(["'`])/)?.[1];
+      for (let j = i + 1; open && j < lines.length; j++) {
+        candidates.push(lines[j].split(open)[0].trim());
+        if (lines[j].includes(open)) break;
+      }
+      // Quoted strings inside a value (`CFG={"key":"…"}`) can be said on their own.
+      for (const v of [...candidates]) for (const q of v.matchAll(/"([^"]{6,})"|'([^']{6,})'/g)) candidates.push(q[1] ?? q[2]);
       const secretKey = SECRET_NAME.test(m[1]);
-      for (const value of candidates) {
-        if (value.length < 4 || PLAIN_VALUE.test(value) || (!secretKey && SHORT_NUMBER.test(value))) continue;
-        // Any value of a secret-named key; any other value long enough to be one (`APP_NAME=shop` stays readable).
-        if (secretKey || value.length >= 8) values.add(value);
+      // The password inside a connection string (user, colon, password, @ host) can be said on its own.
+      const fromUrl = new Set();
+      for (const url of candidates) {
+        const pw = url.match(/^[a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:([^/\s@]+)@/i)?.[1];
+        if (pw) { fromUrl.add(pw); try { fromUrl.add(decodeURIComponent(pw)); } catch { /* not encoded */ } }
+      }
+      candidates.push(...fromUrl);
+      for (const value of new Set(candidates)) {
+        if (FLAG_VALUE.test(value)) continue;
+        // A secret-named key's value always goes (`ADMIN_PIN=007`, `DB_PASSWORD=dev`): a short or plain one
+        // as a whole word only, so `dev` doesn't also cut "devops" apart.
+        if (secretKey || fromUrl.has(value)) {
+          if (value.length < 3) continue;
+          (value.length < 8 || PLAIN_VALUE.test(value) ? words : values).add(value);
+          continue;
+        }
+        // Any other value long enough to be one (`APP_NAME=shop`, `PORT=3000` stay readable); a shorter one that mixes
+        // letters with digits or symbols (`hunter2`) as a whole word.
+        if (PLAIN_VALUE.test(value) || SHORT_NUMBER.test(value)) continue;
+        if (value.length >= 8) values.add(value);
+        else if (value.length >= 4 && /[a-z]/i.test(value) && /[^a-z]/i.test(value)) words.add(value);
       }
     }
   }
   // Longest first, so a value that contains another is removed whole.
-  const sorted = [...values].sort((a, b) => b.length - a.length);
-  envCache.set(root, sorted);
-  return sorted;
+  const longestFirst = (set) => [...set].sort((a, b) => b.length - a.length);
+  const found = { values: longestFirst(values), words: longestFirst(words) };
+  envCache.set(root, found);
+  return found;
 }
 
 // Shannon entropy in bits per character: random keys are high, words and identifiers are low.
@@ -159,11 +230,36 @@ function looksRandom(token) {
   return /[a-z]/.test(bare) && /[A-Z]/.test(bare) && /\d/.test(bare) && entropy(bare) >= 3.5;
 }
 
-export function redact(text, root) {
+// Values a text names as a secret ("the password is `…`"): redacted wherever else they appear too.
+export function secretsSaid(text) {
+  const out = [];
+  for (const m of String(text ?? '').matchAll(PROSE_SECRET)) {
+    const [, , dq, sq, bq, bare] = m;
+    const v = dq ?? sq ?? bq ?? (bare && (/\d/.test(bare) || bare.length >= 12) ? bare : null);
+    if (v && v.length >= 4) out.push(v);
+  }
+  // `REDIS_PASSWORD=…`, `api_key: …`: the value of a secret-named key too.
+  for (const m of String(text ?? '').matchAll(KEY_VALUE)) {
+    const v = m[3].replace(/^(["'`])(.*)\1$/, '$2').replace(/[`'".,;:)\]]+$/, '').replace(/^[`'"(\[]+/, ''); // not the Markdown around it: `KEY=value`, KEY: `value`.
+    if (v.length >= 4 && !v.includes('[redacted]')) out.push(v);
+  }
+  return out;
+}
+
+export function redact(text, root, said = secretsSaid(text)) {
   if (typeof text !== 'string' || !text) return text;
   let out = text;
-  for (const value of envValues(root)) out = out.split(value).join('[redacted]');
+  for (const v of [...said].sort((a, b) => b.length - a.length)) out = out.split(v).join('[redacted]');
+  const env = envValues(root);
+  for (const value of env.values) out = out.split(value).join('[redacted]');
+  for (const word of env.words) out = out.replace(new RegExp(`(?<![\\w])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'g'), '[redacted]');
   for (const re of SECRET_PATTERNS) out = out.replace(re, '[redacted]');
+  out = out.replace(PROSE_SECRET, (m, head, dq, sq, bq, bare) => {
+    const q = dq != null ? '"' : sq != null ? "'" : bq != null ? '`' : '';
+    return q ? `${head}${q}[redacted]${q}` : /\d/.test(bare) || bare.length >= 12 ? `${head}[redacted]` : m;
+  });
+  out = out.replace(AUTH_HEADER, authHeader);
+  out = out.replace(COOKIE_HEADER, (_, head, pairs) => `${head}${pairs.replace(/=[^;\s]+/g, '=[redacted]')}`);
   out = out.replace(URL_PASSWORD, '$1[redacted]@');
   out = out.replace(URL_SECRET_PARAM, '$1[redacted]');
   out = out.replace(KEY_VALUE, (_, key, sep) => `${key}${sep}[redacted]`);
@@ -226,8 +322,11 @@ function uniqueIds(store) {
 // so the rules already in CLAUDE.md are not wiped by an empty store.
 export function load(root) {
   const file = path.join(root, STORE_DIR, 'rules.json');
-  if (!fs.existsSync(file)) return emptyStore();
-  const text = fs.readFileSync(file, 'utf8');
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (err) {
+    if (err.code === 'ENOENT') return emptyStore();
+    return { ...emptyStore(), corrupt: path.join(STORE_DIR, 'rules.json') }; // there but unreadable (permissions): never overwritten
+  }
   try {
     const data = JSON.parse(text);
     if (!Array.isArray(data.rules)) throw new Error('no rules array');
@@ -295,9 +394,13 @@ function commonGitDir(root) {
 
 // Counters live in the shared git folder, so every worktree of a repo adds to the same counts
 // (a failure in two worktrees is two sessions) and they never show up as a change to commit.
+// A second store in the same repo (`packages/api` with its own .claude/nsit) gets its own counters, under an opaque name.
 export function stateFile(root) {
   const common = commonGitDir(root);
-  return common ? path.join(common, 'nsit', 'state.json') : path.join(root, STORE_DIR, 'state.json');
+  if (!common) return path.join(root, STORE_DIR, 'state.json');
+  const top = repoTop(root);
+  const ns = top ? path.relative(top, path.resolve(root)).split(path.sep).join('/') : '';
+  return path.join(common, 'nsit', ns ? `state-${crypto.createHash('sha1').update(ns).digest('hex').slice(0, 12)}.json` : 'state.json');
 }
 
 // Small JSON state that outlives sessions: how often rules were broken, shown and blocked,
@@ -327,8 +430,9 @@ export function saveState(root, state) {
 
 // One writer at a time per repo: sessions running side by side must not lose each other's rules.
 // The lock is a file made with O_EXCL; a lock older than 30 s is from a process that died.
-// Fails open: after waiting, it goes on without the lock rather than stop the session.
-export function withLock(root, fn, { waitMs = 5000 } = {}) {
+// Hooks fail open: after waiting, they go on without the lock rather than stop the session.
+// `required` (nsit add, retire, replay) refuses instead, so a rule is never saved over another writer's.
+export function withLock(root, fn, { waitMs = 5000, required = false } = {}) {
   const key = crypto.createHash('sha1').update(commonGitDir(root) || path.resolve(root)).digest('hex').slice(0, 16);
   const file = path.join(os.tmpdir(), 'nsit-locks', `${key}.lock`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -344,6 +448,7 @@ export function withLock(root, fn, { waitMs = 5000 } = {}) {
       Atomics.wait(sleeper, 0, 0, 10 + Math.floor(Math.random() * 20));
     }
   }
+  if (!held && required) throw new Error('another session is saving rules right now: nothing was saved, run the same command again');
   try {
     return fn();
   } finally {
@@ -383,7 +488,13 @@ export function backticked(text) {
   return [...String(text).matchAll(/`([^`\n]+)`/g)].map((m) => m[1].trim());
 }
 
-const words = (s) => new Set(String(s).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 2));
+// Memoized: the cleanup scan compares every instruction line with every other one.
+const wordCache = new Map();
+const words = (s) => {
+  let w = wordCache.get(s);
+  if (!w) wordCache.set(s, (w = new Set(String(s).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((x) => x.length > 2))));
+  return w;
+};
 
 export function similarity(a, b) {
   const A = words(a);
@@ -432,7 +543,7 @@ const matchesGlob = (f, g) => pathMatches(f, [g]);
 // ---------- what a rule is for and against ----------
 
 // Tools a rule can be for or against, besides anything backticked and the project's own dependencies.
-const TOOL_WORDS = new Set(('npm pnpm yarn bun npx pip pipenv poetry uv conda cargo go gradle maven mvn make cmake docker podman ' +
+export const TOOL_WORDS = new Set(('npm pnpm yarn bun npx pip pipenv poetry uv conda cargo go gradle maven mvn make cmake docker podman ' +
   'node deno jest vitest mocha jasmine ava playwright cypress puppeteer pytest unittest rspec prettier eslint biome ' +
   'tslint standard rome black ruff flake8 pylint mypy isort tsc babel swc esbuild webpack vite rollup parcel turbo nx lerna ' +
   'moment dayjs date-fns luxon lodash underscore ramda axios fetch got superagent redux zustand mobx recoil jotai ' +
@@ -456,22 +567,45 @@ export function projectWords(root) {
 // `Use pnpm, not npm` -> pnpm: +1, npm: -1. Only for directive lines ("use", "never", "only"…): a line
 // that just mentions a tool takes no side.
 // "in this repo", "for everything", "anywhere": they name the whole project, so they limit nothing.
-const WHOLE_PROJECT = /\b(for (everything|anything|all)|in (this|the|our) (repo(sitory)?|project|codebase|monorepo|app)|anywhere|everywhere|ever)\b/gi;
+export const WHOLE_PROJECT = /\b(for (everything|anything|all)|in (this|the|our) (repo(sitory)?|project|codebase|monorepo|app)|anywhere|everywhere|ever)\b/gi;
 
-export function stances(text, extra = new Set()) {
+const stanceCache = new WeakMap();
+const NO_EXTRA = new Set();
+export function stances(text, extra = NO_EXTRA) {
+  let cache = stanceCache.get(extra);
+  if (!cache) stanceCache.set(extra, (cache = new Map()));
+  if (!cache.has(text)) cache.set(text, stancesOf(text, extra));
+  return cache.get(text);
+}
+function stancesOf(text, extra) {
   const out = new Map();
   text = String(text).replace(WHOLE_PROJECT, ' ');
   // "Don't run `pnpm test` in watch mode in CI" bans one use, not pnpm: a qualified ban takes no side.
+  // So does one after a leading condition: "For CI builds, never use npm".
   if (!DIRECTIVE.test(text) || (AGAINST.test(text) && QUALIFIER.test(text))) return out;
+  if (AGAINST.test(text) && /^\W*(in|for|when|while|during|on|inside|outside|if|unless|before|after|within)\b[^.;:]*,/i.test(text)) return out;
   for (const clause of clauses(text)) {
     const lower = clause.toLowerCase();
     const named = backticked(clause).flatMap((t) => [t.toLowerCase(), t.toLowerCase().split(/\s+/)[0]]);
     const words = (lower.replace(/`[^`]*`/g, ' ').match(/[a-z@][\w.@/-]*/g) || []).filter((w) => TOOL_WORDS.has(w) || extra.has(w));
     for (const t of new Set([...named.filter((n) => n.includes(' ') || TOOL_WORDS.has(n) || extra.has(n) || /[/.]/.test(n)), ...words])) {
       if (out.has(t)) continue;
-      const at = lower.indexOf(t);
+      // As a whole word: `npm` inside "pnpm" is not npm ("Use pnpm instead of npm" is against npm).
+      const at = lower.search(new RegExp(`(?<![\\w@/.-])${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`));
       out.set(t, AGAINST.test(lower.slice(0, at < 0 ? 0 : at)) ? -1 : 1);
     }
+  }
+  for (const t of negatedLists(text, extra)) out.set(t, -1); // "Never use npm, yarn, or bun": all three against
+  return out;
+}
+
+// Tools in a directly negated list, read before commas split it: "Never use npm, yarn, or bun" -> npm, yarn, bun.
+function negatedLists(text, extra) {
+  const out = [];
+  for (const c of String(text).toLowerCase().replace(/`/g, '').split(/[;:.!?()—–]|\bbut\b/)) {
+    const list = c.trim().match(/\b(never|not|don'?t|do not|must not|mustn'?t|no|avoid|stop)\s+(?:(?:run|use|call|execute|invoke|using)\s+)?(.+)$/)?.[2]
+      .split(/\s*,\s*(?:or\s+|and\s+|nor\s+)?|\s+(?:or|and|nor)\s+/).map((t) => t.trim()).filter(Boolean);
+    if (list?.length > 1 && list.every((t) => TOOL_WORDS.has(t) || extra.has(t))) out.push(...list);
   }
   return out;
 }
@@ -493,9 +627,21 @@ export function clauses(text) {
 export function bannedCommands(text, extra) {
   text = String(text).replace(WHOLE_PROJECT, ' ');
   const avoided = [...stances(text, extra)].filter(([, side]) => side < 0).map(([t]) => t);
-  const parts = clauses(text).map((c) => c.toLowerCase().replace(/`/g, '').trim());
-  return avoided.filter((t) => parts.some((c) => c === t || c.endsWith(` ${t}`)));
+  // "Never use npm instead of pnpm" puts both sides under negations: which one is banned can't be read safely.
+  const parts = clauses(text).map((c) => c.toLowerCase().replace(/`/g, '').trim())
+    .filter((c) => !(/\b(instead of|rather than)\b/.test(c) && LEADING_NEG.test(c)));
+  const banned = avoided.filter((t) => parts.some((c) => (c === t || c.endsWith(` ${t}`)) && (c === t || governs(c.slice(0, c.length - t.length)))));
+  // A negated list bans every tool in it, unless the line is qualified ("In CI, never use npm or yarn": no stances at all).
+  if (avoided.length) banned.push(...negatedLists(text, extra || NO_EXTRA).filter((t) => avoided.includes(t)));
+  return [...new Set(banned)];
 }
+
+// The words before a tool or command put it under a negation directly: "not ", "never use ", "instead of ",
+// "don't use npm or " (a list). "never push directly to main with " does not: the ban is on something else.
+// "Never use npm instead of pnpm" negates both sides: neither is taken as banned.
+const LEADING_NEG = /^\W*(\w+[\s,]+)?(never|don'?t|do not|must not|no|avoid|stop)\b/i;
+export const governs = (before) => !(LEADING_NEG.test(before) && /\b(instead of|rather than)\s+((run|use|call|execute|invoke|using)\s+)?$/i.test(before)) &&
+  /(^|\b)(never|not|don'?t|do not|must not|mustn'?t|no|avoid|stop|instead of|rather than)\s+((run|use|call|execute|invoke|using)\s+)?([\w.@/-]+\s+(or|and|nor)\s+)*$/i.test(before);
 
 // How two instructions relate: they take opposite sides on something, or the same side on everything they share.
 // `loose`: one saying all the other says on the same side counts as the same ("Always use pnpm" and
@@ -509,8 +655,18 @@ export function relation(a, b, extra, { loose = false } = {}) {
   if (against) return { kind: 'contradicts', token: against };
   const covers = (X, Y) => [...X.keys()].every((t) => Y.get(t) === X.get(t));
   const sameSides = loose ? covers(A, B) || covers(B, A) : A.size === B.size && covers(A, B);
-  return sameSides ? { kind: 'duplicates', token: shared[0] } : null;
+  if (!sameSides) return null;
+  // "Use pnpm to build the frontend" and "Use pnpm to run migrations" share a tool, not a task: not the same instruction.
+  if (!loose) {
+    const tools = new Set([...A.keys(), ...B.keys()].flatMap((t) => t.split(/[^a-z0-9]+/)));
+    const [ra, rb] = [a, b].map((t) => [...words(t)].filter((w) => !FILLER.has(w) && !tools.has(w)));
+    const common = ra.filter((w) => rb.includes(w)).length;
+    if ((ra.length || rb.length) && common / (ra.length + rb.length - common) < 0.5) return null;
+  }
+  return { kind: 'duplicates', token: shared[0] };
 }
+const FILLER = new Set(('the and for with all any this that our its from into only always never use using prefer avoid not dont don ' +
+  'instead run install keep write must should stop rather than over without please here').split(' '));
 
 // Hand-written lines of the instruction files, outside the plugin's block.
 export function handWrittenLines(root) {
@@ -600,7 +756,9 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   if (envScanIncomplete(root)) {
     throw new Error(`the project has over ${ENV_SCAN_FOLDERS} folders, so not every .env file could be read and a password in this rule might not be caught. Write the rule into CLAUDE.md by hand instead`);
   }
-  const clean = (v) => (typeof v === 'string' ? redact(v.trim(), root) : v == null ? v : redact(String(v), root));
+  // A secret named in one field ("the password is `…`" in why) is redacted from every field.
+  const said = ['text', 'why', 'who', 'source', 'topic', 'replaces_line'].flatMap((k) => secretsSaid(input[k]));
+  const clean = (v) => (typeof v === 'string' ? redact(v.trim(), root, said) : v == null ? v : redact(String(v), root, said));
   const scope = normalizeScope(input.scope);
   const until = parseUntil(input.until);
   if (until?.type === 'branch-merged') {
@@ -608,9 +766,13 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
     const tip = git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], root) ||
       git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], root);
     if (!tip && git(['rev-parse', '--git-dir'], root)) {
+      // A name close to an existing branch is likely a typo: refused, so the rule can't wait forever on a misspelling.
       const names = [...new Set(branchNames(root))];
       const close = names.filter((b) => b.includes(branch) || branch.includes(b) || editDistance(b, branch) <= Math.max(2, Math.floor(branch.length / 4)));
-      throw new Error(`there is no branch \`${branch}\` (local or origin), so this rule would never end${close.length ? `. Did you mean ${close.slice(0, 3).map((b) => `\`${b}\``).join(' or ')}?` : `. Branches: ${names.slice(0, 8).join(', ') || 'none'}`} Use the exact name, or another "until" type.`);
+      if (close.length) throw new Error(`there is no branch \`${branch}\` (local or origin). Did you mean ${close.slice(0, 3).map((b) => `\`${b}\``).join(' or ')}? Use the exact name, or another "until" type`);
+      // Otherwise the branch isn't made yet ("until the redesign branch is merged", before it exists): kept, and it is
+      // watched from when it first appears.
+      until.pending = true;
     }
     // Where the default branch and the branch were when the rule was made: merged means "in it now, but not then".
     // Short SHAs: enough for git, and no long hex string in a file a secret scanner reads.
@@ -621,13 +783,16 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
       if (current && current !== branch) until.base = base = current; // no main/master: the branch it was made on
     }
     until.baseAtCreation = base ? short(git(['rev-parse', '--verify', '--quiet', base], root)) : null;
+    // The fetched origin copy has its own starting point: it may be ahead of local main already.
+    const upstream = !until.base && base && git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], root);
+    if (upstream) until.upstreamAtCreation = short(upstream);
     if (tip) until.tipAtCreation = short(tip);
   }
   const rule = {
     id: `r${store.nextId++}`,
     text: clean(input.text),
     why: clean(input.why) || 'not stated',
-    who: clean(input.who) || (input.kind === 'lesson' ? 'Claude, learned from a failure' : who || 'the user'),
+    who: clean(input.who) || (input.kind === 'lesson' ? 'Claude, learned from a failure' : clean(who) || 'the user'),
     when: today(),
     source: clean(input.source) || DEFAULT_SOURCE,
     kind: input.kind === 'lesson' ? 'lesson' : 'rule',
@@ -646,6 +811,7 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   const seen = globs.filter((g) => files.some((f) => matchesGlob(f, g)));
   if (globs.length) rule.seenPaths = seen;
   const notes = [];
+  if (rule.until?.pending) notes.push(`branch \`${rule.until.value}\` doesn't exist yet: the rule ends once it is created and then merged (check the name with git branch -a)`);
   const replaced = findReplaced(store, input, scope);
   if (input.replaces && !replaced) notes.push(`no active rule ${input.replaces} to replace`);
   if (replaced) {
@@ -657,9 +823,15 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
     notes.push(`replaced ${replaced.id} ("${replaced.text}")`);
   }
   if (input.replaces_line && !dryRun) {
-    const removed = removeInstructionLine(root, clean(input.replaces_line));
-    if (removed) {
-      removed.text = redact(removed.text, root);
+    // Matched as written (the line may hold the very secret being retired), then redacted before it is kept.
+    const removed = removeInstructionLine(root, input.replaces_line.trim());
+    if (removed?.ambiguous) {
+      notes.push(`replaces_line matches more than one line (${removed.ambiguous.join(', ')}), so none was removed: edit the right one by hand`);
+    } else if (removed?.near) {
+      notes.push(`replaces_line matches no line exactly, so none was removed. Did you mean ${removed.near.where} ("${redact(removed.near.text, root)}")? If so, remove it by hand or add again with its exact text`);
+    } else if (removed) {
+      removed.text = redact(removed.text, root, [...said, ...secretsSaid(removed.text)]);
+      removed.file = redact(removed.file, root);
       rule.replacedLine = { file: removed.file, text: removed.text };
       appendHistory(root, { action: 'line-replaced', id: rule.id, file: removed.file, text: removed.text });
       notes.push(`removed the outdated line from ${removed.file}`);
@@ -713,32 +885,42 @@ export function instructionFiles(root) {
   try {
     for (const f of fs.readdirSync(path.join(root, '.claude', 'rules'))) if (f.endsWith('.md')) files.add(`.claude/rules/${f}`);
   } catch { /* no rules folder */ }
-  return [...files].filter((f) => !f.includes('node_modules/') && fs.existsSync(path.join(root, f))).sort();
+  // One file under two names in one folder (`CLAUDE.md` a symlink to `AGENTS.md`) is read once. The same policy linked
+  // into two packages stays in both: each applies it to its own folder.
+  const seen = new Set();
+  return [...files].filter((f) => !f.includes('node_modules/') && fs.existsSync(path.join(root, f))).sort().filter((f) => {
+    let real = f;
+    try { real = fs.realpathSync(path.join(root, f)); } catch { /* keep */ }
+    const key = `${path.dirname(f)}\0${real}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 export const isManagedFile = (f) => path.basename(f).startsWith(RULE_FILE_PREFIX) && f.startsWith('.claude/rules/');
 
 const stripBullet = (s) => s.trim().replace(/^[-*+]\s+(\[[ x]\]\s+)?/, '').trim();
 
+// Removes the one hand-written line meant: the same line (case, spacing, bullets and a closing full stop aside).
+// One word can change what a line agrees ("…after approval" / "…not after approval"), so a near match is only
+// suggested, and a line found in two places is left alone. Returns { file, text }, { ambiguous }, { near }, or null.
 function removeInstructionLine(root, wanted) {
   const target = stripBullet(wanted);
   if (!target) return null;
-  const files = instructionFiles(root).filter((f) => !isManagedFile(f));
-  // An exact match anywhere wins over a close match in an earlier file.
-  for (const exact of [true, false]) {
-    for (const file of files) {
-      const full = path.join(root, file);
-      const lines = fs.readFileSync(full, 'utf8').split('\n');
-      const i = lines.findIndex((l) => (exact
-        ? stripBullet(l) === target
-        : stripBullet(l).length > 10 && !l.includes('*From:*') && similarity(stripBullet(l), target) >= 0.8));
-      if (i < 0) continue;
-      const [text] = lines.splice(i, 1);
-      writeAtomic(full, lines.join('\n'));
-      return { file, text: text.trim() };
-    }
+  const all = instructionFiles(root).filter((f) => !isManagedFile(f))
+    .flatMap((file) => readLines(root, file).map((l, i) => ({ file, i, l, where: `${file}:${i + 1}` })));
+  const hits = all.filter((x) => sameWords(stripBullet(x.l), target));
+  if (hits.length > 1) return { ambiguous: hits.map((h) => h.where) };
+  if (!hits.length) {
+    const near = all.find((x) => x.l.trim().length > 10 && !x.l.includes('*From:*') && similarity(stripBullet(x.l), target) >= 0.6);
+    return near ? { near: { where: near.where, text: near.l.trim() } } : null;
   }
-  return null;
+  const { file, i } = hits[0];
+  const lines = readLines(root, file);
+  const [text] = lines.splice(i, 1);
+  writeAtomic(path.join(root, file), lines.join('\n'));
+  return { file, text: text.trim() };
 }
 
 // ---------- rendering ----------

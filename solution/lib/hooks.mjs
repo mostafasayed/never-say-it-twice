@@ -1,32 +1,37 @@
 // Hook handlers. Each takes Claude Code's hook input and returns the JSON to print (or null).
 // Everything fails open: a bug here must never stop the person's session.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
   load, save, renderViews, retireRule, addRule, active, loadState, saveState, redact, isProjectWide, renderRule, forbidden, similarity, git,
-  appendHistory, bannedCommands,
+  appendHistory, bannedCommands, envScanIncomplete, defaultBranch, describeUntil, repoTop, governs,
 } from './store.mjs';
 import {
-  untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, CONDITIONAL,
+  untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, bashRemovedSources, bashCopySources, CONDITIONAL,
 } from './checks.mjs';
 
 // A scoped rule that hasn't come up in this many sessions is offered for retirement.
 export const UNUSED_AFTER_SESSIONS = 20;
 
-const NSIT = process.env.CLAUDE_PLUGIN_ROOT ? path.join(process.env.CLAUDE_PLUGIN_ROOT, 'bin', 'nsit') : 'nsit';
+// Quoted when the plugin's path has a space (`/Users/sam/Work Projects/…`), so the commands Claude is shown run as written.
+const NSIT_PATH = process.env.CLAUDE_PLUGIN_ROOT ? path.join(process.env.CLAUDE_PLUGIN_ROOT, 'bin', 'nsit') : 'nsit';
+const NSIT = /\s/.test(NSIT_PATH) ? `"${NSIT_PATH}"` : NSIT_PATH;
 
 // ---------- per-session scratch state (not kept between sessions) ----------
 
-function sessionFile(id) {
-  return path.join(os.tmpdir(), 'nsit-sessions', `${String(id || 'none').replace(/[^\w-]/g, '')}.json`);
+// Per session and per store: two stores in one repo (`packages/a`, `packages/b`) each have an `r1`.
+function sessionFile(id, root) {
+  const store = crypto.createHash('sha1').update(path.resolve(root)).digest('hex').slice(0, 8);
+  return path.join(os.tmpdir(), 'nsit-sessions', `${String(id || 'none').replace(/[^\w-]/g, '')}-${store}.json`);
 }
-function loadSession(id) {
-  try { return JSON.parse(fs.readFileSync(sessionFile(id), 'utf8')); } catch { return { shown: [], failures: [] }; }
+function loadSession(id, root) {
+  try { return JSON.parse(fs.readFileSync(sessionFile(id, root), 'utf8')); } catch { return { shown: [], failures: [] }; }
 }
-function saveSession(id, s) {
-  fs.mkdirSync(path.dirname(sessionFile(id)), { recursive: true });
-  fs.writeFileSync(sessionFile(id), JSON.stringify(s));
+function saveSession(id, s, root) {
+  fs.mkdirSync(path.dirname(sessionFile(id, root)), { recursive: true });
+  fs.writeFileSync(sessionFile(id, root), JSON.stringify(s));
 }
 
 // Rule health: when each rule was last brought up or blocked something.
@@ -34,7 +39,7 @@ function markUsed(state, rules, kind) {
   for (const r of rules) {
     const u = (state.usage[r.id] ||= { shown: 0, blocked: 0 });
     u[kind] += 1;
-    if (kind === 'shown') u.firstShown ??= state.sessions;
+    u.firstShown ??= state.sessions; // seen by Claude: brought up, or stopped
     u.lastSession = state.sessions;
   }
 }
@@ -51,16 +56,37 @@ const context = (event, text, extra = {}) => ({
 
 // ---------- end conditions and staleness, shared by SessionStart and after git commands ----------
 
+// A rule whose end condition came mid-session (`touch migration.ready`) ends now: it is not brought up or blocked.
+function endedNow(root, store, rule) {
+  if (rule.status !== 'active') return true; // already ended earlier in this call
+  const why = !store.corrupt && rule.until && untilMet(root, rule.until);
+  if (!why) return false;
+  retireRule(root, store, rule.id, `its end condition was met: ${why}`, 'ended');
+  save(root, store);
+  renderViews(root, store);
+  return true;
+}
+
 export function refresh(root) {
   const store = load(root);
   if (store.corrupt) return { store, ended: [], stale: [] };
   if (store.mergedConflict) save(root, store); // both sides of a git conflict, kept
   const ended = [];
+  let seenBranch = false;
   const state = loadState(root);
   for (const rule of active(store)) {
     // Remember where the branch was last seen, so a squash merge followed by deleting it still counts.
     if (rule.until?.type === 'branch-merged') {
       const tip = git(['rev-parse', '--verify', '--quiet', `refs/heads/${rule.until.value}`], root);
+      // A branch that didn't exist when the rule was made, seen for the first time: what is in main now was there before it.
+      const anyTip = tip || git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${rule.until.value}`], root);
+      if (rule.until.pending && anyTip) {
+        const base = defaultBranch(root);
+        rule.until.seenAt = base ? git(['rev-parse', '--verify', '--quiet', base], root)?.slice(0, 12) : undefined;
+        rule.until.tipAtCreation = anyTip.slice(0, 12);
+        delete rule.until.pending;
+        seenBranch = true;
+      }
       if (tip) state.tips = { ...state.tips, [rule.id]: tip.slice(0, 12) };
       rule.until.lastTip = state.tips?.[rule.id];
     }
@@ -68,14 +94,26 @@ export function refresh(root) {
     if (rule.until) delete rule.until.lastTip;
     if (why) ended.push(retireRule(root, store, rule.id, `its end condition was met: ${why}`, 'ended'));
   }
+  // A folder for work not started yet (`src/payments/**`) is watched once files appear in it, so a later move is noticed.
+  const files = (git(['ls-files', '--cached', '--others', '--exclude-standard'], root) || '').split('\n').filter(Boolean);
+  let seenChanged = false;
+  for (const rule of active(store).filter((r) => r.seenPaths)) {
+    const globs = [...new Set([...rule.scope.paths, ...(rule.enforce?.paths || []), ...(rule.check?.paths || [])])];
+    const now = globs.filter((g) => !rule.seenPaths.includes(g) && files.some((f) => pathMatches(f, [g])));
+    if (now.length) { rule.seenPaths.push(...now); seenChanged = true; }
+  }
   const staleChanges = staleRules(root, store);
+  const newlyStale = staleChanges.filter((x) => x.reason).map((x) => x.rule);
   for (const { rule, reason } of staleChanges) {
-    if (reason) rule.stale = reason; else delete rule.stale;
+    // The reason names paths from the tree (where a file moved to): redacted like everything else that is kept.
+    // Not every .env file was read (a huge tree): a path could hold a password redaction misses, so none is named.
+    if (reason) rule.stale = envScanIncomplete(root) ? 'a path it names moved or is gone (not named: too many folders to check it for secrets)' : redact(reason, root);
+    else delete rule.stale;
   }
   if (state.tips) saveState(root, state);
-  if (ended.length || staleChanges.length) save(root, store);
+  if (ended.length || staleChanges.length || seenChanged || seenBranch) save(root, store);
   if (store.rules.length) renderViews(root, store);
-  return { store, ended, stale: active(store).filter((r) => r.stale) };
+  return { store, ended, newlyStale, stale: active(store).filter((r) => r.stale) };
 }
 
 const PROTOCOL = () => `# Project memory (never-say-it-twice plugin)
@@ -162,28 +200,37 @@ function pathWords(paths) {
 export function userPrompt(input, root) {
   const prompt = String(input.prompt || '');
   const parts = [];
+  const store = load(root);
   if (REPEATED.test(prompt)) {
-    // The rules this is most likely about: escalate that one rather than add a second.
-    const likely = active(load(root)).map((r) => ({ r, score: similarity(r.text, prompt) })).filter((x) => x.score >= 0.1)
+    // The rules this is most likely about: escalate that one rather than add a second. Not one that has ended.
+    const likely = active(store).filter((r) => !endedNow(root, store, r)).map((r) => ({ r, score: similarity(r.text, prompt) })).filter((x) => x.score >= 0.1)
       .sort((a, b) => b.score - a.score).slice(0, 3).map((x) => x.r);
     parts.push(`never-say-it-twice: the person says they have told you this before. Follow it now, then make it impossible to break: record it with nsit add${likely.length ? ` (it may be ${likely.map((r) => `${r.id} "${r.text}"`).join(' or ')}: if so, add again with "replaces":"<id>")` : ''}, and if it is a don't/never rule add "enforce" with the command or path (or a "check" for text in code), so breaking it is blocked next time instead of reminded. Tell the person it is now enforced.`);
   } else if (DECISION.test(prompt) || CORRECTION.test(prompt)) {
     parts.push('never-say-it-twice: this message may hold a decision, rule, correction or reason that should outlast this task. If it does, record it now with nsit add (why, source, and scope/until when they fit). If it is only about this one task, ignore this note.');
   }
   // Rules meant for a kind of task, or for a folder the task names: bring them up only then.
-  const session = loadSession(input.session_id);
+  const session = loadSession(input.session_id, root);
   const lower = prompt.toLowerCase();
   const promptWords = new Set(lower.split(/[^a-z0-9_-]+/).filter(Boolean));
-  const due = active(load(root)).filter((r) => !session.shown.includes(r.id) && (
-    r.scope.keywords.some((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(lower)) ||
-    pathWords(r.scope.paths).some((w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, '')))));
+  const due = active(store).filter((r) => !session.shown.includes(r.id) && (
+    // A whole word (plural too): keyword `ci` is not "circuit".
+    r.scope.keywords.some((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(e?s)?\\b`).test(lower)) ||
+    pathWords(r.scope.paths).some((w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, ''))) ||
+    // The folder named outright ("what applies in packages/api?"), even when its words are generic.
+    // Whole path parts only: `packages/api-client` is not `packages/api`.
+    r.scope.paths.some((p) => {
+      const d = p.split(/[*?{[]/)[0].replace(/^\.\/|\/+$/g, '').toLowerCase();
+      return d.includes('/') && new RegExp(`(^|[^\\w-])${d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(lower);
+    })) &&
+    !endedNow(root, store, r));
   if (due.length) {
     const state = loadState(root);
     markUsed(state, due, 'shown');
     saveState(root, state);
     parts.push(`never-say-it-twice: rules for this kind of task:\n${due.map((r) => `- ${renderRule(r)}`).join('\n')}`);
     session.shown.push(...due.map((r) => r.id));
-    saveSession(input.session_id, session);
+    saveSession(input.session_id, session, root);
   }
   return parts.length ? context('UserPromptSubmit', parts.join('\n\n')) : null;
 }
@@ -225,27 +272,81 @@ function relativePath(root, file) {
 }
 
 // Where a shell command writes, as paths relative to the project (`cd web && rm -rf dist` -> web/dist).
-function shellTargets(command, root, cwd) {
-  const cd = command.match(/^\s*cd\s+([^\s;&|]+)\s*&&/);
-  const base = path.resolve(cwd || root, cd ? cd[1] : '.');
-  return bashWriteTargets(command).map((t) => relativePath(root, path.resolve(base, t))).filter(Boolean);
-}
+// The folder a leading `cd` moves to, quoted or not (`cd "Mobile App" && …`).
+const leadingCd = (command) => String(command).match(/^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*&&/)?.slice(1).find(Boolean);
 
-// The command works in that folder: `cd packages/web && …`, `npm --prefix packages/web …`, `-C packages/web`.
-function namesDir(command, dir) {
-  const d = dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(String.raw`(^|[\s;&|(])(cd|--prefix|--dir|--cwd|-C)[\s=]+(\./)?${d}(/[^\s;&|]*)?(?=$|[\s;&|)])`).test(command);
+function shellTargets(command, root, cwd, find = bashWriteTargets) {
+  const base = path.resolve(cwd || root, leadingCd(command) || '.');
+  return find(command).map((t) => relativePath(root, path.resolve(base, t))).filter(Boolean);
 }
 
 // A rule for a folder (`packages/web/**`) is about commands run there: in that folder, or naming it
 // (`cd packages/web && …`). A rule whose paths have no folder (`**/*.ts`) applies anywhere.
-function commandHere(rule, command, cwdRel) {
+// Where a command runs, relative to the project: the session folder, or the one a leading `cd` moves to, resolved from
+// it (`cd ../api`, an absolute path). null outside the project.
+// `npm --prefix ../api install`, `make -C sub`: the folder it works in. Not past `--`: `npm run deploy -- --dir dist`
+// passes that to the script.
+const prefixOf = (command) => String(command).split(/\s--(?:\s|$)/)[0]
+  .match(/(?:^|\s)(?:--prefix|--dir|--cwd|-C)[\s=]+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/)?.slice(1).find(Boolean);
+// The absolute folder a command works in, from `base`: a leading `cd`, then a prefix option, resolved in that order.
+const workPath = (command, base) => path.resolve(base, leadingCd(command) || '.', prefixOf(command) || '.');
+const workDir = (command, cwdRel, root) => (leadingCd(command) || prefixOf(command)
+  ? relativePath(root, workPath(command, path.resolve(root, cwdRel || '.'))) : cwdRel);
+
+function commandHere(rule, command, cwdRel, root) {
   const dirs = rule.scope.paths.map((g) => g.split(/[*?{[]/)[0].replace(/\/+$/, '')).filter(Boolean);
   if (!rule.scope.paths.length || dirs.length < rule.scope.paths.length) return true;
-  return dirs.some((d) => cwdRel === d || cwdRel.startsWith(`${d}/`) || namesDir(command, d));
+  // Where the command runs: the session's folder, or the one a leading `cd` moves to (quoted too: `cd "Mobile App" && …`).
+  const at = workDir(command, cwdRel, root);
+  if (at === null) return false;
+  return dirs.some((d) => at === d || at.startsWith(`${d}/`));
 }
 
 // "Never …", "Don't …": a rule that forbids, as opposed to one that says what to do first.
+// The rule's commands this call runs that the rule bans whole: named in its text with nothing qualifying them
+// in that clause ("Never run npm install, use pnpm" -> npm install; "Don't use npm for installs" -> none).
+// Where the rule's text names a scope command: the text before it in its clause, and after it.
+function namedIn(rule, c) {
+  const lower = rule.text.toLowerCase().replace(/`/g, '');
+  const cmd = c.toLowerCase().replace(/\$$/, '');
+  const at = lower.search(new RegExp(`(?<![\\w-])${cmd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`)); // `npm install` is not inside `pnpm install`
+  if (at < 0) return null;
+  const start = Math.max(0, ...[...lower.slice(0, at).matchAll(/[,;.:!?()—–]/g)].map((m) => m.index + 1));
+  return { before: lower.slice(start, at), after: lower.slice(at + cmd.length).split(/[,;.:!?()—–]/)[0] };
+}
+const NEGATED = /\b(never|don'?t|do not|must not|mustn'?t|no|not|avoid|stop)\b/;
+// Does the rule forbid this scope command whole? Named in the text: under a negation, with nothing after it. Not named
+// ("Never run the release job" for `npm run release`): only if nothing in the text narrows it ("Never push directly to main").
+const NARROWED = /\b(to|into|in|on|against|for|when|while|during|inside|outside|from|directly|unless|except|only)\b/i;
+// A command the text doesn't name ("Never commit credentials" for `git commit`) can't be judged: reminded, not stopped.
+function stopsOutright(rule, c) {
+  const n = namedIn(rule, c);
+  if (!n) return false;
+  return !recommends(rule, c) && governs(n.before) && !n.after.trim();
+}
+
+// A scope command the text recommends ("…; use pnpm install"): named, with no negation before it in its clause.
+const recommends = (rule, c) => { const n = namedIn(rule, c); return Boolean(n && !NEGATED.test(n.before)); };
+// Only where the negation governs the command itself ("Never run `git push`"), not a condition before it
+// ("Never push directly to main with `git push`" limits pushes, it doesn't ban them).
+function bannedWhole(rule, command) {
+  return rule.scope.commands.filter((c) => {
+    const n = namedIn(rule, c);
+    return n && governs(n.before) && !n.after.trim() && commandMatches(command, [c]);
+  });
+}
+
+// `npm --version`, `npm help`: asking about a tool, not using it. Never blocked or escalated.
+// A bare `help` word only for tools where it is informational (`make version` is a project target).
+// `-v`/`-h` only for tools where they print the version or help (`pytest -v` runs the suite).
+const ASKS_ABOUT = /^\S+\s+(--version|--help)\s*$|^(npm|pnpm|yarn|bun|node|deno|git|docker)\s+(-v|-h|help)\s*$/;
+
+// The package a learned lesson is about: its folder, or '' for the project root (not every package under it).
+const lessonDir = (r) => (r.scope.paths[0] || '').replace(/\/\*\*$/, '');
+// A rule applies to this command here. A learned lesson only in its own package; other rules by their folder.
+const appliesHere = (r, root, input, command, cwdRel) =>
+  (r.autoLearned ? packageDir(root, input.cwd, command) === lessonDir(r) : commandHere(r, command, cwdRel, root));
+
 const PROHIBITIVE = /^\s*(never|don'?t|do not|must not|mustn'?t|no |avoid|stop)\b/i;
 
 export function preTool(input, root) {
@@ -259,6 +360,19 @@ export function preTool(input, root) {
   if (command === null && !file) return null;
   // The files this call changes: the one being edited, or what a shell command writes, moves or deletes.
   const touched = command !== null ? shellTargets(command, root, input.cwd) : [file];
+  // `rm -rf src` or `git mv src/checkout src/payment` takes everything under it along: a protected folder inside counts.
+  // A folder written into (`mv x src/checkout/`) counts as a file in it.
+  const moved = new Set(command !== null ? shellTargets(command, root, input.cwd, bashRemovedSources) : []);
+  const isDir = (f) => { try { return fs.statSync(path.join(root, f)).isDirectory(); } catch { return false; } };
+  // Copied or moved into a folder: each file lands under its own name (`cp fixtures/schema.sql packages/api/`), per command in a chain.
+  if (command !== null) {
+    for (const { dest, sources } of bashCopySources(command)) {
+      const [to] = shellTargets(command, root, input.cwd, () => [dest]);
+      if (to && isDir(to)) touched.push(...sources.map((s) => `${to}/${path.basename(s)}`));
+    }
+  }
+  const hitsPath = (f, patterns) => pathMatches(f, patterns) || (command !== null && isDir(f) && pathMatches(`${f}/x`, patterns)) ||
+    (moved.has(f) && patterns.some((p) => p.replace(/^\.\//, '').split(/[*?{[]/)[0].startsWith(`${f}/`)));
   const cwdRel = relativePath(root, input.cwd || root) || '';
 
   const store = load(root);
@@ -266,39 +380,52 @@ export function preTool(input, root) {
   const state = loadState(root);
   const bump = (key) => { state.violations[key] = (state.violations[key] || 0) + 1; saveState(root, state); return state.violations[key]; };
   // A rule's end condition may have come since the session started (`touch migration.ready`): end it now, don't block.
-  const endsNow = (r) => {
-    const why = !store.corrupt && r.until && untilMet(root, r.until);
-    if (!why) return false;
-    retireRule(root, store, r.id, `its end condition was met: ${why}`, 'ended');
-    save(root, store);
-    renderViews(root, store);
-    return true;
-  };
+  const endedHere = []; // rules whose end condition came just now: said once, at the end, if nothing else is
+  const endsNow = (r) => endedNow(root, store, r) && endedHere.push(r) > 0;
   const tried = (n) => (n > 1 ? ` It has been tried ${n - 1} time${n > 2 ? 's' : ''} before.` : '');
 
   // 1. Rules recorded with "enforce": blocked every time, except the forms "unless" allows.
   for (const r of rules.filter((x) => x.enforce)) {
-    const allowed = r.enforce.unless && (command !== null ? commandMatches(command, r.enforce.unless) : pathMatches(file, r.enforce.unless));
+    // Each command in a chain on its own: `pnpm e2e --grep smoke && pnpm e2e` still runs the forbidden form.
+    // An informational call is never a breach, unless the rule names exactly that call.
+    const forbiddenSeg = (s) => !(ASKS_ABOUT.test(s) && !r.enforce.commands.some((c) => c.trim().replace(/\s+/g, ' ') === s)) && commandMatches(s, r.enforce.commands) && !(r.enforce.unless && commandMatches(s, r.enforce.unless));
+    const segs = command !== null ? commandSegments(command) : [];
+    const allowed = r.enforce.unless && (command !== null ? !segs.some(forbiddenSeg) && commandMatches(command, r.enforce.unless) : pathMatches(file, r.enforce.unless));
     if (allowed) continue;
-    const hit = (command !== null && commandMatches(command, r.enforce.commands) && commandHere(r, command, cwdRel)) ||
-      touched.find((f) => pathMatches(f, r.enforce.paths));
+    const hit = (command !== null && segs.some(forbiddenSeg) && commandHere(r, command, cwdRel, root)) ||
+      touched.find((f) => hitsPath(f, r.enforce.paths));
     if (!hit || endsNow(r)) continue;
     const n = bump(r.id);
     markUsed(state, [r], 'blocked');
     saveState(root, state);
-    return deny(`Blocked by never-say-it-twice: this breaks the project rule "${r.text}" (${r.id}). Why: ${r.why.replace(/[.\s]+$/, '')}. From: ${r.who}, ${r.when}.${tried(n)} Follow the rule instead${r.until ? `; it ends ${r.until.type === 'date' ? 'on' : 'when'} ${r.until.value}` : ''}.${r.enforce.unless ? ` Allowed: ${r.enforce.unless.map((u) => `\`${u}\``).join(', ')}.` : ''} If the person explicitly wants an exception, ask them to retire the rule (${NSIT} retire).`);
+    return deny(`Blocked by never-say-it-twice: this breaks the project rule "${r.text}" (${r.id}). Why: ${r.why.replace(/[.\s]+$/, '')}. From: ${r.who}, ${r.when}.${tried(n)} Follow the rule instead${r.until ? `; it ends ${describeUntil(r.until)}` : ''}.${r.enforce.unless ? ` Allowed: ${r.enforce.unless.map((u) => `\`${u}\``).join(', ')}.` : ''} If the person explicitly wants an exception, ask them to retire the rule (${NSIT} retire).`);
   }
 
   // 1b. Rules backed by a check: an edit that adds the forbidden text is blocked.
-  const newText = String(ti.content ?? ti.new_string ?? (ti.edits || []).map((e) => e.new_string).join('\n') ?? '');
-  const oldText = () => String(ti.old_string ?? (ti.edits ? ti.edits.map((e) => e.old_string).join('\n') : readOr(path.join(root, file))));
-  const count = (text, needle) => text.split(needle).length - 1;
-  if (file && newText) {
-    for (const r of rules.filter((x) => x.check)) {
-      if (file.startsWith('.claude/') || ['CLAUDE.md', 'AGENTS.md'].includes(path.basename(file))) continue; // instructions may name the forbidden text
-      if (r.check.paths.length && !pathMatches(file, r.check.paths)) continue;
-      if (r.check.exclude && pathMatches(file, r.check.exclude)) continue;
-      const added = forbidden(r).find((t) => count(newText, t) > count(oldText(), t)); // only edits that add it
+  const isInstructions = file && (file.startsWith('.claude/') || ['CLAUDE.md', 'AGENTS.md'].includes(path.basename(file))); // they may name the forbidden text
+  const checked = file && command === null && !isInstructions ? rules.filter((r) => r.check &&
+    (!r.check.paths.length || pathMatches(file, r.check.paths)) && !(r.check.exclude && pathMatches(file, r.check.exclude))) : [];
+  if (checked.length) {
+    // The file as it would be after the edit: changing `'dayjs'` to `'moment'` adds `from 'moment'` though the new text alone doesn't hold it.
+    let before = readOr(path.join(root, file));
+    let after = before;
+    if (ti.content != null) after = String(ti.content);
+    else if (ti.new_source != null) {
+      // A notebook cell: its source now against the one proposed (a new cell starts empty).
+      let cell;
+      try { cell = ti.edit_mode === 'insert' ? null : JSON.parse(before).cells?.find((c) => c.id === ti.cell_id); } catch { /* not JSON */ }
+      before = [].concat(cell?.source ?? []).join('');
+      after = String(ti.new_source);
+    } else {
+      for (const e of ti.edits || [ti]) {
+        if (e.old_string == null) continue;
+        const to = String(e.new_string ?? '');
+        after = e.replace_all ? after.split(e.old_string).join(to) : after.replace(e.old_string, () => to);
+      }
+    }
+    const count = (text, needle) => text.split(needle).length - 1;
+    for (const r of checked) {
+      const added = forbidden(r).find((t) => count(after, t) > count(before, t)); // only edits that add it
       if (!added || endsNow(r)) continue;
       markUsed(state, [r], 'blocked');
       saveState(root, state);
@@ -309,15 +436,43 @@ export function preTool(input, root) {
   // 1c. A command the plugin saw fail in several sessions, or one a "never …" rule is about: stop the first
   // try in a session and say why. A second try goes through (the environment may be fixed, or the rule followed).
   // (Lessons like "migrate before seeding" are only brought up, in step 3: they may already be followed.)
-  const session = loadSession(input.session_id);
+  const session = loadSession(input.session_id, root);
+  // Per rule: the parts of this line its commands match are only `npm --version`-style calls it doesn't name exactly.
+  const onlyAsks = (r) => {
+    // The commands the rule forbids, not ones it recommends ("Never use npm; use pnpm instead").
+    const forbids = r.autoLearned ? r.scope.commands : r.scope.commands.filter((c) => !recommends(r, c));
+    const hits = command === null ? [] : commandSegments(command).filter((s) => commandMatches(s, forbids));
+    return hits.length > 0 && hits.every((s) => ASKS_ABOUT.test(s) && !r.scope.commands.some((c) => c.trim().replace(/\s+/g, ' ') === s));
+  };
+  if (command !== null && !store.corrupt) {
+    // Stopped once in an earlier session and run again anyway, now again after this session's stop: reminding
+    // does not work, so the command the rule names is blocked from now on. Only a command the rule bans whole
+    // ("Never run `npm install`"), not one it limits ("Don't use npm for installs").
+    const again = rules.find((r) => !r.enforce && !r.autoLearned && r.scope.commands.length && !r.scope.keywords.length && PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text) &&
+      (session.lessonsShown || []).includes(r.id) && (state.usage[r.id]?.stoppedIn ?? state.sessions) < state.sessions && !onlyAsks(r) &&
+      bannedWhole(r, command).length && appliesHere(r, root, input, command, cwdRel) && !endsNow(r));
+    if (again) {
+      again.enforce = { commands: bannedWhole(again, command), paths: [] };
+      save(root, store);
+      renderViews(root, store);
+      appendHistory(root, { action: 'escalated', id: again.id, enforce: again.enforce.commands, reason: 'run again after it was stopped in an earlier session' });
+      markUsed(state, [again], 'blocked');
+      saveState(root, state);
+      return deny(`Blocked by never-say-it-twice: the project rule "${again.text}" (${again.id}) was already stopped in an earlier session and is being broken again, so it is now enforced: ${again.enforce.commands.map((c) => `\`${c}\``).join(', ')} is blocked every time. Why: ${again.why.replace(/[.\s]+$/, '')}. From: ${again.who}, ${again.when}. Do it the way the rule says, and tell the person in one line that ${again.id} is now enforced.`);
+    }
+  }
   if (command !== null) {
-    const stop = rules.find((r) => !r.enforce && r.scope.commands.length && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
-      commandMatches(command, r.scope.commands) && commandHere(r, command, cwdRel) && !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
+    // Not a task rule (keywords): this call may be outside that task.
+    const stop = rules.find((r) => !r.enforce && r.scope.commands.length && !r.scope.keywords.length && !onlyAsks(r) && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
+      // A command the text recommends is never stopped, nor one it only qualifies ("never push to main with `git push`").
+      r.scope.commands.some((c) => commandMatches(command, [c]) && (r.autoLearned || stopsOutright(r, c))) && appliesHere(r, root, input, command, cwdRel) &&
+      !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
     if (stop) {
       session.lessonsShown = [...(session.lessonsShown || []), stop.id];
       session.shown = [...new Set([...session.shown, stop.id])];
-      saveSession(input.session_id, session);
+      saveSession(input.session_id, session, root);
       markUsed(state, [stop], 'blocked');
+      state.usage[stop.id].stoppedIn ??= state.sessions;
       saveState(root, state);
       return deny(stop.autoLearned
         ? `Stopped by never-say-it-twice before it fails again: lesson ${stop.id} says "${stop.text}". Why: ${stop.why}. Do it the way the lesson says. If you have reason to think the command works now, run it again: it won't be stopped a second time this session.`
@@ -331,74 +486,96 @@ export function preTool(input, root) {
     const seenBefore = (r) => (isProjectWide(r)
       ? (r.createdSession ?? 0) < state.sessions
       : (state.usage[r.id]?.firstShown ?? state.usage[r.id]?.lastSession ?? state.sessions) < state.sessions);
-    for (const r of rules.filter((x) => !x.enforce && !x.autoLearned && seenBefore(x))) {
-      if (!commandHere(r, command, cwdRel)) continue;
-      const banned = bannedCommands(r.text).filter((c) => commandMatches(command, [c]));
+    // Not a task rule (keywords): breaking it outside that task is no proof it was ignored.
+    for (const r of rules.filter((x) => !x.enforce && !x.autoLearned && !x.scope.keywords.length && seenBefore(x))) {
+      if (!commandHere(r, command, cwdRel, root)) continue;
+      // A rule scoped to some commands ("Use pnpm, not npm" for `npm publish`) is enforced for those only, not all of npm.
+      const tools = bannedCommands(r.text);
+      const forms = r.scope.commands.length ? r.scope.commands.filter((c) => tools.some((t) => commandMatches(c, [t]))) : tools;
+      // `npm --version` or `npm help` asks about the tool, it doesn't use it.
+      const asksAbout = commandSegments(command).every((s) => ASKS_ABOUT.test(s) || !forms.some((c) => commandMatches(s, [c])));
+      const banned = asksAbout ? [] : forms.filter((c) => commandMatches(command, [c]));
       if (!banned.length || endsNow(r)) continue;
-      r.enforce = { commands: banned, paths: [] };
+      r.enforce = { commands: forms, paths: [] }; // every form the rule bans, not only the one broken now
       save(root, store);
       renderViews(root, store);
-      appendHistory(root, { action: 'escalated', id: r.id, enforce: banned, reason: 'broken after it was given in an earlier session' });
+      appendHistory(root, { action: 'escalated', id: r.id, enforce: forms, reason: 'broken after it was given in an earlier session' });
       markUsed(state, [r], 'blocked');
       saveState(root, state);
-      return deny(`Blocked by never-say-it-twice: the project rule "${r.text}" (${r.id}) was given in an earlier session, and this breaks it again. Why: ${r.why.replace(/[.\s]+$/, '')}. From: ${r.who}, ${r.when}. Reminding was not enough, so it is now enforced: ${banned.map((c) => `\`${c}\``).join(', ')} is blocked every time. Do it the way the rule says, and tell the person in one line that ${r.id} is now enforced. If they want an exception, ask them to retire or replace the rule.`);
+      return deny(`Blocked by never-say-it-twice: the project rule "${r.text}" (${r.id}) was given in an earlier session, and this breaks it. Why: ${r.why.replace(/[.\s]+$/, '')}. From: ${r.who}, ${r.when}. Reminding was not enough, so it is now enforced: ${forms.map((c) => `\`${c}\``).join(', ')} ${forms.length > 1 ? 'are' : 'is'} blocked every time. Do it the way the rule says, and tell the person in one line that ${r.id} is now enforced. If they want an exception, ask them to retire or replace the rule.`);
     }
   }
 
   // 2. Written "never/don't" rules in the instructions: blocked. Conditional ones ("not without the tests",
   // "not in watch mode") can be followed correctly, so they are only reminded, once per session.
+  let reminder = null; // a "careful" note waits until every hard ban has been checked
   for (const p of writtenProhibitions(root)) {
     // A rule from `packages/web/CLAUDE.md` about a command applies to work in that folder.
-    const here = !p.dir || cwdRel === p.dir || cwdRel.startsWith(`${p.dir}/`) || namesDir(command || '', p.dir);
+    const at = command !== null ? workDir(command, cwdRel, root) : cwdRel;
+    const here = !p.dir || (at !== null && (at === p.dir || at.startsWith(`${p.dir}/`)));
     const hit = p.kind === 'command'
-      ? (command !== null && here && commandMatches(command, [p.pattern]))
-      : touched.some((f) => pathMatches(f, [p.pattern]) && (!p.onlyPaths?.length || pathMatches(f, p.onlyPaths)));
+      // `npm --version` doesn't break "never `npm`", unless that exact call is what the line names.
+      ? (command !== null && here && commandSegments(command).some((s) => commandMatches(s, [p.pattern]) && (!ASKS_ABOUT.test(s) || p.pattern.trim() === s)))
+      : touched.some((f) => hitsPath(f, [p.pattern]) && (!p.onlyPaths?.length || hitsPath(f, p.onlyPaths)));
     if (!hit) continue;
+    if (p.ruleId) { const r = rules.find((x) => x.id === p.ruleId); if (!r || endsNow(r)) continue; }
     if (p.conditional) {
-      const reminded = session.reminded || [];
-      if (reminded.includes(p.key)) continue;
-      session.reminded = [...reminded, p.key];
-      saveSession(input.session_id, session);
-      return context('PreToolUse', `never-say-it-twice: careful, ${p.where} says: "${p.line}". Make sure this follows it; if it doesn't, stop and do it the way the rule says.`);
+      if (!reminder && !(session.reminded || []).includes(p.key)) reminder = p;
+      continue;
     }
     const broken = bump(p.key);
     return deny(`Blocked by never-say-it-twice: this breaks a written rule in ${p.where}: "${p.line}".${tried(broken)} Follow the rule instead. If the person explicitly asks for an exception, they can change the rule.`);
+  }
+  if (reminder) {
+    session.reminded = [...(session.reminded || []), reminder.key];
+    saveSession(input.session_id, session, root);
+    return context('PreToolUse', `never-say-it-twice: careful, ${reminder.where} says: "${reminder.line}". Make sure this follows it; if it doesn't, stop and do it the way the rule says.`);
   }
 
   // 3. Rules scoped to this file or command: bring them up now, once per session.
   const due = rules.filter((r) => r.status === 'active' && !session.shown.includes(r.id) && !isProjectWide(r) && (
     (r.scope.paths.length && touched.some((f) => pathMatches(f, r.scope.paths))) ||
-    (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands) && commandHere(r, command, cwdRel))));
+    (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands) && appliesHere(r, root, input, command, cwdRel))) &&
+    !endsNow(r));
   if (due.length) {
     session.shown.push(...due.map((r) => r.id));
-    saveSession(input.session_id, session);
+    saveSession(input.session_id, session, root);
     markUsed(state, due, 'shown');
     saveState(root, state);
     return context('PreToolUse', `never-say-it-twice: rules for ${file ? `\`${file}\`` : 'this command'}:\n${due.map((r) => `- ${renderRule(r)}`).join('\n')}`);
+  }
+  if (endedHere.length) {
+    return context('PreToolUse', `never-say-it-twice: ${endedHere.map((r) => `${r.id} "${r.text}" just ended (${r.endedBecause}) and no longer applies`).join('; ')}. Tell the person in one line.`);
   }
   return null;
 }
 
 // ---------- after a Bash command ----------
 
-const GIT_STATE_CHANGE = /\b(git\s+(merge|pull|tag|checkout|switch|rebase|branch\s+-[dD]|reset|cherry-pick|push)|(npm|pnpm|yarn)\s+version|gh\s+pr\s+merge)\b/;
+const GIT_STATE_CHANGE = /\b(git\s+(merge|pull|fetch|tag|checkout|switch|rebase|branch|reset|cherry-pick|push|mv|rm)|(npm|pnpm|yarn)\s+version|gh\s+pr\s+merge)\b/;
 
 // What kind of failure this was, from a fixed list. The error text itself is never kept: it can hold
 // anything (a key in a URL, a token in a header), and redaction can only catch the shapes it knows.
+// First match wins, so the code's own state (failing tests, type errors, lint) is checked before the setup kinds:
+// a test that prints "Cannot find module './cart'" is a failing test, not a missing module in the project.
 const FAILURE_KINDS = [
+  // The shell saying it has no such program (`sh: eslint: command not found`), before anything a test could print.
+  ['command not found', /^\S*sh: (?:line \d+: |\d+: )?(?:command not found: \S+|\S+: command not found|\S+: not found)\s*$|^\S+: command not found\s*$|is not recognized as an internal or external command/im],
+  ['tests failed', /\d+ (failed|failing)|tests? failed|\bFAIL\b|Test Suites?:/],
+  ['type error', /error TS\d+|type error|is not assignable/i],
+  ['lint failed', /\d+ problems?|lint(ing)? (error|failed)/i],
+  // A relative import that doesn't resolve (`./cart`) is the code's state; a missing package (`dotenv`) is setup.
+  ['import error', /cannot find module ['"]\.{0,2}\/|can't resolve|could not resolve ['"]\.{0,2}\/|failed to compile|build failed/i],
   ['auth', /\b(401|403)\b|unauthori[sz]ed|forbidden|authentication|not logged in|login required|permission denied \(publickey\)|invalid (api )?(key|token|credentials)|expired token/i],
   ['network', /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|getaddrinfo|network|could not resolve host|connection (refused|reset|timed out)|socket hang up|\b50[234]\b/i],
   ['timeout', /timed? ?out|ETIMEDOUT|deadline exceeded/i],
   ['killed', /\bkilled\b|SIGKILL|SIGTERM|SIGINT|exit code (130|137|143)\b|interrupted/i],
   ['missing script', /missing script|no script named|script .* not found|unknown script|command ".*" not found/i],
-  ['command not found', /command not found|is not recognized as|not found: \w|no such command|unknown command/i],
+  ['command not found', /command not found|no such command|unknown command/i],
   ['module not found', /cannot find module|module not found|modulenotfounderror|no module named|cannot find package|could not resolve/i],
-  ['missing file', /no such file or directory|ENOENT|does not exist|not found/i],
+  ['missing file', /no such file or directory|ENOENT|file not found|cannot open file/i],
   ['database', /relation .* does not exist|no such table|migration|database .* does not exist|P\d{4}\b/i],
-  ['type error', /error TS\d+|type error|is not assignable/i],
   ['syntax error', /syntax ?error|unexpected token|parse error/i],
-  ['tests failed', /\d+ (failed|failing)|tests? failed|\bFAIL\b/],
-  ['lint failed', /\d+ problems?|lint(ing)? (error|failed)|eslint/i],
   ['lockfile', /lockfile|frozen-lockfile|lock file/i],
   ['permission denied', /permission denied|EACCES|EPERM|operation not permitted/i],
   ['already exists', /already exists|EEXIST|address already in use|EADDRINUSE/i],
@@ -424,7 +601,9 @@ const READ_ONLY = /^(cd|echo|printf|tail|head|grep|egrep|rg|cat|less|ls|true|fal
 // The command that matters in a chain, secrets removed before it is cut short (a cut can split a token).
 // In a pipe, the exit status is the last stage's: `npm test | grep x` failing means grep found nothing,
 // so a pipe that ends in a filter is not a failure of anything worth learning (null).
-export function mainCommand(command, root) {
+// `failed`: a chain with more than one real command (`npm ci && npm run absent`) can't say which one failed,
+// so nothing is learned from it (null), and a chain of only `echo`, `cat`… has nothing to learn either.
+export function mainCommand(command, root, { failed = false } = {}) {
   const chains = String(command).split(/&&|\|\||;|\n/).filter((c) => c.trim());
   const last = chains[chains.length - 1] || '';
   if (/(^|[^|])\|(?!\|)/.test(last)) {
@@ -434,15 +613,23 @@ export function mainCommand(command, root) {
   }
   const segs = commandSegments(command);
   const real = segs.filter((s) => !READ_ONLY.test(s));
+  if (failed && real.length !== 1) return null;
   return redact(commandName(real[0] || segs[0] || ''), root);
 }
 
 // The program and its subcommand or script, never its arguments: `npm run dev`, `docker login`,
 // `node scripts/seed.js`. Arguments can hold passwords (`sshpass -p …`, `-H "Authorization: …"`),
 // and a lesson only needs the name. Stops at the first flag or anything that isn't a plain word.
+// Only tools whose second word is a subcommand or a script keep it: for any other program it could be a password.
+const WITH_SUBCOMMAND = new Set(('npm pnpm yarn bun deno node python python3 ruby php go cargo make git docker podman kubectl helm ' +
+  'terraform prisma drizzle-kit next nuxt vite vitest jest playwright tsc turbo nx flutter dart pip pip3 poetry uv pipenv ' +
+  'bundle rails rake composer gradle ./gradlew mvn dotnet mix swift supabase firebase vercel wrangler alembic django-admin').split(' '));
 export function commandName(segment) {
+  // `docker compose -f compose.dev.yml up` stops at the flag: a bare `docker compose`, which is never learned.
   const words = String(segment).trim().split(/\s+/);
-  const max = ['npm', 'pnpm', 'yarn', 'bun'].includes(words[0]) && words[1] === 'run' ? 3 : 2;
+  if (/^python3?$/.test(words[0]) && words[1] === '-m' && /^[\w.]+$/.test(words[2] || '')) return words.slice(0, 3).join(' '); // `python -m pytest`
+  const nested = (['npm', 'pnpm', 'yarn', 'bun'].includes(words[0]) && words[1] === 'run') || (['docker', 'podman'].includes(words[0]) && words[1] === 'compose');
+  const max = !WITH_SUBCOMMAND.has(words[0]) ? 1 : nested ? 3 : 2; // `docker compose up`, not every `docker compose`
   const out = [];
   for (const w of words) {
     if (out.length >= max || !/^[\w@][\w:.@/+-]*$/.test(w) || w.length > 60) break;
@@ -451,24 +638,49 @@ export function commandName(segment) {
   return out.join(' ') || words[0].slice(0, 40).replace(/[^\w.-]/g, '');
 }
 
-const failureKey = (main, kind) => `${main}|${kind}`;
+const failureKey = (root, main, kind, dir = '') => `${dir ? `${dir}:` : ''}${main}|${kind}`;
+
+// The package a command ran in (`cd packages/api && npm start` -> packages/api): the nearest folder with its own
+// manifest. A missing script there says nothing about packages/web. '' for the project root.
+const MANIFESTS = ['package.json', 'Makefile', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'composer.json', 'Gemfile'];
+// null when it can't be told safely: a `cd` to a folder that isn't there (the command never ran), or a folder
+// name that redaction would change (it is kept in the counters).
+function packageDir(root, cwd, command) {
+  if (/\s(--workspaces?|-ws?)(?=[\s=]|$)/.test(String(command).split(/\s--(?:\s|$)/)[0])) return null; // `npm run dev -w api`: which package isn't resolved here
+  const start = workPath(command, cwd || root);
+  if (!fs.existsSync(start)) return null;
+  const top = fs.realpathSync(root); // real paths: on macOS /var and /private/var are one folder
+  for (let d = fs.realpathSync(start); ; d = path.dirname(d)) {
+    const rel = path.relative(top, d).split(path.sep).join('/');
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return null; // outside the project (`cd /tmp/repro && …`): not this project's lesson
+    if (rel === '') return '';
+    if (MANIFESTS.some((m) => fs.existsSync(path.join(d, m)))) return redact(rel, root) === rel ? rel : null;
+  }
+}
 
 // The same command failing in separate sessions becomes a lesson without anyone asking.
-function learnFromRepeatedFailure(root, state, main, kind) {
-  const f = state.failures[failureKey(main, kind)];
+function learnFromRepeatedFailure(root, state, main, kind, dir) {
+  const f = state.failures[failureKey(root, main, kind, dir)];
   if (!f || f.lesson || f.sessions.length < 2) return null;
+  // A bare program (`python`, its module or arguments dropped) is only learned when the program itself is missing:
+  // otherwise one failing use would stop every other one.
+  if ((!main.includes(' ') && kind !== 'command not found') || /^((docker|podman) compose|(npm|pnpm|yarn|bun) run)$/.test(main)) return null;
   const store = load(root);
   if (store.corrupt) return null;
-  const covered = active(store).some((r) => (r.scope.commands.length && commandMatches(main, r.scope.commands)) ||
-    (r.enforce && commandMatches(main, r.enforce.commands)) || r.text.includes(main));
-  if (covered) { f.lesson = 'covered'; return null; }
+  // A rule for another package (`packages/api/**`) doesn't cover this one.
+  const here = (r) => (r.autoLearned ? lessonDir(r) === dir : !r.scope.paths.length || (dir && pathMatches(`${dir}/x`, r.scope.paths)));
+  // Covered by a lesson about it, or a rule that forbids it: not by a rule that only recommends it ("Start with `npm start`").
+  // Checked each time, not remembered: once that rule ends, the failure can be learned.
+  const covered = active(store).some((r) => here(r) && ((r.enforce && commandMatches(main, r.enforce.commands)) ||
+    ((r.kind === 'lesson' || PROHIBITIVE.test(r.text)) && ((r.scope.commands.length && commandMatches(main, r.scope.commands)) || r.text.includes(main)))));
+  if (covered) return null;
   const { rule } = addRule(root, store, {
     kind: 'lesson',
     text: f.fix ? `Use \`${f.fix}\` instead of \`${main}\`` : `\`${main}\` fails in this project: don't run it as is`,
     why: `it failed in ${f.sessions.length} separate sessions (${kind})`,
     who: 'the plugin, from repeated failures',
     source: `same failure in ${f.sessions.length} sessions`,
-    scope: { commands: [main] },
+    scope: { commands: [main], paths: dir ? [`${dir}/**`] : [] },
   }, { sessions: state.sessions });
   rule.autoLearned = true;
   save(root, store);
@@ -498,21 +710,27 @@ export function postToolFailure(input, root) {
   const command = String(input.tool_input?.command || '');
   if (!command || isOwnCommand(command)) return null;
   const kind = failureKind(input);
-  const main = mainCommand(command, root);
-  // Nothing to learn about the project (see LEARNABLE), or a filter at the end of a pipe.
+  // Not every .env file was read (a huge tree): an argument could be a password redaction misses, so only the program is kept.
+  const main = envScanIncomplete(root) ? firstWord(mainCommand(command, root, { failed: true }) || '') || null : mainCommand(command, root, { failed: true });
+  // Nothing to learn about the project (see LEARNABLE), a filter at the end of a pipe, or a chain where the failing command is unknown.
   if (!LEARNABLE.has(kind) || main === null) return null;
-  const session = loadSession(input.session_id);
-  session.failures = [...(session.failures || []).slice(-4), { main, kind }]; // the name only: never the arguments
-  saveSession(input.session_id, session);
+  const note = context('PostToolUseFailure', `never-say-it-twice: \`${main}\` failed (${kind}). Once you find what works in this project, record it as a lesson (nsit add with "kind":"lesson", "why": what went wrong in your own words, never the raw error output, and "replaces_line" if a CLAUDE.md line told you to do the failing thing), so the next session doesn't fail the same way. Add "enforce" only if the failing command must never be used here.`);
+  // Not every .env file was read (a huge tree): a folder name could be a password redaction misses, so nothing is kept.
+  if (envScanIncomplete(root)) return note;
+  const dir = packageDir(root, input.cwd, command);
+  if (dir === null) return null;
+  const session = loadSession(input.session_id, root);
+  session.failures = [...(session.failures || []).slice(-4), { main, kind, dir }]; // the name only: never the arguments
+  saveSession(input.session_id, session, root);
   const state = loadState(root);
-  const f = (state.failures[failureKey(main, kind)] ||= { command: main, kind, sessions: [] });
+  const f = (state.failures[failureKey(root, main, kind, dir)] ||= { command: main, kind, ...(dir && { dir }), sessions: [] });
   if (!f.sessions.includes(input.session_id)) f.sessions = [...f.sessions, input.session_id].slice(-5);
-  const lesson = learnFromRepeatedFailure(root, state, main, kind);
+  const lesson = learnFromRepeatedFailure(root, state, main, kind, dir);
   saveState(root, state);
   if (lesson) {
     return context('PostToolUseFailure', `never-say-it-twice: \`${main}\` has now failed the same way in ${f.sessions.length} sessions, so the plugin kept a lesson (${lesson.id}): "${lesson.text}". Tell the person in one line. If you find the command that works, update it: nsit add with "replaces":"${lesson.id}".`, { systemMessage: `never-say-it-twice: learned from a repeated failure: ${lesson.text}` });
   }
-  return context('PostToolUseFailure', `never-say-it-twice: \`${main}\` failed (${kind}). Once you find what works in this project, record it as a lesson (nsit add with "kind":"lesson", "why": what went wrong in your own words, never the raw error output, and "replaces_line" if a CLAUDE.md line told you to do the failing thing), so the next session doesn't fail the same way. Add "enforce" only if the failing command must never be used here.`);
+  return note;
 }
 
 export function postTool(input, root) {
@@ -521,23 +739,49 @@ export function postTool(input, root) {
   if (!command || isOwnCommand(command)) return null;
   const parts = [];
   let systemMessage;
-  const session = loadSession(input.session_id);
+  const session = loadSession(input.session_id, root);
   const failures = session.failures || [];
-  if (failures.length) {
+  // A lesson the plugin learned by itself ("`npm start` fails here") whose command now works is retired:
+  // the project changed, and stopping it every session would be wrong from now on.
+  // Only when the exit status is that command's: alone, or in an && chain (not `npm start; echo done`, not `|| true`).
+  const store = load(root);
+  const lessons = store.corrupt ? [] : active(store).filter((r) => r.autoLearned);
+  // Not a help or version call (`npm start --help`), and not a background job that has only just started.
+  if (lessons.length && !/[;|\n]/.test(command) && !/\s(--help|-h|--version)\b/.test(command) && !input.tool_input?.run_in_background) {
+    const worked = mainCommand(command, root, { failed: true });
+    const fixed = worked && lessons.filter((r) => commandMatches(worked, r.scope.commands) && appliesHere(r, root, input, command, ''));
+    for (const r of fixed || []) retireRule(root, store, r.id, `\`${worked}\` worked again`, 'ended');
+    if (fixed?.length) {
+      // Its failure count starts again: if the command breaks later, the lesson can be learned anew.
+      const state = loadState(root);
+      for (const [k, f] of Object.entries(state.failures)) if (fixed.some((r) => r.id === f.lesson)) delete state.failures[k];
+      saveState(root, state);
+      save(root, store);
+      renderViews(root, store);
+      parts.push(`never-say-it-twice: \`${worked}\` works now, so the lesson that stopped it (${fixed.map((r) => r.id).join(', ')}) was retired.`);
+    }
+  }
+  // `npm run dev || true` succeeds whether or not `npm run dev` did: no proof of a fix.
+  if (failures.length && !/[;|\n]/.test(command) && !/\s(--help|-h|--version)\b/.test(command) && !input.tool_input?.run_in_background) {
     const main = mainCommand(command, root);
-    // A fix is a real command from the same tool or script family, not `cat build.log`.
-    const related = main && !READ_ONLY.test(main) && failures.find((f) => f.main && f.main !== main && doesSameJob(f.main, main));
+    const here = packageDir(root, input.cwd, command);
+    // A fix is a real command from the same tool or script family, in the same package, not `cat build.log`.
+    const related = main && !READ_ONLY.test(main) &&
+      failures.find((f) => f.main && f.main !== main && (f.dir || '') === here && doesSameJob(f.main, main));
     if (related) {
       const state = loadState(root);
-      const f = related.main && state.failures[failureKey(related.main, related.kind)];
+      const f = related.main && state.failures[failureKey(root, related.main, related.kind, related.dir)];
       if (f && main !== related.main) { f.fix = main; saveState(root, state); }
       parts.push(`never-say-it-twice: \`${command.slice(0, 120)}\` worked after \`${related.main}\` failed (${related.kind}). If this is how the project really works, record the lesson now (nsit add, "kind":"lesson", "why": what went wrong in your own words, not the raw error; "replaces_line" if an instruction said otherwise).`);
       session.failures = failures.filter((f) => f !== related);
-      saveSession(input.session_id, session);
+      saveSession(input.session_id, session, root);
     }
   }
   if (GIT_STATE_CHANGE.test(command)) {
-    const { ended } = refresh(root);
+    const { ended, newlyStale } = refresh(root);
+    if (newlyStale.length) {
+      parts.push(`never-say-it-twice: after this, these rules point at something that moved: check them and update them with "replaces" (or retire them):\n${newlyStale.map((r) => `- ${r.id} "${r.text}": ${r.stale}`).join('\n')}`);
+    }
     if (ended.length) {
       parts.push(`never-say-it-twice: these rules just ended and were removed from the instructions:\n${ended.map((r) => `- ${r.id} "${r.text}": ${r.endedBecause}`).join('\n')}\nTell the person in one line.`);
       systemMessage = `never-say-it-twice: rule ended: ${ended.map((r) => `"${r.text}"`).join(', ')}`;

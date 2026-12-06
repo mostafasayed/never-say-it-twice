@@ -58,7 +58,7 @@ async function main() {
         store.save(root, s);
         store.renderViews(root, s);
         return out;
-      }, { waitMs: 10000 });
+      }, { waitMs: 10000, required: true });
       for (const { rule, notes } of results) {
         const where = rule.scope.paths.length ? `.claude/rules/nsit-${rule.id}-*.md` : store.isProjectWide(rule) ? 'CLAUDE.md' : '.claude/nsit/rules.json (brought up at the moment it applies)';
         console.log(`kept ${rule.id}: "${rule.text}" — applies to ${store.describeScope(rule)}${rule.until ? `, ends ${store.describeUntil(rule.until)}` : ''}${rule.enforce ? ', enforced' : ''}. Written to ${where}.`);
@@ -74,7 +74,7 @@ async function main() {
         store.save(root, s);
         store.renderViews(root, s);
         return r;
-      }, { waitMs: 10000 });
+      }, { waitMs: 10000, required: true });
       console.log(`retired ${rule.id}: "${rule.text}" (${rule.endedBecause})`);
       return;
     }
@@ -87,7 +87,7 @@ async function main() {
       for (const r of live) {
         const u = usage[r.id];
         const health = store.isProjectWide(r) ? 'always loaded' : u ? `brought up ${u.shown}×, blocked ${u.blocked}×` : 'not brought up yet';
-        console.log(`${r.id}  ${r.text}\n     applies: ${store.describeScope(r)}${r.until ? ` · ends ${store.describeUntil(r.until)}` : ''}${r.enforce ? ' · enforced' : ''}${r.check ? ' · checked' : ''}${r.stale ? ` · possibly stale: ${r.stale}` : ''} · ${health}`);
+        console.log(`${r.id}  ${r.text}\n     why: ${r.why} · from: ${r.who}, ${r.when}${r.source ? ` (${r.source})` : ''}\n     applies: ${store.describeScope(r)}${r.until ? ` · ends ${store.describeUntil(r.until)}` : ''}${r.enforce ? ' · enforced' : ''}${r.check ? ' · checked' : ''}${r.stale ? ` · possibly stale: ${r.stale}` : ''} · ${health}`);
       }
       const ended = s.rules.filter((r) => r.status !== 'active').slice(-5);
       if (ended.length) console.log(`\nRecently ended:\n${ended.map((r) => `${r.id}  ${r.text} (${r.status}${r.endedBecause ? `: ${r.endedBecause}` : r.supersededBy ? ` by ${r.supersededBy}` : ''})`).join('\n')}`);
@@ -107,9 +107,23 @@ async function main() {
     }
     case 'verify': {
       // Rules backed by a check, run over the code: like a lint rule, exits 1 when the code breaks one.
-      const checked = store.active(store.load(root)).filter((r) => r.check);
-      const files = (store.git(['ls-files', '--cached', '--others', '--exclude-standard'], root) || '').split('\n').filter(Boolean);
+      const loaded = store.load(root);
+      if (loaded.corrupt) {
+        console.log(`${loaded.corrupt} cannot be read, so no rule was checked: fix the JSON (or the git conflict) first.`);
+        process.exitCode = 2;
+        return;
+      }
+      // A rule whose end condition has come is over, even before the next session retires it.
+      const checked = store.active(loaded).filter((r) => r.check && !checks.untilMet(root, r.until));
+      const listed = checked.length ? store.git(['ls-files', '--cached', '--others', '--exclude-standard'], root) : '';
+      if (listed === null) {
+        console.log('Could not list the project files (git ls-files failed, or this is not a git repository), so nothing was checked.');
+        process.exitCode = 2;
+        return;
+      }
+      const files = listed.split('\n').filter(Boolean);
       let broken = 0;
+      const skipped = new Set();
       for (const r of checked) {
         const inScope = (x) => !x.startsWith('.claude/') && !['CLAUDE.md', 'AGENTS.md'].includes(path.basename(x)) &&
           (!r.check.paths.length || checks.pathMatches(x, r.check.paths)) && !(r.check.exclude && checks.pathMatches(x, r.check.exclude));
@@ -117,19 +131,24 @@ async function main() {
           let text = '';
           try {
             const full = path.join(root, f);
-            if (fs.statSync(full).size > 1_000_000) continue;
+            if (fs.statSync(full).size > 50_000_000) { skipped.add(f); continue; } // too big to read: said, not passed
             text = fs.readFileSync(full, 'utf8');
           } catch { continue; }
-          text.split('\n').forEach((line, i) => {
-            const hit = store.forbidden(r).find((t) => line.includes(t));
-            if (!hit) return;
-            broken++;
-            console.log(`${f}:${i + 1}  breaks ${r.id} "${r.text}" (contains \`${hit}\`)`);
-          });
+          // On the whole file, so a forbidden text over several lines is found too; the line is where it starts.
+          for (const t of store.forbidden(r)) {
+            let line = 1;
+            let nextNewline = text.indexOf('\n'); // newlines are passed once, as the matches move forward
+            for (let at = text.indexOf(t); at >= 0; at = text.indexOf(t, at + t.length)) {
+              while (nextNewline >= 0 && nextNewline < at) { line++; nextNewline = text.indexOf('\n', nextNewline + 1); }
+              broken++;
+              console.log(`${f}:${line}  breaks ${r.id} "${r.text}" (contains \`${t}\`)`);
+            }
+          }
         }
       }
       console.log(checked.length ? (broken ? `${broken} place${broken > 1 ? 's' : ''} break a checked rule.` : `All ${checked.length} checked rule${checked.length > 1 ? 's' : ''} pass.`) : 'No rule has a check yet.');
-      process.exitCode = broken ? 1 : 0;
+      if (skipped.size) console.log(`Not checked (over 50 MB): ${[...skipped].join(', ')}.`);
+      process.exitCode = broken ? 1 : skipped.size ? 2 : 0;
       return;
     }
     case 'replay': {
@@ -161,7 +180,7 @@ async function main() {
         const now = store.load(root);
         const kept = store.active(now).find((r) => r.id === id);
         if (!kept) return;
-        kept.replays = [...(kept.replays || []), { date: new Date().toISOString().slice(0, 10), task: taskText, changed: result.changed }];
+        kept.replays = [...(kept.replays || []), { date: store.today(), task: taskText, changed: result.changed }];
         store.appendHistory(root, { action: 'replayed', id, task: taskText, changed: result.changed, verdict: result.verdict });
         if (retire && result.changed === false) { // never on an inconclusive replay
           store.retireRule(root, now, id, `replay showed no difference for "${taskText}"`);
@@ -169,7 +188,7 @@ async function main() {
         }
         store.save(root, now);
         store.renderViews(root, now);
-      }, { waitMs: 10000 });
+      }, { waitMs: 10000, required: true });
       return;
     }
     default:

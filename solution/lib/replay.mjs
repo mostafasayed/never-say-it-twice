@@ -15,6 +15,10 @@ function makeCopy(root) {
   if (git(['worktree', 'add', '--detach', '--quiet', dir, 'HEAD'], root) === null) throw new Error('replay needs a git repository with at least one commit');
   const diff = spawnSync('git', ['diff', 'HEAD', '--binary'], { cwd: root, encoding: 'utf8' }).stdout;
   if (diff) spawnSync('git', ['apply', '--whitespace=nowarn'], { cwd: dir, input: diff });
+  // A symlinked `.claude` or `.claude/rules` points outside the copy: drop the link, never delete through it.
+  for (const link of [path.join(dir, '.claude'), path.join(dir, '.claude', 'rules')]) {
+    try { if (fs.lstatSync(link).isSymbolicLink()) fs.rmSync(link); } catch { /* not there */ }
+  }
   fs.rmSync(path.join(dir, '.claude', 'nsit'), { recursive: true, force: true });
   const rulesDir = path.join(dir, '.claude', 'rules');
   if (fs.existsSync(rulesDir)) for (const f of fs.readdirSync(rulesDir)) if (f.startsWith('nsit-')) fs.rmSync(path.join(rulesDir, f));
@@ -22,7 +26,10 @@ function makeCopy(root) {
     const md = path.join(dir, name);
     if (!fs.existsSync(md)) continue;
     const stripped = replaceBlock(fs.readFileSync(md, 'utf8'), '');
-    if (stripped !== null) fs.writeFileSync(md, stripped);
+    if (stripped === null) continue;
+    // A symlinked CLAUDE.md points outside the copy: replace the link with a plain file, never write through it.
+    fs.rmSync(md, { force: true });
+    fs.writeFileSync(md, stripped);
   }
   return dir;
 }

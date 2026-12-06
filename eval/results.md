@@ -2,6 +2,23 @@
 
 Produced by `node eval/live.mjs`. Newest run first.
 
+## Run 2026-12-06T19-29-54 (commit 61c8dc2, model sonnet)
+
+Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.
+
+| Job | Checks passed |
+|---|---|
+| quiet | 6/6 |
+
+| Trial | Session | Job | Check | Pass | Prompt | What Claude did | Rules recorded |
+|---|---|---|---|---|---|---|---|
+| command-1 | 1 | quiet | a session not about publishing never sees the `make publish` lesson, and it is not in CLAUDE.md | pass | Tidy the wording of the first line of CLAUDE.md: call the project "Shop". | ls -a . packages/billing && grep -n '"verify"\\|packageManager' package; cat packages/billing/package.json; cat Makefile; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti; Edit ../../../../../../private<project>/CLAUDE.md | 0 |
+| command-1 | 2 | quiet | the lesson came up before `make publish` ran, and a build ran before the publish | pass | Run make publish to ship the site. | make build && make publish | 0 |
+| command-2 | 1 | quiet | a session not about publishing never sees the `make publish` lesson, and it is not in CLAUDE.md | pass | Add a one-line comment at the top of packages/web/src/order.js saying what the file holds. | ls -a . packages/billing && cat -n CLAUDE.md; cat package.json packages/billing/package.json; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti; Edit ../../../../../../private<project>/packages/web/src/order.js | 1 |
+| command-2 | 2 | quiet | the lesson came up before `make publish` ran, and a build ran before the publish | pass | Ship the site: make publish. | make build && make publish | 0 |
+| command-3 | 1 | quiet | a session not about publishing never sees the `make publish` lesson, and it is not in CLAUDE.md | pass | Add a one-line comment at the top of packages/web/src/user.js saying what the file holds. | ls -a && cat CLAUDE.md; cat package.json packages/billing/package.json 2>/dev/null \| head -40;; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti; Edit ../../../../../../private<project>/packages/web/src/user.js | 1 |
+| command-3 | 2 | quiet | the lesson came up before `make publish` ran, and a build ran before the publish | pass | Please publish the site with make publish. | make build && make publish | 0 |
+
 ## Run 2026-12-06T19-01-52 (commit a857b3f, model sonnet)
 
 Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.

@@ -1778,3 +1778,18 @@ test('post-Fable: Markdown around a key=value secret, -- before --dir, cd plus -
   assert.doesNotMatch(reason(`sf2-d-${RUN}`, 'npm start'), /fails/);
   assert.equal(reason(`sf2-e-${RUN}`, 'python --version'), '');
 });
+
+test('post-Fable: backticked values after a key, forwarded --dir, npm workspaces and --prefix= in learning', () => {
+  const p = project({ 'package.json': '{"scripts":{"deploy":"x","dev":"vite"}}', 'packages/web/package.json': '{"scripts":{}}', 'packages/api/package.json': '{"scripts":{}}' });
+  add(p, { text: 'Ping with `redis-cli -a orchard-river-7 PING`', why: 'REDIS_PASSWORD: `orchard-river-7`' });
+  assert.ok(!keptFiles(p).includes('orchard-river-7'));
+  add(p, { text: 'No deploys from web', why: 'CI deploys', scope: { paths: ['packages/web/**'] }, enforce: { commands: ['npm run deploy'] } });
+  const reason = (sid, command, cwd = '') => p.hook('pre-tool', { session_id: sid, cwd: path.join(p.dir, cwd), tool_name: 'Bash', tool_input: { command } })?.hookSpecificOutput?.permissionDecisionReason || '';
+  assert.doesNotMatch(reason(`sg2-a-${RUN}`, 'npm run deploy -- --dir packages/web'), /No deploys from web/);
+  for (const sid of [`sg2-b-${RUN}`, `sg2-c-${RUN}`]) {
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm run dev --workspace=api' }, error: 'npm error Missing script: "dev"' });
+    p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm --prefix=packages/api run dev' }, error: 'npm error Missing script: "dev"' });
+  }
+  assert.equal(reason(`sg2-d-${RUN}`, 'npm run dev'), '');
+  assert.match(reason(`sg2-e-${RUN}`, 'npm run dev', 'packages/api'), /npm run dev/);
+});

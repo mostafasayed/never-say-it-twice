@@ -352,7 +352,7 @@ const ALIASES = [
   [/^npm (add|isntall)(\s|$)/, 'npm install$2'],
   [/^npm t(\s|$)/, 'npm test$1'],
   [/^git -C \S+ /, 'git '], // `git -C . push` is `git push`
-  [/^(npm|pnpm|yarn) (?:--prefix|--dir|-C|--cwd) \S+ /, '$1 '], // `npm --prefix web install` is `npm install`
+  [/^(npm|pnpm|yarn) (?:--prefix|--dir|-C|--cwd)(?: |=)\S+ /, '$1 '], // `npm --prefix web install` (or `--prefix=web`) is `npm install`
 ];
 
 export function normalizeCommand(cmd) {

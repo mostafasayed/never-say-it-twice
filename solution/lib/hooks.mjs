@@ -280,12 +280,6 @@ function shellTargets(command, root, cwd, find = bashWriteTargets) {
   return find(command).map((t) => relativePath(root, path.resolve(base, t))).filter(Boolean);
 }
 
-// The command works in that folder: `cd packages/web && …`, `npm --prefix packages/web …`, `-C packages/web`.
-function namesDir(command, dir) {
-  const d = dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(String.raw`(^|[\s;&|(])(cd|--prefix|--dir|--cwd|-C)[\s=]+(\./)?${d}(/[^\s;&|]*)?(?=$|[\s;&|)])`).test(command);
-}
-
 // A rule for a folder (`packages/web/**`) is about commands run there: in that folder, or naming it
 // (`cd packages/web && …`). A rule whose paths have no folder (`**/*.ts`) applies anywhere.
 // Where a command runs, relative to the project: the session folder, or the one a leading `cd` moves to, resolved from
@@ -305,7 +299,7 @@ function commandHere(rule, command, cwdRel, root) {
   // Where the command runs: the session's folder, or the one a leading `cd` moves to (quoted too: `cd "Mobile App" && …`).
   const at = workDir(command, cwdRel, root);
   if (at === null) return false;
-  return dirs.some((d) => at === d || at.startsWith(`${d}/`) || namesDir(command, d));
+  return dirs.some((d) => at === d || at.startsWith(`${d}/`));
 }
 
 // "Never …", "Don't …": a rule that forbids, as opposed to one that says what to do first.
@@ -518,7 +512,7 @@ export function preTool(input, root) {
   for (const p of writtenProhibitions(root)) {
     // A rule from `packages/web/CLAUDE.md` about a command applies to work in that folder.
     const at = command !== null ? workDir(command, cwdRel, root) : cwdRel;
-    const here = !p.dir || (at !== null && (at === p.dir || at.startsWith(`${p.dir}/`))) || namesDir(command || '', p.dir);
+    const here = !p.dir || (at !== null && (at === p.dir || at.startsWith(`${p.dir}/`)));
     const hit = p.kind === 'command'
       // `npm --version` doesn't break "never `npm`", unless that exact call is what the line names.
       ? (command !== null && here && commandSegments(command).some((s) => commandMatches(s, [p.pattern]) && (!ASKS_ABOUT.test(s) || p.pattern.trim() === s)))
@@ -652,6 +646,7 @@ const MANIFESTS = ['package.json', 'Makefile', 'pyproject.toml', 'Cargo.toml', '
 // null when it can't be told safely: a `cd` to a folder that isn't there (the command never ran), or a folder
 // name that redaction would change (it is kept in the counters).
 function packageDir(root, cwd, command) {
+  if (/\s(--workspace|-w)[\s=]/.test(String(command).split(/\s--(?:\s|$)/)[0])) return null; // `npm run dev -w api`: which package isn't resolved here
   const start = workPath(command, cwd || root);
   if (!fs.existsSync(start)) return null;
   const top = fs.realpathSync(root); // real paths: on macOS /var and /private/var are one folder

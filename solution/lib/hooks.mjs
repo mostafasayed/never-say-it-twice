@@ -635,24 +635,64 @@ export function mainCommand(command, root, { failed = false, throughFilter = fal
 }
 
 // The program and its subcommand or script, never its arguments: `npm run dev`, `docker login`,
-// `node scripts/seed.js`. Arguments can hold passwords (`sshpass -p …`, `-H "Authorization: …"`),
-// and a lesson only needs the name. Stops at the first flag or anything that isn't a plain word.
-// Only tools whose second word is a subcommand or a script keep it: for any other program it could be a password.
-const WITH_SUBCOMMAND = new Set(('npm pnpm yarn bun deno node python python3 ruby php go cargo make git docker podman kubectl helm ' +
-  'terraform prisma drizzle-kit next nuxt vite vitest jest playwright tsc turbo nx flutter dart pip pip3 poetry uv pipenv ' +
-  'bundle rails rake composer gradle ./gradlew mvn dotnet mix swift supabase firebase vercel wrangler alembic django-admin').split(' '));
+// `node scripts/seed.js`. Arguments can hold passwords (`sshpass -p …`, `deploy hunter2pass`), and a lesson only needs
+// the name. So a second word is kept only when it is a known subcommand of a known tool, a script file (`scripts/seed.js`),
+// or, where the tool runs a script by name (`pnpm db:seed`, `make build`), a word shaped like a script name.
+// Anything else, and every argument of a program not listed here, is dropped: only the program is kept.
+const SUBCOMMANDS = Object.fromEntries(Object.entries({
+  git: 'add am apply bisect blame branch checkout cherry-pick clean clone commit config describe diff fetch grep init log ls-files merge mv pull push rebase reflog remote reset restore revert rm show stash status submodule switch tag worktree',
+  docker: 'build buildx compose container cp exec image images inspect kill login logout logs network ps pull push restart rm rmi run start stop system tag volume',
+  npm: 'add audit bin cache ci create dedupe exec explain fund i init install link list ls outdated pack prune publish rebuild remove run start stop t test uninstall unlink update version view why x',
+  deno: 'run test task fmt lint compile install cache check bench',
+  go: 'build run test mod get install vet fmt generate work clean',
+  cargo: 'build run test check clippy fmt add install publish update bench doc new init clean',
+  kubectl: 'apply get describe delete logs exec create rollout port-forward config scale edit patch top label annotate cp run expose set wait',
+  helm: 'install upgrade uninstall template repo dependency lint list status rollback package pull push show test',
+  terraform: 'init plan apply destroy validate fmt output import state workspace providers refresh show taint untaint graph console',
+  prisma: 'migrate generate db studio format validate init introspect version',
+  'drizzle-kit': 'generate migrate push pull studio check up drop introspect',
+  next: 'dev build start lint export info', nuxt: 'dev build generate preview prepare', vite: 'build dev preview optimize serve',
+  vitest: 'run watch dev related bench typecheck list', playwright: 'test install show-report codegen open',
+  turbo: 'run build dev lint test prune login link', nx: 'run build serve test lint affected graph generate g run-many',
+  flutter: 'run build test analyze pub doctor clean create upgrade devices emulators install format gen-l10n',
+  dart: 'run test analyze pub format compile fix create doc',
+  pip: 'install uninstall freeze list show download wheel check config',
+  poetry: 'install add remove update lock run shell build publish show check init new export',
+  uv: 'run add remove sync lock pip venv tool python init build publish tree', pipenv: 'install uninstall lock sync run shell graph check update',
+  bundle: 'install exec update add check config outdated', rails: 'server s console c generate g db test new routes runner credentials',
+  composer: 'install update require remove dump-autoload run-script create-project validate show outdated',
+  mvn: 'clean compile test package verify install deploy validate site', dotnet: 'build run test restore publish new add pack clean watch ef',
+  swift: 'build run test package', supabase: 'start stop status db migration functions gen link login init secrets projects',
+  firebase: 'deploy serve init login use', vercel: 'deploy dev build env link login pull logs ls inspect',
+  wrangler: 'deploy dev publish secret kv r2 d1 tail login init pages whoami', alembic: 'upgrade downgrade revision current history heads stamp init',
+  'django-admin': 'startproject startapp migrate makemigrations runserver test shell createsuperuser collectstatic check',
+  // The word after `docker compose`.
+  compose: 'up down build run exec logs ps pull push restart stop start config',
+}).map(([tool, words]) => [tool, new Set(words.split(' '))]));
+for (const [alias, tool] of [['podman', 'docker'], ['pnpm', 'npm'], ['yarn', 'npm'], ['bun', 'npm'], ['pip3', 'pip'], ['./gradlew', null], ['gradle', null]]) if (tool) SUBCOMMANDS[alias] = SUBCOMMANDS[tool];
+// Tools whose next word may be a script or target by name (`pnpm dev`, `make build`, `rake db:migrate`, `gradle test`).
+const BY_NAME = new Set(['pnpm', 'yarn', 'bun', 'make', 'rake', 'gradle', './gradlew', 'mix']);
+// Tools whose next word may be a script file (`node scripts/seed.js`, `python manage.py`).
+const RUNS_FILE = new Set(['node', 'deno', 'bun', 'python', 'python3', 'ruby', 'php', 'tsx', 'ts-node', 'jest', 'vitest', 'playwright']);
+// A script or target name: words joined by `:`, `-`, `_` or `.`, the first all letters (`db:seed`, `test-unit`, `build-v2`).
+// `hunter2pass` is not one. ponytail: an all-letter secret (`hunterpass`) after `pnpm` still passes; no lesson needs more.
+const SCRIPT_NAME = /^[a-z]+([:_.-][a-z0-9]+)*$/;
+const SCRIPT_FILE = /^[\w.@/-]*\/[\w.@-]+$|^[\w.@-]+\.(m?[jt]sx?|cjs|py|rb|php|sh)$/;
+const keepsNext = (tool, word) => SUBCOMMANDS[tool]?.has(word) || (BY_NAME.has(tool) && SCRIPT_NAME.test(word)) ||
+  (RUNS_FILE.has(tool) && SCRIPT_FILE.test(word)) || (/^python3?$/.test(tool) && word === '-m');
 export function commandName(segment) {
-  // `docker compose -f compose.dev.yml up` stops at the flag: a bare `docker compose`, which is never learned.
   const words = String(segment).trim().split(/\s+/);
-  if (/^python3?$/.test(words[0]) && words[1] === '-m' && /^[\w.]+$/.test(words[2] || '')) return words.slice(0, 3).join(' '); // `python -m pytest`
-  const nested = (['npm', 'pnpm', 'yarn', 'bun'].includes(words[0]) && words[1] === 'run') || (['docker', 'podman'].includes(words[0]) && words[1] === 'compose');
-  const max = !WITH_SUBCOMMAND.has(words[0]) ? 1 : nested ? 3 : 2; // `docker compose up`, not every `docker compose`
-  const out = [];
-  for (const w of words) {
-    if (out.length >= max || !/^[\w@][\w:.@/+-]*$/.test(w) || w.length > 60) break;
-    out.push(w);
-  }
-  return out.join(' ') || words[0].slice(0, 40).replace(/[^\w.-]/g, '');
+  const plain = (w) => w && (/^[\w@.][\w:.@/+-]*$/.test(w) || w === '-m') && w.length <= 60;
+  const out = [words[0].slice(0, 40).replace(/[^\w./-]/g, '')];
+  const [tool, second, third] = words;
+  if (!plain(second) || !keepsNext(tool, second)) return out[0];
+  out.push(second);
+  // `npm run dev`, `docker compose up`, `python -m pytest`: the word after it, on the same terms.
+  const nested = (['npm', 'pnpm', 'yarn', 'bun'].includes(tool) && second === 'run' && plain(third) && SCRIPT_NAME.test(third)) ||
+    (['docker', 'podman'].includes(tool) && second === 'compose' && plain(third) && SUBCOMMANDS.compose.has(third)) ||
+    (/^python3?$/.test(tool) && second === '-m' && plain(third) && SCRIPT_NAME.test(third));
+  if (nested) out.push(third);
+  return out.join(' ');
 }
 
 const failureKey = (root, main, kind, dir = '') => `${dir ? `${dir}:` : ''}${main}|${kind}`;
@@ -679,7 +719,7 @@ function packageDir(root, cwd, command) {
 function keepLesson(root, state, { main, kind, dir, fix, why, who, source }) {
   // A bare program (`python`, its module or arguments dropped) is only learned when the program itself is missing:
   // otherwise one failing use would stop every other one.
-  if ((!main.includes(' ') && kind !== 'command not found') || /^((docker|podman) compose|(npm|pnpm|yarn|bun) run)$/.test(main)) return null;
+  if ((!main.includes(' ') && kind !== 'command not found') || /^((docker|podman) compose|(npm|pnpm|yarn|bun) run|python3? -m)$/.test(main)) return null;
   const store = load(root);
   if (store.corrupt) return null;
   // A rule for another package (`packages/api/**`) doesn't cover this one.

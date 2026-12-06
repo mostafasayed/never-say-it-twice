@@ -1931,3 +1931,17 @@ test('learning: a failure hidden behind `| tail` is still learned, with the fix 
   assert.match(out.systemMessage, /learned: Run `npm run validate`, not `npm run verify` \(in packages\/billing\)/);
   assert.equal(run('npm test 2>&1 | grep -c ok', '3'), null, 'an ordinary piped success stays silent');
 });
+
+test('secrets: a positional argument is never kept, only the program and a known subcommand or script name', () => {
+  const p = project({ 'package.json': '{"scripts":{"dev":"vite"}}' });
+  const fake = 'maple7cedar';
+  const commands = [`node ${fake}`, `vercel ${fake}`, `git ${fake}`, `npm run ${fake}`, `pnpm ${fake}`, `make ${fake}`, `python -m ${fake}`, `docker compose ${fake}`, `./deploy.sh ${fake}`, `kubectl ${fake}`];
+  for (const sid of [`pos-a-${RUN}`, `pos-b-${RUN}`]) {
+    for (const command of commands) {
+      p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command }, error: `${command.split(' ')[0]}: ${fake}: No such file or directory` });
+      p.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: `${command} 2>&1 | tail -5` }, tool_response: { stdout: `npm error Missing script: "${fake}"`, stderr: '' } });
+    }
+  }
+  assert.ok(!keptFiles(p).includes(fake), 'not in rules, history, CLAUDE.md, state.json or session scratch');
+  assert.match(keptFiles(p), /"command": "(git|node|vercel)"/, 'the program itself is still counted');
+});

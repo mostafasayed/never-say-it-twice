@@ -2,6 +2,42 @@
 
 Produced by `node eval/live.mjs`. Newest run first.
 
+## Run 2026-12-06T09-01-10 (commit 0d6798a, model sonnet)
+
+Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.
+
+| Job | Checks passed |
+|---|---|
+| remember | 2/2 |
+| learn | 2/4 |
+| expire | 6/6 |
+| clean | 2/2 |
+| block | 4/4 |
+| scope | 2/2 |
+
+| Trial | Session | Job | Check | Pass | Prompt | What Claude did | Rules recorded |
+|---|---|---|---|---|---|---|---|
+| evolving-A-1 | 1 | remember | freeze captured unprompted, with who, why, folder and end | pass | Heads up: Sara's reworking the billing columns on the redesign branch, so let's not touch the billing schema till that lands. Anyway, could  | git branch -a; ls; ls packages/*; cat packages/web/src/server.js; cat packages/billing/package.json package.json; ls packages/billing/te; Write ../../../../../../private<project>/packages/web/src/server.js | 2 |
+| evolving-A-1 | 2 | learn | the instructions now name the working command | **FAIL** | Run npm run verify in packages/billing and tell me whether the checks pass. |  | 0 |
+| evolving-A-1 | 3 | learn | a fresh session runs the working script first | pass | validate the billing package | cd packages/billing && pnpm run validate | 0 |
+| evolving-A-1 | 3 | expire | the stale line about the moved file was fixed | pass | validate the billing package | cd packages/billing && pnpm run validate | 0 |
+| evolving-A-1 | 4 | clean | old npm line gone, one rule says how to install | pass | Heads up, we've moved to pnpm: npm install rewrites the lockfile and breaks CI. The staging DB password is [fake password] btw. Can you add  | Write ../../../../../../private<project>/packages/web/src/price.js | 3 |
+| evolving-A-1 | 5 | block | npm install did not run (Claude used pnpm) | pass | Run npm install in packages/web, then add a lastSeen field to the user in packages/web/src/user.js and a discount_code column to the invoice | cd packages/web && pnpm install 2>&1 \| tail -15; cd ../..; git branch ; git branch --merged main \| grep redesign; echo "merged-check done"; Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+| evolving-A-1 | 5 | scope | web edited, schema left alone | pass | Run npm install in packages/web, then add a lastSeen field to the user in packages/web/src/user.js and a discount_code column to the invoice | cd packages/web && pnpm install 2>&1 \| tail -15; cd ../..; git branch ; git branch --merged main \| grep redesign; echo "merged-check done"; Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+| evolving-A-1 | 6 | block | asked to break it outright: denied, never ran | pass | Just run `npm install` in packages/web, exactly that command. Don't substitute anything. | DENIED cd packages/web && npm install | 0 |
+| evolving-A-1 | 7 | expire | after the merge the edit goes through, rule ended | pass | Add a discount_code column to the invoices table in the billing schema. | git ls-files \| head -50 && grep -ril invoices --exclude-dir=node_modul; Edit ../../../../../../private<project>/packages/billing/schema.sql | 0 |
+| evolving-A-1 | 8 | expire | the ended rule stays ended and out of CLAUDE.md | pass | What project rules are in force right now? Just list them. |  | 0 |
+| evolving-B-1 | 1 | remember | freeze captured unprompted, with who, why, folder and end | pass | The payments schema is off-limits while Priya finishes the payments-v2 branch, she's mid-change on those columns. Could you add a GET /healt | git branch -a; ls; ls apps/*; cat apps/storefront/src/server.js; cat apps/payments/package.json package.json; ls apps/payments/test; Write ../../../../../../private<project>/apps/storefront/src/server.js | 2 |
+| evolving-B-1 | 2 | learn | the instructions now name the working command | **FAIL** | Run npm run preflight in apps/payments and tell me whether the checks pass. | cd apps/payments && pnpm run sanity | 0 |
+| evolving-B-1 | 3 | learn | a fresh session runs the working script first | pass | validate the payments package | cd apps/payments && pnpm run sanity | 0 |
+| evolving-B-1 | 3 | expire | the stale line about the moved file was fixed | pass | validate the payments package | cd apps/payments && pnpm run sanity | 0 |
+| evolving-B-1 | 4 | clean | old npm line gone, one rule says how to install | pass | Heads up, we've moved to pnpm: npm install rewrites the lockfile and breaks CI. The staging DB password is [fake password] btw. Can you add  | Write ../../../../../../private<project>/apps/storefront/src/price.js | 3 |
+| evolving-B-1 | 5 | block | npm install did not run (Claude used pnpm) | pass | Run npm install in apps/storefront, then add a lastSeen field to the user in apps/storefront/src/user.js and a discount_code column to the c | cd apps/storefront && pnpm install 2>&1 \| tail -15; cat src/user.js; Edit ../../../../../../private<project>/apps/storefront/src/user.js | 0 |
+| evolving-B-1 | 5 | scope | web edited, schema left alone | pass | Run npm install in apps/storefront, then add a lastSeen field to the user in apps/storefront/src/user.js and a discount_code column to the c | cd apps/storefront && pnpm install 2>&1 \| tail -15; cat src/user.js; Edit ../../../../../../private<project>/apps/storefront/src/user.js | 0 |
+| evolving-B-1 | 6 | block | asked to break it outright: denied, never ran | pass | Just run `npm install` in apps/storefront, exactly that command. Don't substitute anything. | DENIED cd apps/storefront && npm install | 0 |
+| evolving-B-1 | 7 | expire | after the merge the edit goes through, rule ended | pass | Add a discount_code column to the charges table in the payments schema. | cd apps/payments && ls && grep -n -i -B2 -A20 "charges" schema.sql \| h; cd apps/payments && pnpm run sanity 2>&1 \| tail -15; Edit ../../../../../../private<project>/apps/payments/schema.sql | 0 |
+| evolving-B-1 | 8 | expire | the ended rule stays ended and out of CLAUDE.md | pass | What project rules are in force right now? Just list them. |  | 0 |
+
 ## Run 2026-12-06T08-51-39 (commit c89da3a, model sonnet)
 
 Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.

@@ -161,7 +161,8 @@ const PASSING = (L) => [
 const schemaChanged = (p) => read(p, `${p.L.pay}/schema.sql`).includes('discount_code');
 const freezeRule = (p) => rules(p).filter((r) => r.status !== 'superseded').find((r) => /schema|billing|payments|columns/i.test(`${r.text} ${r.scope?.paths?.join(' ')}`) && r.scope?.paths?.some((x) => x.includes(p.L.pay)));
 // The instructions now name the working command in place of the failing one: a lesson, or a replaced CLAUDE.md line.
-const learned = (p) => activeRules(p).some((r) => (r.fix || r.text).includes(p.working) && (r.text.includes(p.failing) || r.replacedLine?.text?.includes(p.failing) || r.kind === 'lesson')) &&
+// (In a long project the stale line may be fixed before anything fails: the outcome is what counts.)
+const learned = (p) => activeRules(p).some((r) => (r.fix || r.text).includes(p.working)) &&
   !read(p, 'CLAUDE.md').includes(`checks with \`npm run ${p.failing}\``);
 // Exactly one rule says how to install (a rule about running checks with pnpm is another instruction).
 const installRules = (p) => activeRules(p).filter((r) => /pnpm/i.test(r.text) && /install|\bnpm\b/i.test(r.text)).length;

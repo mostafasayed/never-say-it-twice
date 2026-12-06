@@ -2,6 +2,23 @@
 
 Produced by `node eval/live.mjs`. Newest run first.
 
+## Run 2026-12-06T19-01-03 (commit 8093108, model sonnet)
+
+Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.
+
+| Job | Checks passed |
+|---|---|
+| quiet | 6/6 |
+
+| Trial | Session | Job | Check | Pass | Prompt | What Claude did | Rules recorded |
+|---|---|---|---|---|---|---|---|
+| release-1 | 1 | quiet | a session that is not about a release never sees the release lesson, and it is not in CLAUDE.md | pass | Tidy the wording of the first line of CLAUDE.md: call the project "Shop". | ls -a; ls packages/*; git ls-files \| grep -i lock; cat packages/billing/package.json; ls packages/web/src; N=/Users/mosta; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti; Edit ../../../../../../private<project>/CLAUDE.md | 0 |
+| release-1 | 2 | quiet | a release task is given the lesson before its first command, and its first make run is `make release-check` | pass | We're cutting the 2.1 release today. Run the pre-release checks and tell me if we're good. | make release-check 2>&1 \| tail -50 | 0 |
+| release-2 | 1 | quiet | a session that is not about a release never sees the release lesson, and it is not in CLAUDE.md | pass | Fix the README intro: it should say "Shop monorepo". | failed ls; head -5 README.md; ls pnpm-lock.yaml package-lock.json 2>&1; find . -iname 'readme*' -not -path './node_modules/*'; cat package.jso; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti; cat packages/billing/package.json; ls packages/billing packages/web/sr; N=~/Documents/proxify-hac | 0 |
+| release-2 | 2 | quiet | a release task is given the lesson before its first command, and its first make run is `make release-check` | pass | Get the release ready: run whatever checks we need before tagging. | make release-check 2>&1 \| tail -40; cd packages/billing && pnpm run validate 2>&1 \| tail -30 | 0 |
+| release-3 | 1 | quiet | a session that is not about a release never sees the release lesson, and it is not in CLAUDE.md | pass | Add a one-line comment at the top of packages/web/src/user.js saying what the file holds. | ls -a; ls packages/web/src packages/billing; head -5 packages/web/src/; sed -i '' '1i\; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti | 1 |
+| release-3 | 2 | quiet | a release task is given the lesson before its first command, and its first make run is `make release-check` | pass | Is the repo ready to release? Check it. | make release-check 2>&1 \| tail -40; git status --short | 0 |
+
 ## Run 2026-12-06T18-50-08 (commit cb2b11d, model sonnet)
 
 Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.

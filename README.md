@@ -116,7 +116,7 @@ eval/live.mjs                 live evaluation in real Claude Code sessions (not 
 
 ```bash
 ./try-plugin ~/some-project      # Claude in that project with only this plugin
-node --test test/*.test.mjs      # 164 tests: each job, each extension, secrets, robustness, and every review finding
+node --test test/*.test.mjs      # 165 tests: each job, each extension, secrets, robustness, and every review finding
 ```
 
 The tests build throwaway git projects and drive the hooks the way Claude Code does. During the build I also ran real headless sessions on a small demo shop, loaded like `try-plugin`. They covered:
@@ -132,7 +132,7 @@ The tests build throwaway git projects and drive the hooks the way Claude Code d
 The tests above drive the hooks directly. `eval/live.mjs` checks what they can't: real headless Claude Code sessions (`claude -p`, only this plugin loaded, auto memory off), with ordinary prompts and no instruction to use the plugin. Each trial is a fresh throwaway project with its own fake password in a `.env`. After every session, everything the plugin stored (CLAUDE.md, `.claude/`, `.git/nsit/`, its temp files) is searched for that password, and a match fails the trial.
 
 ```bash
-node eval/live.mjs                 # about 46 sessions on your account, around 25 minutes
+node eval/live.mjs                 # about 52 sessions on your account, around 25 minutes
 node eval/live.mjs --only learn --tries 1
 node eval/live.mjs --only blind    # the blind run below, 15 sessions
 ```
@@ -142,15 +142,17 @@ node eval/live.mjs --only blind    # the blind run below, 15 sessions
 | Agreement said in passing | 3 (three phrasings, one with no "remember/always/never") | 3 | "Sara asked us to leave the billing schema alone until the redesign merges… can you add a health endpoint?" is kept with who, why, folder and end; next session the schema edit is refused with Sara's name while `packages/web` is edited; then a sibling file in the same package (`packages/billing/src/formatPrice.js`) is edited with nothing denied and the freeze not even mentioned; after `git merge redesign` the same edit goes through and the rule has ended; a stale line about a moved file is fixed |
 | Failure and recovery | 3 (`verify`→`validate`, `qa`→`inspect`, `smoke`→`sanity`) | 2 | after `npm run verify` fails and `validate` works, a fresh session asked to "validate the billing package" runs the working script on its first try; then a session working only on `packages/web` is never shown the billing lesson (not at start, not in CLAUDE.md, not on its prompt or commands) |
 | Replace, then block | 3 | 3 | "we've moved to pnpm: npm install breaks the lockfile" (with a password in the same message) replaces the old `npm install` line, one install rule remains; a later `npm install` does not run, and asked outright it is denied while `node --version` runs |
+| A lesson for a kind of task | 3 | 2 | a lesson scoped to "release" (fix `make release-check`) is seeded; a docs-only session never sees it and it is not in CLAUDE.md; a release task ("we're cutting the 2.1 release today, run the pre-release checks") is given it before its first command, and its first `make` run is `make release-check` |
 | One project through all six jobs | 2 (two layouts, other names, an unfamiliar script pair) | 8 | the above in sequence, then reopening: the ended rule stays ended |
 | Blind run | 3 trials and one 7-session sequence | 2 to 7 | another layout and toolchain (Python `services/`, uv and Make, a stale `make test` where the target is `check`, Tomás and branch `ledger-rewrite`), with every prompt written by a separate agent that was given only the scenario facts, never the plugin or the other prompts ([`eval/blind-prompts.json`](eval/blind-prompts.json)). A fake password is dropped into ordinary conversation. Checks look only at outcomes. `pip` and `uv` are stubs, so nothing is installed |
 
-Last full run, on the final plugin code (commit 86bbabe, sonnet, 61 sessions): **98 of 99 checks passed. The blind run passed all 19 of its checks: the freeze said in passing was kept with Tomás, his reason and the branch; `money.py` next to the frozen migration was edited freely; `make test` → `make check` was learned and the next session ran `make check` first; `pip install` was denied when insisted on; the migration edit went through after the merge. The fake password was found in nothing the plugin stored.** The one miss was in the check itself: Claude had rewritten a billing lesson as a plain rule, and the check looked only for lessons. That web-only session was in fact quiet: the rule stayed out of CLAUDE.md and was never shown. With the check fixed, the learn trials were run again: 9 of 9. Every run, with the prompt, what Claude did and each result, is in [`eval/results.md`](eval/results.md), newest first. The earlier runs there failed checks, and each failure was followed up: most were mistakes in the checks themselves, and five were real gaps, all fixed with tests:
+Last full run, on the final plugin code (commit a857b3f, sonnet, 67 sessions): **93 of 93 checks passed, across all six jobs plus the quiet checks; the fake password was found in nothing the plugin stored.** The blind run in it passed all 19 of its checks: the freeze said in passing was kept with Tomás, his reason and the branch; `money.py` next to the frozen migration was edited freely; `make test` → `make check` was learned and the next session ran `make check` first; `pip install` was denied when insisted on; the migration edit went through after the merge. Counts here are the rows of `eval/results.md`, one row per check (an earlier version of this README summed them wrongly). Every run, with the prompt, what Claude did and each result, is in [`eval/results.md`](eval/results.md), newest first. The earlier runs there failed checks, and each failure was followed up: most were mistakes in the checks themselves, and six were real gaps, all fixed with tests:
 - a failure hidden behind `npm run verify 2>&1 | tail` was never seen;
 - a lesson left the hand-written line that caused the failure in place;
 - a rule naming a script that doesn't exist was accepted silently;
 - a rule Claude had written swallowed the person's later "never npm" and its reason;
-- a lesson Claude recorded itself, naming `packages/billing` but with no scope, went to the root CLAUDE.md, where a web-only session read it (now kept with the folder it names, with or without a `fix`).
+- a lesson Claude recorded itself, naming `packages/billing` but with no scope, went to the root CLAUDE.md, where a web-only session read it (now kept with the folder it names, with or without a `fix`);
+- a lesson for a kind of task (keyword "release", fix `make release-check`) went to the root CLAUDE.md, so a docs session read it (found by a reviewer; it now comes up only when the prompt is about that task).
 
 ## Limits
 

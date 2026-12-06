@@ -1802,3 +1802,23 @@ test('post-Fable: a multi-word code-span password after a key; all-workspace run
     assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm run dev --workspaces' }, error: 'npm error Missing script: "dev"' }), null);
   }
 });
+
+// ---------- review of f8c1892 ----------
+
+test('f8c1892 review: a folder that cannot be read stops adds, since it may hold a .env', () => {
+  const p = project({ 'secure/.env': 'DATABASE_PASSWORD=lockedFolderPw9\n' });
+  fs.chmodSync(path.join(p.dir, 'secure'), 0o000);
+  try {
+    if (process.getuid?.() !== 0) {
+      assert.throws(() => add(p, { text: 'Use the secure database', why: 'password lockedFolderPw9' }), (err) => /not every/.test(err.stderr));
+      assert.ok(!keptFiles(p).includes('lockedFolderPw9'));
+    }
+  } finally { fs.chmodSync(path.join(p.dir, 'secure'), 0o755); }
+});
+
+test('f8c1892 review: only real instruction file names count, not archived copies', () => {
+  const p = project({ 'OLD_CLAUDE.md': '- Never run `npm test`\n', 'docs/AGENTS.md.bak': '- Never run `npm test`\n', 'package.json': '{"scripts":{"test":"echo"}}' });
+  assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npm test' } })), 'deny');
+  const q = project({ 'packages/web/CLAUDE.md': '- Never run `npm test`\n', 'package.json': '{"scripts":{"test":"echo"}}' });
+  assert.equal(decision(q.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'cd packages/web && npm test' } })), 'deny', 'nested real files still count');
+});

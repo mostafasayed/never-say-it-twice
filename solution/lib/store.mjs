@@ -117,7 +117,8 @@ function envFiles(root) {
   let budget = ENV_SCAN_FOLDERS;
   const walk = (dir) => {
     let entries = [];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    // A folder that can't be read may hold a .env: the scan is not complete (`nsit add` then saves nothing).
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { found.incomplete = true; return; }
     for (const e of entries) {
       if ((e.isFile() || e.isSymbolicLink()) && isEnvFile(e.name)) found.push(path.join(dir, e.name));
       else if (e.isDirectory() && !e.isSymbolicLink() && !SKIP_DIRS.has(e.name)) {
@@ -878,6 +879,7 @@ export function retireRule(root, store, id, reason, status = 'retired') {
 
 // ---------- instruction files ----------
 
+const INSTRUCTION_NAMES = new Set(['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md']);
 export function instructionFiles(root) {
   const listed = git(['ls-files', '--cached', '--others', '--exclude-standard', '--', '*CLAUDE.md', 'CLAUDE.local.md', '*AGENTS.md', '.claude/rules/*.md'], root);
   const files = new Set(listed ? listed.split('\n').filter(Boolean) : []);
@@ -888,7 +890,9 @@ export function instructionFiles(root) {
   // One file under two names in one folder (`CLAUDE.md` a symlink to `AGENTS.md`) is read once. The same policy linked
   // into two packages stays in both: each applies it to its own folder.
   const seen = new Set();
-  return [...files].filter((f) => !f.includes('node_modules/') && fs.existsSync(path.join(root, f))).sort().filter((f) => {
+  // Exact names only: `OLD_CLAUDE.md` or `docs/AGENTS.md.bak` is an archive, not an instruction file.
+  const isInstructionFile = (f) => INSTRUCTION_NAMES.has(path.basename(f)) || (f.startsWith('.claude/rules/') && f.endsWith('.md'));
+  return [...files].filter((f) => isInstructionFile(f) && !f.includes('node_modules/') && fs.existsSync(path.join(root, f))).sort().filter((f) => {
     let real = f;
     try { real = fs.realpathSync(path.join(root, f)); } catch { /* keep */ }
     const key = `${path.dirname(f)}\0${real}`;

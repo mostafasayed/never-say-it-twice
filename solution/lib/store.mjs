@@ -85,7 +85,7 @@ const SECRET_PATTERNS = [
 const SECRET_WORD = String.raw`(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD|PW|API[_-]?KEY|KEY|SALT|AUTH|CREDENTIALS?|DSN|SIGNATURE|SIG|PIN|OTP)`;
 const SECRET_KEY_NAME = String.raw`(?:[A-Za-z0-9]+[_-])*[A-Za-z0-9]*?${SECRET_WORD}(?:[_-][A-Za-z0-9]+)*`;
 // `API_TOKEN=abc123…`, `password: "hunter22"`, `api_key=abcdefghijklmno`: a value, not prose like "password: hashed with bcrypt".
-const KEY_VALUE = new RegExp(String.raw`\b(${SECRET_KEY_NAME}["']?)(\s*[=:]\s*)("[^"]+"|'[^']+'|(?=[^\s,;&]*\d)[^\s,;&]{6,}|[^\s,;&]{8,})`, 'gi');
+const KEY_VALUE = new RegExp(String.raw`\b(${SECRET_KEY_NAME}["']?)(\s*[=:]\s*)("[^"]+"|'[^']+'|\x60[^\x60]+\x60|(?=[^\s,;&]*\d)[^\s,;&]{6,}|[^\s,;&]{8,})`, 'gi');
 const SECRET_NAME = new RegExp(String.raw`(^|[_-])${SECRET_WORD}([_-]|$)|PRIVATE|DATABASE_URL|CONNECTION|CERT`, 'i');
 // An Authorization or Cookie header's credential, any scheme (`ApiKey x`), quoted JSON header names too. Only a
 // credential-looking value (a known scheme, a digit, or 16+ characters): "Authorization: require a second reviewer" is a rule.
@@ -240,7 +240,7 @@ export function secretsSaid(text) {
   }
   // `REDIS_PASSWORD=…`, `api_key: …`: the value of a secret-named key too.
   for (const m of String(text ?? '').matchAll(KEY_VALUE)) {
-    const v = m[3].replace(/^(["'])(.*)\1$/, '$2').replace(/[`'".,;:)\]]+$/, '').replace(/^[`'"(\[]+/, ''); // not the Markdown around it: `KEY=value`, KEY: `value`.
+    const v = m[3].replace(/^(["'`])(.*)\1$/, '$2').replace(/[`'".,;:)\]]+$/, '').replace(/^[`'"(\[]+/, ''); // not the Markdown around it: `KEY=value`, KEY: `value`.
     if (v.length >= 4 && !v.includes('[redacted]')) out.push(v);
   }
   return out;

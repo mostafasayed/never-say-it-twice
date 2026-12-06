@@ -646,7 +646,7 @@ const MANIFESTS = ['package.json', 'Makefile', 'pyproject.toml', 'Cargo.toml', '
 // null when it can't be told safely: a `cd` to a folder that isn't there (the command never ran), or a folder
 // name that redaction would change (it is kept in the counters).
 function packageDir(root, cwd, command) {
-  if (/\s(--workspace|-w)[\s=]/.test(String(command).split(/\s--(?:\s|$)/)[0])) return null; // `npm run dev -w api`: which package isn't resolved here
+  if (/\s(--workspaces?|-ws?)(?=[\s=]|$)/.test(String(command).split(/\s--(?:\s|$)/)[0])) return null; // `npm run dev -w api`: which package isn't resolved here
   const start = workPath(command, cwd || root);
   if (!fs.existsSync(start)) return null;
   const top = fs.realpathSync(root); // real paths: on macOS /var and /private/var are one folder

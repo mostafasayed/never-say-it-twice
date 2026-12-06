@@ -1793,3 +1793,12 @@ test('post-Fable: backticked values after a key, forwarded --dir, npm workspaces
   assert.equal(reason(`sg2-d-${RUN}`, 'npm run dev'), '');
   assert.match(reason(`sg2-e-${RUN}`, 'npm run dev', 'packages/api'), /npm run dev/);
 });
+
+test('post-Fable: a multi-word code-span password after a key; all-workspace runs teach nothing', () => {
+  const p = project({ 'package.json': '{"scripts":{"dev":"vite"}}' });
+  add(p, { text: 'Use `redis-cli -a` with the shared passphrase', why: 'REDIS_PASSWORD: `my blue cabin 27`' });
+  assert.ok(!keptFiles(p).includes('my blue cabin 27'));
+  for (const sid of [`sh2-a-${RUN}`, `sh2-b-${RUN}`]) {
+    assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm run dev --workspaces' }, error: 'npm error Missing script: "dev"' }), null);
+  }
+});

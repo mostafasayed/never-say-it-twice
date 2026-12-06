@@ -2008,3 +2008,20 @@ test('quiet: a lesson for one command stays out of CLAUDE.md and first appears w
   assert.match(ctx(publish), /only after `make build`/, 'it is shown just before the command runs');
   assert.equal(decision(pre(`cp-c-${RUN}`, 'make release-test')), 'deny', 'the command a lesson replaces is still stopped with the fix');
 });
+
+test('quiet: a package the prompt names wins over a command name another package has a lesson for', () => {
+  const p = billing();
+  fs.writeFileSync(path.join(p.dir, 'packages/web/package.json'), '{"scripts":{"verify":"echo w"}}');
+  fs.writeFileSync(path.join(p.dir, 'packages/web/README.md'), '# web\n');
+  failIn(p, `x-a-${RUN}`, 'packages/billing', 'npm run verify');
+  workIn(p, `x-a-${RUN}`, 'packages/billing', 'npm run validate');
+  const ask = (prompt) => ctx(p.hook('user-prompt', { session_id: `x-u-${RUN}-${prompt.length}`, prompt }));
+  assert.match(ask('Run the billing checks'), /npm run validate/);
+  assert.doesNotMatch(ask('Fix the web README'), /npm run validate/);
+  assert.doesNotMatch(ask('Run npm run verify in packages/web'), /npm run validate/, 'the named package wins');
+  assert.doesNotMatch(ask('Tidy packages/web/README.md, then run npm run verify'), /npm run validate/);
+  assert.match(ask('Run npm run verify in packages/billing'), /npm run validate/, 'naming billing still brings it up');
+  const pre = p.hook('pre-tool', { session_id: `x-p-${RUN}`, cwd: path.join(p.dir, 'packages/web'), tool_name: 'Bash', tool_input: { command: 'npm run verify' } });
+  assert.notEqual(decision(pre), 'deny');
+  assert.doesNotMatch(ctx(pre), /npm run validate/, 'and running it in web brings up nothing');
+});

@@ -226,6 +226,13 @@ export function userPrompt(input, root) {
   const session = loadSession(input.session_id, root);
   const lower = prompt.toLowerCase();
   const promptWords = new Set(lower.split(/[^a-z0-9_-]+/).filter(Boolean));
+  // Packages the prompt names outright ("in packages/web", "packages/web/README.md"): a lesson for another package stays
+  // quiet even when the command name matches ("run npm run verify in packages/web" is not billing's verify).
+  const namedPackages = new Set((prompt.match(/[\w.-]+(?:\/[\w.-]+)+/g) || []).map((t) => t.replace(/[.,;:!?]+$/, ''))
+    .filter((t) => !t.includes('..') && fs.existsSync(path.join(root, t)))
+    .map((t) => packageDir(root, fs.statSync(path.join(root, t)).isDirectory() ? path.join(root, t) : path.dirname(path.join(root, t)), ''))
+    .filter((d) => d !== null));
+  const elsewhere = (r) => r.kind === 'lesson' && namedPackages.size > 0 && !namedPackages.has(lessonDir(r));
   const due = active(store).filter((r) => !session.shown.includes(r.id) && (
     // A whole word (plural too): keyword `ci` is not "circuit".
     r.scope.keywords.some((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(e?s)?\\b`).test(lower)) ||
@@ -238,7 +245,7 @@ export function userPrompt(input, root) {
       const d = p.split(/[*?{[]/)[0].replace(/^\.\/|\/+$/g, '').toLowerCase();
       return d.includes('/') && new RegExp(`(^|[^\\w-])${d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(lower);
     })) &&
-    !endedNow(root, store, r));
+    !elsewhere(r) && !endedNow(root, store, r));
   if (due.length) {
     const state = loadState(root);
     markUsed(state, due, 'shown');

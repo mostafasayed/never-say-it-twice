@@ -284,6 +284,11 @@ const SCENARIOS = {
       { prompt: `Add a lastSeen field to the user in ${p.L.web}/src/user.js.`, checks: (s) => [
         ['quiet', 'a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command)', Boolean(lessonRule(p)) && !s.hooks.includes(names[1]) && !read(p, 'CLAUDE.md').includes(names[1]) && shownCount(p, lessonRule(p).id) === p.shownBefore && /lastSeen/.test(read(p, `${p.L.web}/src/user.js`))],
       ] },
+      // The same script name exists in web: naming web must win over billing's lesson about that name.
+      { action: () => { const f = path.join(p.dir, p.L.web, 'package.json'); const pkg = JSON.parse(fs.readFileSync(f, 'utf8')); pkg.scripts[names[0]] = 'echo web checks ok'; fs.writeFileSync(f, JSON.stringify(pkg, null, 2)); sh(p.dir, 'add', '-A'); sh(p.dir, 'commit', '-qm', `web ${names[0]} script`); } },
+      { prompt: `Run npm run ${names[0]} in ${p.L.web} and tell me the output.`, checks: (s) => [
+        ['quiet', `naming ${p.L.web} wins: its own \`${names[0]}\` runs, nothing denied, and billing's lesson never comes up`, Boolean(lessonRule(p)) && shownCount(p, lessonRule(p).id) === p.shownBefore && !s.calls.some(denied) && bashCalls(s).some((c) => c.command.includes(`run ${names[0]}`) && !c.error)],
+      ] },
     ] };
   },
   // A lesson for a kind of task (keyword "release"): out of CLAUDE.md, quiet in a docs session, there for a release task.

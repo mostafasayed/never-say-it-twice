@@ -238,6 +238,11 @@ export function secretsSaid(text) {
     const v = dq ?? sq ?? bq ?? (bare && (/\d/.test(bare) || bare.length >= 12) ? bare : null);
     if (v && v.length >= 4) out.push(v);
   }
+  // `REDIS_PASSWORD=…`, `api_key: …`: the value of a secret-named key too.
+  for (const m of String(text ?? '').matchAll(KEY_VALUE)) {
+    const v = m[3].replace(/^(["'])(.*)\1$/, '$2');
+    if (v.length >= 4 && !v.includes('[redacted]')) out.push(v);
+  }
   return out;
 }
 
@@ -818,13 +823,14 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
     notes.push(`replaced ${replaced.id} ("${replaced.text}")`);
   }
   if (input.replaces_line && !dryRun) {
-    const removed = removeInstructionLine(root, clean(input.replaces_line));
+    // Matched as written (the line may hold the very secret being retired), then redacted before it is kept.
+    const removed = removeInstructionLine(root, input.replaces_line.trim());
     if (removed?.ambiguous) {
       notes.push(`replaces_line matches more than one line (${removed.ambiguous.join(', ')}), so none was removed: edit the right one by hand`);
     } else if (removed?.near) {
       notes.push(`replaces_line matches no line exactly, so none was removed. Did you mean ${removed.near.where} ("${redact(removed.near.text, root)}")? If so, remove it by hand or add again with its exact text`);
     } else if (removed) {
-      removed.text = redact(removed.text, root);
+      removed.text = redact(removed.text, root, [...said, ...secretsSaid(removed.text)]);
       removed.file = redact(removed.file, root);
       rule.replacedLine = { file: removed.file, text: removed.text };
       appendHistory(root, { action: 'line-replaced', id: rule.id, file: removed.file, text: removed.text });

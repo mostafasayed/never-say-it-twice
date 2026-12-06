@@ -292,7 +292,10 @@ function namesDir(command, dir) {
 // it (`cd ../api`, an absolute path). null outside the project.
 const workDir = (command, cwdRel, root) => {
   const cd = leadingCd(command);
-  return cd ? relativePath(root, path.resolve(root, cwdRel || '.', cd)) : cwdRel;
+  // `npm --prefix ../api install`, `make -C sub`: the folder it works in, from where it runs.
+  const prefix = String(command).match(/(?:^|\s)(?:--prefix|--dir|--cwd|-C)[\s=]+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/)?.slice(1).find(Boolean);
+  if (!cd && !prefix) return cwdRel;
+  return relativePath(root, path.resolve(root, cwdRel || '.', cd || '.', prefix || '.'));
 };
 
 function commandHere(rule, command, cwdRel, root) {
@@ -441,7 +444,9 @@ export function preTool(input, root) {
   const session = loadSession(input.session_id, root);
   // Per rule: the parts of this line its commands match are only `npm --version`-style calls it doesn't name exactly.
   const onlyAsks = (r) => {
-    const hits = command === null ? [] : commandSegments(command).filter((s) => commandMatches(s, r.scope.commands));
+    // The commands the rule forbids, not ones it recommends ("Never use npm; use pnpm instead").
+    const forbids = r.scope.commands.filter((c) => !recommends(r, c));
+    const hits = command === null ? [] : commandSegments(command).filter((s) => commandMatches(s, forbids));
     return hits.length > 0 && hits.every((s) => ASKS_ABOUT.test(s) && !r.scope.commands.some((c) => c.trim().replace(/\s+/g, ' ') === s));
   };
   if (command !== null && !store.corrupt) {

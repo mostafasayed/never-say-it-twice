@@ -1750,3 +1750,16 @@ test('post-Fable: a named password is redacted everywhere; informational exempti
   assert.doesNotMatch(reason(`sd-b-${RUN}`, 'cd ../api && npm install', 'packages/web'), /packages\/web\/CLAUDE\.md/);
   assert.match(reason(`sd-c-${RUN}`, `cd ${path.join(p.dir, 'packages/web')} && npm install`), /packages\/web\/CLAUDE\.md/);
 });
+
+test('post-Fable: key=value secrets across fields, exact replaces_line with a secret, recommended commands, --prefix paths', () => {
+  const p = project({ 'CLAUDE.md': '- Log in with `redis-cli -a orchard-river-7`\n', 'packages/web/package.json': '{}', 'packages/api/package.json': '{}' });
+  const out = add(p, { text: 'Log in with `redis-cli -a orchard-river-7`', why: 'REDIS_PASSWORD=orchard-river-7 is rotated', replaces_line: 'Log in with `redis-cli -a orchard-river-7`' });
+  assert.match(out, /removed the outdated line/);
+  assert.ok(!keptFiles(p).includes('orchard-river-7'));
+  add(p, { text: 'Never use npm; use pnpm instead', why: 'lockfile', scope: { commands: ['npm', 'pnpm'] } });
+  add(p, { text: 'No npm install in web', why: 'pnpm workspace', scope: { paths: ['packages/web/**'] }, enforce: { commands: ['npm install'] } });
+  const reason = (sid, command, cwd = '') => p.hook('pre-tool', { session_id: sid, cwd: path.join(p.dir, cwd), tool_name: 'Bash', tool_input: { command } })?.hookSpecificOutput?.permissionDecisionReason || '';
+  assert.equal(reason(`se-a-${RUN}`, 'npm --version && pnpm install'), '');
+  assert.doesNotMatch(reason(`se-b-${RUN}`, 'npm --prefix ../api install', 'packages/web'), /No npm install in web/);
+  assert.match(reason(`se-c-${RUN}`, 'npm --prefix ../web install', 'packages/api'), /No npm install in web/);
+});

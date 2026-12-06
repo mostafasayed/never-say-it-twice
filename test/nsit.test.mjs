@@ -222,14 +222,14 @@ test('a broken store is never overwritten: the rules in CLAUDE.md stay, adding w
 
 // ---------- extensions ----------
 
-test('extension: a command failing in two sessions becomes a lesson by itself, with the fix that worked', () => {
+test('extension: a missing script and the script that did its job become a lesson in one session, in CLAUDE.md', () => {
   const p = project({ 'package.json': '{"scripts":{"dev":"vite"}}', 'web/index.html': '' });
   const fail = (sid) => p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'cd web && npm start' }, error: 'npm error Missing script: "start"' });
   assert.match(ctx(fail(`s-a-${RUN}`)), /record it as a lesson/);
-  p.hook('post-tool', { session_id: `s-a-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm run dev' } });
-  const out = fail(`s-b-${RUN}`);
-  assert.match(out.systemMessage, /learned from a repeated failure: Use `npm run dev` instead of `npm start`/);
-  assert.match(p.run(['list']), /Use `npm run dev` instead of `npm start`\n\s+why: .*\n\s+applies: when running `npm start`/);
+  const out = p.hook('post-tool', { session_id: `s-a-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm run dev' } });
+  assert.match(out.systemMessage, /learned: Run `npm run dev`, not `npm start`/);
+  assert.match(p.read('CLAUDE.md'), /Run `npm run dev`, not `npm start`/, 'read before the first command next time');
+  assert.equal(fail(`s-b-${RUN}`)?.systemMessage, undefined, 'kept once');
   // Next session: the failing command is stopped once, with the lesson; a second try goes through.
   const pre = () => p.hook('pre-tool', { session_id: `s-c-${RUN}`, tool_name: 'Bash', tool_input: { command: 'npm start' } });
   assert.equal(decision(pre()), 'deny');
@@ -1837,4 +1837,71 @@ test('76cda3f review: writers using a symlink and the real path share one lock',
     child.stdin.end(JSON.stringify({ text: `Mixed path rule number ${i} about topic${i}` }));
   })));
   assert.equal(JSON.parse(p.read('.claude/nsit/rules.json')).rules.length, 12);
+});
+
+// ---------- learning the working command (judge's review) ----------
+
+const billing = () => project({
+  'package.json': '{"private":true,"workspaces":["packages/*"]}',
+  'packages/billing/package.json': '{"scripts":{"validate":"node --test","build":"echo b","qa:inspect":"echo q"}}',
+  'packages/web/package.json': '{"scripts":{"build":"echo w"}}',
+});
+const failIn = (p, sid, dir, command) => p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', cwd: path.join(p.dir, dir), tool_input: { command }, error: `npm error Missing script: "${command.split(' ').pop()}"` });
+const workIn = (p, sid, dir, command) => p.hook('post-tool', { session_id: sid, tool_name: 'Bash', cwd: path.join(p.dir, dir), tool_input: { command } });
+const lessons = (p) => (p.exists('.claude/nsit/rules.json') ? JSON.parse(p.read('.claude/nsit/rules.json')).rules.filter((r) => r.kind === 'lesson' && r.status === 'active') : []);
+
+test('learning: verify fails, validate works: the next session reads the fix before its first command', () => {
+  const p = billing();
+  failIn(p, `v-a-${RUN}`, 'packages/billing', 'npm run verify');
+  const out = workIn(p, `v-a-${RUN}`, 'packages/billing', 'npm run validate');
+  assert.match(out.systemMessage, /learned: Run `npm run validate`, not `npm run verify` \(in packages\/billing\)/);
+  assert.match(p.read('CLAUDE.md'), /Run `npm run validate`, not `npm run verify` \(in packages\/billing\)\.\*\* \*Why:\* `npm run verify` failed \(missing script\) and `npm run validate` did the same job/);
+  const pre = (dir) => p.hook('pre-tool', { session_id: `v-b-${RUN}-${dir}`, cwd: path.join(p.dir, dir), tool_name: 'Bash', tool_input: { command: 'npm run verify' } });
+  assert.equal(decision(pre('packages/billing')), 'deny');
+  assert.notEqual(decision(pre('packages/web')), 'deny', 'another package keeps its own scripts');
+});
+
+test('learning: a build, an install, a help call or another package is never kept as the fix', () => {
+  const p = billing();
+  failIn(p, `n-a-${RUN}`, 'packages/billing', 'npm run verify');
+  assert.match(ctx(workIn(p, `n-a-${RUN}`, 'packages/billing', 'npm run build')), /If it did the job `npm run verify` was meant for/, 'Claude judges a same-tool success');
+  assert.equal(workIn(p, `n-a-${RUN}`, 'packages/billing', 'npm install'), null, 'an install is another step');
+  assert.equal(workIn(p, `n-a-${RUN}`, 'packages/billing', 'npm run validate --help'), null);
+  failIn(p, `n-b-${RUN}`, 'packages/billing', 'npm run verify');
+  assert.equal(workIn(p, `n-b-${RUN}`, 'packages/web', 'npm run build'), null, 'another package');
+  assert.deepEqual(lessons(p).filter((r) => r.fix), []);
+});
+
+test('learning: unfamiliar names are left to Claude, with the lesson ready to record', () => {
+  const p = billing();
+  failIn(p, `q-a-${RUN}`, 'packages/billing', 'npm run qa');
+  const nudge = ctx(workIn(p, `q-a-${RUN}`, 'packages/billing', 'npm run qa:inspect'));
+  assert.deepEqual(lessons(p), [], 'not sure enough to keep alone');
+  const json = nudge.match(/<<'EOF'\n(.*)\nEOF/)[1].replace('<what went wrong, in your own words; never the raw error>', 'qa was renamed');
+  add(p, JSON.parse(json));
+  assert.match(p.read('CLAUDE.md'), /Run `npm run qa:inspect`, not `npm run qa` \(in packages\/billing\)/);
+  const pre = p.hook('pre-tool', { session_id: `q-b-${RUN}`, cwd: path.join(p.dir, 'packages/billing'), tool_name: 'Bash', tool_input: { command: 'npm run qa' } });
+  assert.equal(decision(pre), 'deny');
+});
+
+test('learning: a lesson with no fix names the scripts the package has, and gains the fix once it is found', () => {
+  const p = billing();
+  for (const s of ['a', 'b']) failIn(p, `f-${s}-${RUN}`, 'packages/billing', 'npm run verify');
+  assert.match(lessons(p)[0].text, /`npm run verify` fails/);
+  const stop = p.hook('pre-tool', { session_id: `f-c-${RUN}`, cwd: path.join(p.dir, 'packages/billing'), tool_name: 'Bash', tool_input: { command: 'npm run verify' } });
+  assert.match(stop.hookSpecificOutput.permissionDecisionReason, /scripts this package has: validate, build, qa:inspect/);
+  failIn(p, `f-d-${RUN}`, 'packages/billing', 'npm run verify');
+  workIn(p, `f-d-${RUN}`, 'packages/billing', 'npm run validate');
+  assert.deepEqual(lessons(p).map((r) => r.text), ['Run `npm run validate`, not `npm run verify` (in packages/billing)']);
+});
+
+test('capture: an agreement said in passing next to another request is flagged for recording', () => {
+  const p = project();
+  const note = (prompt) => ctx(p.hook('user-prompt', { prompt }));
+  for (const prompt of [
+    "Sara asked us to leave the billing schema alone until the redesign merges. She's changing those columns and we'd just create conflicts. Can you add a health endpoint?",
+    "Heads up: Sara's reworking the billing columns on the redesign branch, so let's not touch the billing schema till that lands. Anyway, can you add a health endpoint?",
+    'The billing schema is off-limits while Sara finishes the redesign branch, she is mid-change on those columns. Could you add a health endpoint?',
+  ]) assert.match(note(prompt), /before starting the task/, prompt);
+  assert.equal(note('Can you add a health endpoint that returns ok?'), '');
 });

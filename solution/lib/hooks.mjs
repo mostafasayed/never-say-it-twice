@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   load, save, renderViews, retireRule, addRule, active, loadState, saveState, redact, isProjectWide, renderRule, forbidden, similarity, git,
-  appendHistory, bannedCommands, envScanIncomplete, defaultBranch, describeUntil, repoTop, governs,
+  appendHistory, bannedCommands, envScanIncomplete, defaultBranch, describeUntil, repoTop, governs, alwaysLoaded, editDistance,
 } from './store.mjs';
 import {
   untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, bashRemovedSources, bashCopySources, CONDITIONAL,
@@ -45,7 +45,7 @@ function markUsed(state, rules, kind) {
 }
 
 export function unusedRules(store, state) {
-  return active(store).filter((r) => !isProjectWide(r) &&
+  return active(store).filter((r) => !alwaysLoaded(r) &&
     state.sessions - (state.usage[r.id]?.lastSession ?? r.createdSession ?? 0) >= UNUSED_AFTER_SESSIONS);
 }
 
@@ -119,7 +119,7 @@ export function refresh(root) {
 const PROTOCOL = () => `# Project memory (never-say-it-twice plugin)
 Project rules kept by this plugin are in CLAUDE.md (between the never-say-it-twice markers) and in .claude/rules/nsit-*.md; the store is .claude/nsit/rules.json.
 
-Record a rule the moment the person says something that should outlast this task: a decision or agreement, a convention, a correction ("no, use X"), a temporary rule ("leave X alone until Y"), or the reason behind a habit. Also record a lesson when something fails and you find how the project really works. Don't record one-off task details, guesses, or secrets.
+Record a rule the moment the person says something that should outlast this task: a decision or agreement, a convention, a correction ("no, use X"), a temporary rule ("leave X alone until Y"), or the reason behind a habit. That includes one said in passing while asking for something else ("Sara asked us to leave the billing schema alone until the redesign merges… can you add a health endpoint?"): record it first, with who said it, why, where it applies and when it ends, then do the task. Also record a lesson when something fails and you find how the project really works. Don't record one-off task details, guesses, or secrets.
 
 Record it with one Bash call (it needs no permission), then tell the person in one line what you kept:
 ${NSIT} add <<'EOF'
@@ -178,7 +178,11 @@ export function sessionStart(input, root) {
 
 // ---------- the person's prompt ----------
 
-const DECISION = /\b(always|never|from now on|going forward|in (the )?future|we (agreed|decided)|agreed|decided|decision|until|leave .{1,60}? alone|don'?t|do not|stop (using|doing)|instead of|prefer|must|should|rule|remember|convention|because|the reason)\b/i;
+const DECISION = new RegExp(String.raw`\b(always|never|from now on|going forward|in (the )?future|we (agreed|decided)|agreed|decided|decision|until|till|leave .{1,60}? alone|don'?t|do not|stop (using|doing)|instead of|prefer|must|should|rule|remember|convention|because|the reason|` +
+  // Said in passing, while asking for something else: "Sara asked us to…", "let's not touch X till it lands".
+  String.raw`let'?s not|let us not|hold off|heads[- ]up|fyi|off[- ]limits|hands off|keep (away from|out of|off)|freeze|frozen|for now|` +
+  String.raw`(asked|wants?|told) (us|me|you|everyone|the team) (to|not to)|(is|are|'s|'re) (changing|reworking|rewriting|redoing|refactoring|migrating)|` +
+  String.raw`we (use|'re using|are using|always|never|don'?t|stopped|moved to|switched to)|our (convention|policy|standard))\b`, 'i');
 const CORRECTION = /^\s*(no[,.! ]|nope|wrong|actually|that's not|thats not)/i;
 const REPEATED = new RegExp([
   String.raw`i (already |just )?(told|asked|said|reminded) (you|this|that)`, String.raw`i('ve| have) (already )?(told|asked|said)`,
@@ -207,7 +211,7 @@ export function userPrompt(input, root) {
       .sort((a, b) => b.score - a.score).slice(0, 3).map((x) => x.r);
     parts.push(`never-say-it-twice: the person says they have told you this before. Follow it now, then make it impossible to break: record it with nsit add${likely.length ? ` (it may be ${likely.map((r) => `${r.id} "${r.text}"`).join(' or ')}: if so, add again with "replaces":"<id>")` : ''}, and if it is a don't/never rule add "enforce" with the command or path (or a "check" for text in code), so breaking it is blocked next time instead of reminded. Tell the person it is now enforced.`);
   } else if (DECISION.test(prompt) || CORRECTION.test(prompt)) {
-    parts.push('never-say-it-twice: this message may hold a decision, rule, correction or reason that should outlast this task. If it does, record it now with nsit add (why, source, and scope/until when they fit). If it is only about this one task, ignore this note.');
+    parts.push('never-say-it-twice: this message may hold a decision, rule, correction or reason that should outlast this task, even if it is said in passing next to another request. If it does, record it now, before starting the task, with nsit add: "who" when someone else decided it, "why", "scope" for the folder or files it covers, and "until" when it ends (for a branch, check git branch -a for the real name). If it is only about this one task, ignore this note.');
   }
   // Rules meant for a kind of task, or for a folder the task names: bring them up only then.
   const session = loadSession(input.session_id, root);
@@ -440,7 +444,7 @@ export function preTool(input, root) {
   // Per rule: the parts of this line its commands match are only `npm --version`-style calls it doesn't name exactly.
   const onlyAsks = (r) => {
     // The commands the rule forbids, not ones it recommends ("Never use npm; use pnpm instead").
-    const forbids = r.autoLearned ? r.scope.commands : r.scope.commands.filter((c) => !recommends(r, c));
+    const forbids = r.autoLearned || r.fix ? r.scope.commands : r.scope.commands.filter((c) => !recommends(r, c));
     const hits = command === null ? [] : commandSegments(command).filter((s) => commandMatches(s, forbids));
     return hits.length > 0 && hits.every((s) => ASKS_ABOUT.test(s) && !r.scope.commands.some((c) => c.trim().replace(/\s+/g, ' ') === s));
   };
@@ -463,9 +467,9 @@ export function preTool(input, root) {
   }
   if (command !== null) {
     // Not a task rule (keywords): this call may be outside that task.
-    const stop = rules.find((r) => !r.enforce && r.scope.commands.length && !r.scope.keywords.length && !onlyAsks(r) && (r.autoLearned || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
+    const stop = rules.find((r) => !r.enforce && r.scope.commands.length && !r.scope.keywords.length && !onlyAsks(r) && (r.autoLearned || r.fix || (PROHIBITIVE.test(r.text) && !CONDITIONAL.test(r.text))) &&
       // A command the text recommends is never stopped, nor one it only qualifies ("never push to main with `git push`").
-      r.scope.commands.some((c) => commandMatches(command, [c]) && (r.autoLearned || stopsOutright(r, c))) && appliesHere(r, root, input, command, cwdRel) &&
+      r.scope.commands.some((c) => commandMatches(command, [c]) && (r.autoLearned || r.fix || stopsOutright(r, c))) && appliesHere(r, root, input, command, cwdRel) &&
       !(session.lessonsShown || []).includes(r.id) && !endsNow(r));
     if (stop) {
       session.lessonsShown = [...(session.lessonsShown || []), stop.id];
@@ -474,8 +478,10 @@ export function preTool(input, root) {
       markUsed(state, [stop], 'blocked');
       state.usage[stop.id].stoppedIn ??= state.sessions;
       saveState(root, state);
-      return deny(stop.autoLearned
-        ? `Stopped by never-say-it-twice before it fails again: lesson ${stop.id} says "${stop.text}". Why: ${stop.why}. Do it the way the lesson says. If you have reason to think the command works now, run it again: it won't be stopped a second time this session.`
+      // A lesson that only says what fails: name what the package does have, so the next try isn't a guess.
+      const scripts = !stop.fix && RUNNERS.has(firstWord(command)) && packageScripts(root, lessonDir(stop));
+      return deny(stop.autoLearned || stop.fix
+        ? `Stopped by never-say-it-twice before it fails again: lesson ${stop.id} says "${stop.text}". Why: ${stop.why}.${scripts?.length ? ` The scripts this package has: ${scripts.slice(0, 30).join(', ')}.` : ''} Do it the way the lesson says. If you have reason to think the command works now, run it again: it won't be stopped a second time this session.`
         : `Stopped by never-say-it-twice: the project rule "${stop.text}" (${stop.id}) is about this command. Why: ${stop.why.replace(/[.\s]+$/, '')}. From: ${stop.who}, ${stop.when}. If this call breaks it, do it the way the rule says. If it already follows the rule, run it again: it won't be stopped a second time this session.`);
     }
   }
@@ -533,7 +539,7 @@ export function preTool(input, root) {
   }
 
   // 3. Rules scoped to this file or command: bring them up now, once per session.
-  const due = rules.filter((r) => r.status === 'active' && !session.shown.includes(r.id) && !isProjectWide(r) && (
+  const due = rules.filter((r) => r.status === 'active' && !session.shown.includes(r.id) && !alwaysLoaded(r) && (
     (r.scope.paths.length && touched.some((f) => pathMatches(f, r.scope.paths))) ||
     (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands) && appliesHere(r, root, input, command, cwdRel))) &&
     !endsNow(r));
@@ -658,10 +664,8 @@ function packageDir(root, cwd, command) {
   }
 }
 
-// The same command failing in separate sessions becomes a lesson without anyone asking.
-function learnFromRepeatedFailure(root, state, main, kind, dir) {
-  const f = state.failures[failureKey(root, main, kind, dir)];
-  if (!f || f.lesson || f.sessions.length < 2) return null;
+// Keeps a lesson about a failing command, or replaces the plugin's own lesson for it with one that says what works.
+function keepLesson(root, state, { main, kind, dir, fix, why, who, source }) {
   // A bare program (`python`, its module or arguments dropped) is only learned when the program itself is missing:
   // otherwise one failing use would stop every other one.
   if ((!main.includes(' ') && kind !== 'command not found') || /^((docker|podman) compose|(npm|pnpm|yarn|bun) run)$/.test(main)) return null;
@@ -669,23 +673,36 @@ function learnFromRepeatedFailure(root, state, main, kind, dir) {
   if (store.corrupt) return null;
   // A rule for another package (`packages/api/**`) doesn't cover this one.
   const here = (r) => (r.autoLearned ? lessonDir(r) === dir : !r.scope.paths.length || (dir && pathMatches(`${dir}/x`, r.scope.paths)));
+  const mine = active(store).find((r) => r.autoLearned && here(r) && commandMatches(main, r.scope.commands));
+  if (mine && (!fix || mine.fix === fix)) return null; // already kept, and this knows nothing more
   // Covered by a lesson about it, or a rule that forbids it: not by a rule that only recommends it ("Start with `npm start`").
   // Checked each time, not remembered: once that rule ends, the failure can be learned.
-  const covered = active(store).some((r) => here(r) && ((r.enforce && commandMatches(main, r.enforce.commands)) ||
+  const covered = active(store).some((r) => r !== mine && here(r) && ((r.enforce && commandMatches(main, r.enforce.commands)) ||
     ((r.kind === 'lesson' || PROHIBITIVE.test(r.text)) && ((r.scope.commands.length && commandMatches(main, r.scope.commands)) || r.text.includes(main)))));
   if (covered) return null;
   const { rule } = addRule(root, store, {
     kind: 'lesson',
-    text: f.fix ? `Use \`${f.fix}\` instead of \`${main}\`` : `\`${main}\` fails in this project: don't run it as is`,
-    why: `it failed in ${f.sessions.length} separate sessions (${kind})`,
-    who: 'the plugin, from repeated failures',
-    source: `same failure in ${f.sessions.length} sessions`,
+    text: fix ? `Run \`${fix}\`, not \`${main}\`${dir ? ` (in ${dir})` : ''}` : `\`${main}\` fails in this project: don't run it as is`,
+    why, who, source, fix, replaces: mine?.id,
     scope: { commands: [main], paths: dir ? [`${dir}/**`] : [] },
   }, { sessions: state.sessions });
   rule.autoLearned = true;
   save(root, store);
   renderViews(root, store);
-  f.lesson = rule.id;
+  return rule;
+}
+
+// The same command failing in separate sessions becomes a lesson without anyone asking.
+function learnFromRepeatedFailure(root, state, main, kind, dir) {
+  const f = state.failures[failureKey(root, main, kind, dir)];
+  if (!f || f.lesson || f.sessions.length < 2) return null;
+  const rule = keepLesson(root, state, {
+    main, kind, dir, fix: f.fix,
+    why: `it failed in ${f.sessions.length} separate sessions (${kind})`,
+    who: 'the plugin, from repeated failures',
+    source: `same failure in ${f.sessions.length} sessions`,
+  });
+  if (rule) f.lesson = rule.id;
   return rule;
 }
 
@@ -693,7 +710,7 @@ const firstWord = (c) => String(c).trim().split(/\s+/)[0];
 const scriptName = (c) => (String(c).match(/\b(?:run\s+)?([\w:-]+)\s*$/) || [])[1];
 // Scripts that do the same job under another name: `npm start` -> `npm run dev` is a fix, `npm run build` is not.
 const JOBS = [['start', 'dev', 'serve', 'develop', 'up', 'watch'], ['test', 'tests', 'spec', 'unit'], ['build', 'compile', 'bundle'],
-  ['lint', 'eslint', 'format', 'fmt', 'check'], ['migrate', 'migration', 'migrations'], ['seed', 'seeds'], ['install', 'i', 'add', 'ci']];
+  ['lint', 'eslint', 'format', 'fmt', 'check', 'verify', 'validate', 'typecheck'], ['migrate', 'migration', 'migrations'], ['seed', 'seeds'], ['install', 'i', 'add', 'ci']];
 const job = (c) => { const parts = String(scriptName(c) || '').toLowerCase().split(/[:_-]/); return JOBS.findIndex((g) => parts.some((p) => g.includes(p))); };
 // Does a command that worked do the job of one that failed? The same script by another tool (`pnpm start`),
 // the same tool running a script for the same job, or a near name for a missing program (`python` -> `python3`).
@@ -705,6 +722,29 @@ function doesSameJob(failed, worked) {
   return (a.startsWith(b) || b.startsWith(a)) && rest(failed) === rest(worked);
 }
 
+const RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+const INSTALLS = /^(npm|pnpm|yarn|bun)\s+(i|install|add|ci)\b/;
+// The script names a package defines (names only, never their bodies), or null without a package.json.
+function packageScripts(root, dir) {
+  try { return Object.keys(JSON.parse(fs.readFileSync(path.join(root, dir || '', 'package.json'), 'utf8')).scripts || {}); } catch { return null; }
+}
+const bareName = (s) => String(s || '').toLowerCase().replace(/[:_.-]/g, '');
+const nearName = (a, b) => { const [x, y] = [bareName(a), bareName(b)]; return x.length >= 4 && y.length >= 4 && editDistance(x, y) <= 2; };
+// Sure enough to keep after one session: a script the package doesn't have, then in the same package one it has that
+// does the same job (`verify` -> `validate`) or is spelled nearly the same (`test-unit` -> `test:unit`); or a missing
+// program and its near name (`python` -> `python3`). Anything less is left to Claude, and to the two-session count.
+function confirmedFix(root, failed, worked) {
+  if (failed.kind === 'command not found') return doesSameJob(failed.main, worked);
+  if (failed.kind !== 'missing script' || firstWord(failed.main) !== firstWord(worked) || !RUNNERS.has(firstWord(worked))) return false;
+  const scripts = packageScripts(root, failed.dir);
+  const [a, b] = [scriptName(failed.main), scriptName(worked)];
+  return Boolean(scripts && a && b && !scripts.includes(a) && scripts.includes(b) && (doesSameJob(failed.main, worked) || nearName(a, b)));
+}
+// Might a command that worked be the fix for one that failed? The same job, or the same tool (not an install after a
+// script failed: that is another step). Claude judges these; only confirmedFix ones are kept without it.
+const mayFix = (failed, worked) => doesSameJob(failed, worked) ||
+  (firstWord(failed) === firstWord(worked) && INSTALLS.test(failed) === INSTALLS.test(worked));
+
 export function postToolFailure(input, root) {
   if (input.tool_name !== 'Bash') return null;
   const command = String(input.tool_input?.command || '');
@@ -714,7 +754,7 @@ export function postToolFailure(input, root) {
   const main = envScanIncomplete(root) ? firstWord(mainCommand(command, root, { failed: true }) || '') || null : mainCommand(command, root, { failed: true });
   // Nothing to learn about the project (see LEARNABLE), a filter at the end of a pipe, or a chain where the failing command is unknown.
   if (!LEARNABLE.has(kind) || main === null) return null;
-  const note = context('PostToolUseFailure', `never-say-it-twice: \`${main}\` failed (${kind}). Once you find what works in this project, record it as a lesson (nsit add with "kind":"lesson", "why": what went wrong in your own words, never the raw error output, and "replaces_line" if a CLAUDE.md line told you to do the failing thing), so the next session doesn't fail the same way. Add "enforce" only if the failing command must never be used here.`);
+  const note = context('PostToolUseFailure', `never-say-it-twice: \`${main}\` failed (${kind}). Once you find what works in this project, record it as a lesson (nsit add with "kind":"lesson", "text": "Run \`<what works>\`, not \`<what failed>\`", "fix": the command that works, "why": what went wrong in your own words, never the raw error output, and "replaces_line" if a CLAUDE.md line told you to do the failing thing), so the next session doesn't fail the same way. Add "enforce" only if the failing command must never be used here.`);
   // Not every .env file was read (a huge tree): a folder name could be a password redaction misses, so nothing is kept.
   if (envScanIncomplete(root)) return note;
   const dir = packageDir(root, input.cwd, command);
@@ -767,14 +807,35 @@ export function postTool(input, root) {
     const here = packageDir(root, input.cwd, command);
     // A fix is a real command from the same tool or script family, in the same package, not `cat build.log`.
     const related = main && !READ_ONLY.test(main) &&
-      failures.find((f) => f.main && f.main !== main && (f.dir || '') === here && doesSameJob(f.main, main));
+      failures.find((f) => f.main && f.main !== main && (f.dir || '') === here && mayFix(f.main, main));
     if (related) {
       const state = loadState(root);
-      const f = related.main && state.failures[failureKey(root, related.main, related.kind, related.dir)];
-      if (f && main !== related.main) { f.fix = main; saveState(root, state); }
-      parts.push(`never-say-it-twice: \`${command.slice(0, 120)}\` worked after \`${related.main}\` failed (${related.kind}). If this is how the project really works, record the lesson now (nsit add, "kind":"lesson", "why": what went wrong in your own words, not the raw error; "replaces_line" if an instruction said otherwise).`);
-      session.failures = failures.filter((f) => f !== related);
-      saveSession(input.session_id, session, root);
+      const f = state.failures[failureKey(root, related.main, related.kind, related.dir)];
+      const dir = related.dir || '';
+      if (confirmedFix(root, related, main)) {
+        const lesson = keepLesson(root, state, {
+          main: related.main, kind: related.kind, dir, fix: main,
+          why: `\`${related.main}\` failed (${related.kind}) and \`${main}\` did the same job`,
+          who: 'the plugin, from a failure and the command that fixed it',
+          source: 'a failure and its fix, in one session',
+        });
+        if (f) { f.fix = main; if (lesson) f.lesson = lesson.id; }
+        saveState(root, state);
+        session.failures = failures.filter((x) => x !== related);
+        saveSession(input.session_id, session, root);
+        if (lesson) {
+          parts.push(`never-say-it-twice: \`${main}\` worked after \`${related.main}\` failed (${related.kind}), so the plugin kept lesson ${lesson.id}: "${lesson.text}". It is in CLAUDE.md, so the next session runs the right command first. Don't record it again. Tell the person in one line; if it is wrong, retire it (${NSIT} retire).`);
+          systemMessage = `never-say-it-twice: learned: ${lesson.text}`;
+        }
+      } else {
+        if (f && doesSameJob(related.main, main)) { f.fix = main; saveState(root, state); }
+        // Asked twice at most per failure: after that the person's task has moved on.
+        related.nudged = (related.nudged || 0) + 1;
+        session.failures = related.nudged >= 2 ? failures.filter((x) => x !== related) : failures;
+        saveSession(input.session_id, session, root);
+        const scope = JSON.stringify({ commands: [related.main], ...(dir && { paths: [`${dir}/**`] }) });
+        parts.push(`never-say-it-twice: \`${main}\` worked after \`${related.main}\` failed (${related.kind}). If it did the job \`${related.main}\` was meant for (not a different step such as a build, an install or a look around), record the lesson now, so the next session runs it first:\n${NSIT} add <<'EOF'\n{"kind":"lesson","text":"Run \`${main}\`, not \`${related.main}\`${dir ? ` (in ${dir})` : ''}","why":"<what went wrong, in your own words; never the raw error>","fix":"${main}","scope":${scope}}\nEOF\nAdd "replaces_line" if a CLAUDE.md line said to run \`${related.main}\`. If it was a different step, ignore this.`);
+      }
     }
   }
   if (GIT_STATE_CHANGE.test(command)) {

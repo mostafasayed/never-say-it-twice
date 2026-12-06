@@ -3,7 +3,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { WHOLE_PROJECT, TOOL_WORDS, today, git, defaultBranch, active, backticked, clauses, instructionFiles, isManagedFile, similarity, relation, projectWords, MARK_START, MARK_END } from './store.mjs';
+import { WHOLE_PROJECT, TOOL_WORDS, today, git, defaultBranch, active, backticked, clauses, instructionFiles, isManagedFile, similarity, relation, projectWords, MARK_START, MARK_END, load } from './store.mjs';
 
 // ---------- end conditions ----------
 
@@ -523,6 +523,8 @@ function ruleDir(file) {
 
 export function writtenProhibitions(root) {
   const out = [];
+  // Lessons the plugin keeps in the block ("Run `npm run dev`, not `npm start`") stop their command once, not every time.
+  const lessons = new Set(active(load(root)).filter((r) => r.fix).map((r) => r.id));
   // The plugin's own folder-rule files are store rules: they enforce themselves, only where they apply.
   for (const file of instructionFiles(root).filter((f) => !isManagedFile(f))) {
     let text = '';
@@ -534,6 +536,7 @@ export function writtenProhibitions(root) {
     text.split('\n').forEach((line, i) => {
       if (/^\s*```/.test(line)) inFence = !inFence;
       if (inFence || !line.includes('`') || /\*Enforced:\*/.test(line)) return; // store rules enforce themselves
+      if (lessons.has((line.match(/`(r\d+)`\s*$/) || [])[1])) return;
       // A rule kept by the plugin: only its rule text counts, not its why/from notes.
       const ruleText = /\*From:\*/.test(line) ? (line.match(/\*\*(.+?)\*\*/) || [, ''])[1] : line;
       // Clause boundaries: a negation only covers tokens in its own clause.

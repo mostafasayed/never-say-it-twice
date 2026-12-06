@@ -60,7 +60,7 @@ async function main() {
         return out;
       }, { waitMs: 10000, required: true });
       for (const { rule, notes } of results) {
-        const where = rule.scope.paths.length ? `.claude/rules/nsit-${rule.id}-*.md` : store.isProjectWide(rule) ? 'CLAUDE.md' : '.claude/nsit/rules.json (brought up at the moment it applies)';
+        const where = rule.scope.paths.length && !store.alwaysLoaded(rule) ? `.claude/rules/nsit-${rule.id}-*.md` : store.alwaysLoaded(rule) ? 'CLAUDE.md' : '.claude/nsit/rules.json (brought up at the moment it applies)';
         console.log(`kept ${rule.id}: "${rule.text}" — applies to ${store.describeScope(rule)}${rule.until ? `, ends ${store.describeUntil(rule.until)}` : ''}${rule.enforce ? ', enforced' : ''}. Written to ${where}.`);
         for (const n of notes) console.log(`  ${n}`);
       }
@@ -86,7 +86,7 @@ async function main() {
       else if (!live.length) console.log('No rules kept yet.');
       for (const r of live) {
         const u = usage[r.id];
-        const health = store.isProjectWide(r) ? 'always loaded' : u ? `brought up ${u.shown}×, blocked ${u.blocked}×` : 'not brought up yet';
+        const health = store.alwaysLoaded(r) ? 'always loaded' : u ? `brought up ${u.shown}×, blocked ${u.blocked}×` : 'not brought up yet';
         console.log(`${r.id}  ${r.text}\n     why: ${r.why} · from: ${r.who}, ${r.when}${r.source ? ` (${r.source})` : ''}\n     applies: ${store.describeScope(r)}${r.until ? ` · ends ${store.describeUntil(r.until)}` : ''}${r.enforce ? ' · enforced' : ''}${r.check ? ' · checked' : ''}${r.stale ? ` · possibly stale: ${r.stale}` : ''} · ${health}`);
       }
       const ended = s.rules.filter((r) => r.status !== 'active').slice(-5);

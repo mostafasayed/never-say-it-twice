@@ -487,6 +487,8 @@ export function normalizeScope(scope = {}) {
 
 export const isProjectWide = (rule) =>
   !rule.scope.paths.length && !rule.scope.commands.length && !rule.scope.keywords.length;
+// In the CLAUDE.md block: project-wide rules, and lessons that say which command works (wherever they apply).
+export const alwaysLoaded = (rule) => isProjectWide(rule) || Boolean(rule.fix);
 
 // Backticked tokens in a rule's text: what the rule depends on still existing.
 export function backticked(text) {
@@ -726,7 +728,7 @@ function enforceOf(value, scope, clean) {
   return unless.length ? { ...out, unless } : out;
 }
 
-function editDistance(a, b) {
+export function editDistance(a, b) {
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
     const row = [i];
@@ -755,14 +757,14 @@ function checkOf(check, scope, clean) {
 export function addRule(root, store, input, { who, sessions = 0, dryRun = false } = {}) {
   if (!input || typeof input !== 'object' || typeof input.text !== 'string' || !input.text.trim()) throw new Error('text is required');
   // Text fields must be text: anything else could carry a value past redaction into the files.
-  for (const k of ['why', 'who', 'source', 'topic', 'kind', 'replaces', 'replaces_line']) {
+  for (const k of ['why', 'who', 'source', 'topic', 'kind', 'replaces', 'replaces_line', 'fix']) {
     if (input[k] != null && typeof input[k] !== 'string') throw new Error(`"${k}" must be text`);
   }
   if (envScanIncomplete(root)) {
     throw new Error(`the project has over ${ENV_SCAN_FOLDERS} folders, so not every .env file could be read and a password in this rule might not be caught. Write the rule into CLAUDE.md by hand instead`);
   }
   // A secret named in one field ("the password is `…`" in why) is redacted from every field.
-  const said = ['text', 'why', 'who', 'source', 'topic', 'replaces_line'].flatMap((k) => secretsSaid(input[k]));
+  const said = ['text', 'why', 'who', 'source', 'topic', 'replaces_line', 'fix'].flatMap((k) => secretsSaid(input[k]));
   const clean = (v) => (typeof v === 'string' ? redact(v.trim(), root, said) : v == null ? v : redact(String(v), root, said));
   const scope = normalizeScope(input.scope);
   const until = parseUntil(input.until);
@@ -801,6 +803,8 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
     when: today(),
     source: clean(input.source) || DEFAULT_SOURCE,
     kind: input.kind === 'lesson' ? 'lesson' : 'rule',
+    // A lesson's working command (`npm run validate` for a failing `npm run verify`): kept in CLAUDE.md, so the next session runs it first.
+    fix: input.kind === 'lesson' && input.fix ? clean(input.fix) : undefined,
     topic: clean(input.topic) || undefined,
     scope: { paths: scope.paths.map(clean), commands: scope.commands.map(clean), keywords: scope.keywords.map(clean) },
     until: until ? { ...until, value: clean(until.value) } : undefined,
@@ -1008,8 +1012,9 @@ function blockFiles(root, creating) {
 export function renderViews(root, store) {
   if (store.corrupt) return; // never rewrite the instructions from a store that could not be read
   const rules = active(store);
-  // Project-wide rules: one managed block in the root CLAUDE.md.
-  const project = rules.filter(isProjectWide);
+  // Project-wide rules, and lessons with a working command: one managed block in the root CLAUDE.md, read before
+  // the first command (a lesson there means "validate the billing package" runs the right script first time).
+  const project = rules.filter(alwaysLoaded);
   const block = project.length
     ? [
         MARK_START,
@@ -1037,7 +1042,7 @@ export function renderViews(root, store) {
   // Folder rules: path-scoped rule files, loaded by Claude Code only for matching files.
   const rulesDir = path.join(root, '.claude', 'rules');
   const wanted = new Map();
-  for (const r of rules.filter((x) => x.scope.paths.length)) {
+  for (const r of rules.filter((x) => x.scope.paths.length && !alwaysLoaded(x))) {
     const name = `${RULE_FILE_PREFIX}${r.id}-${slug(r.text)}.md`;
     wanted.set(name, [
       '---',

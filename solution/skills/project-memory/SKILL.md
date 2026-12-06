@@ -1,6 +1,6 @@
 ---
 name: project-memory
-description: Record, update, end or review this project's rules with the never-say-it-twice `nsit` command. Use when the person states a decision, convention, correction, temporary rule ("until…") or the reason behind a habit; when a command fails and you learn how the project really works; when an instruction is stale, duplicated or in the wrong place; or when they ask what the project remembers.
+description: Record, update, end or review this project's rules with the never-say-it-twice `nsit` command. Use when the person states a decision, convention, correction, temporary rule ("until…") or the reason behind a habit, even in passing next to another request; when a command fails and you learn how the project really works; when an instruction is stale, duplicated or in the wrong place; or when they ask what the project remembers.
 ---
 
 # Project memory with nsit
@@ -26,7 +26,7 @@ EOF
 - `until`: `branch-merged:<branch>` (check `git branch -a` for the real name), `tag:<tag>`, `version:<x.y.z>`, `date:<YYYY-MM-DD>`, `file-exists:<path>`, `file-missing:<path>`. The rule ends by itself when it holds.
 - `enforce`: `{"commands": ["npm install"]}` or `{"paths": ["src/generated/"]}` for a never/don't rule that has to be blocked, such as one the person had to repeat. A command matches with any arguments; `"flutter test$"` means exactly that command; `"unless": ["pnpm e2e --grep"]` keeps some forms allowed; `"enforce": true` blocks what `scope` names.
 - `check`: `{"forbid": ["from 'moment'", "require('moment')"], "paths": ["src/**"], "exclude": ["docs/**"]}` when the rule is about text in code.
-- `kind: "lesson"` for what a failure taught you; `why` says what went wrong in your own words. Never paste raw error output: it can hold keys and tokens.
+- `kind: "lesson"` for what a failure taught you; `why` says what went wrong in your own words. Add `"fix": "<the command that works>"` and phrase it "Run `npm run validate`, not `npm run verify`": a lesson with a fix goes into CLAUDE.md, so the next session runs the right command first. Never paste raw error output: it can hold keys and tokens.
 
 ## Keep the instructions clean
 

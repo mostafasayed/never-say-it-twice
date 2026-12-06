@@ -845,7 +845,7 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   };
   // A lesson written with no scope but naming one folder ("…in packages/billing, not `npm run verify`") belongs to that
   // folder: otherwise it lands in the root CLAUDE.md and every session, web-only ones too, reads billing's lesson.
-  const folders = rule.kind === 'lesson' && rule.fix && isProjectWide(rule) ? namedFolders(root, `${rule.text} ${rule.fix}`) : [];
+  const folders = rule.kind === 'lesson' && isProjectWide(rule) ? namedFolders(root, `${rule.text} ${rule.fix || ''}`) : [];
   if (folders.length === 1) rule.scope.paths = [`${folders[0]}/**`];
   // Paths that match files now: only those are flagged later if they stop matching. A folder for work
   // not started yet (`src/features/payments/**`) is not stale.

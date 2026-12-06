@@ -1979,6 +1979,9 @@ test('quiet: a lesson Claude writes without a scope but naming its package is ke
   const ask = (prompt) => ctx(p.hook('user-prompt', { session_id: `qw-${RUN}-${prompt.length}`, prompt }));
   assert.doesNotMatch(ask('Add a lastSeen field to the user in packages/web/src/user.js.'), /pnpm run validate/);
   assert.match(ask('run the billing package checks'), /pnpm run validate/);
+  add(p, { kind: 'lesson', text: 'Run the billing checks with `pnpm run inspect` in packages/billing; there is no `qa` script', why: 'qa is missing' });
+  assert.deepEqual(lessons(p).at(-1).scope.paths, ['packages/billing/**'], 'with no fix field too');
+  assert.doesNotMatch(p.read('CLAUDE.md'), /pnpm run inspect/);
   add(p, { kind: 'lesson', text: 'Use `pnpm install`, not `npm install`', fix: 'pnpm install', why: 'pnpm lockfile' });
   assert.match(p.read('CLAUDE.md'), /pnpm install/, 'a lesson for the whole project still goes in the root file');
 });

@@ -126,7 +126,7 @@ ${NSIT} add <<'EOF'
 {"text":"Use pnpm, not npm","why":"the repo has pnpm-lock.yaml and npm install breaks it","source":"the person, while fixing the CI build"}
 EOF
 Optional fields:
-- "scope": leave out for the whole project. {"paths":["src/legacy/**"]} for a folder or files; {"commands":["prisma migrate"]} for one command; {"keywords":["release"]} for a kind of task. Keep a rule where it belongs.
+- "scope": leave out for the whole project. {"paths":["src/legacy/**"]} for a folder or files; {"commands":["prisma migrate"]} for one command; {"keywords":["release"]} for a kind of task. Keep a rule where it belongs, and no wider than what the person named: "leave the billing schema alone" is the schema file (look it up: packages/billing/schema.sql), not all of packages/billing/**.
 - "until": when it ends by itself: "branch-merged:<branch>" (check git branch -a for the real name), "tag:<tag>", "version:<x.y.z>", "date:<YYYY-MM-DD>", "file-exists:<path>", "file-missing:<path>".
 - "enforce": {"commands":["npm install"]} or {"paths":["src/generated/"]} for a never/don't rule that must be blocked, not just remembered. A command matches with any arguments after it; end it with $ for exactly that command ("flutter test$" blocks the bare run, not "flutter test test/x"); "unless":["pnpm e2e --grep"] lists forms that stay allowed. "enforce": true blocks what "scope" names.
 - "kind": "lesson" for something learned from a failure. "why" then says what went wrong, in your own words: never paste raw error output (it can hold keys or tokens).
@@ -170,6 +170,10 @@ export function sessionStart(input, root) {
     lines.push(`\nRules that have not come up in the last ${UNUSED_AFTER_SESSIONS} sessions. Ask the person whether they still matter; retire the ones that don't:\n${unused.map((r) => `- ${r.id} "${r.text}" (applies to ${r.scope.paths.concat(r.scope.commands, r.scope.keywords).join(', ')})`).join('\n')}`);
     notes.push(`${unused.length} unused rule${unused.length > 1 ? 's' : ''}`);
   }
+  // Started inside a package (`cd packages/billing && claude`): its lessons now, before the first command.
+  const here = relativePath(root, input.cwd || root) || '';
+  const local = here ? active(store).filter((r) => r.fix && r.scope.paths.length && (here === lessonDir(r) || here.startsWith(`${lessonDir(r)}/`))) : [];
+  if (local.length) lines.push(`\nLessons for ${here}:\n${local.map((r) => `- ${renderRule(r)}`).join('\n')}`);
   const count = active(store).length;
   return context('SessionStart', lines.join('\n'), {
     systemMessage: `never-say-it-twice: ${count} rule${count === 1 ? '' : 's'} kept${notes.length ? `; ${notes.join('; ')}` : ''}`,
@@ -216,7 +220,7 @@ export function userPrompt(input, root) {
     const near = active(store).map((r) => ({ r, score: similarity(r.text, prompt) })).filter((x) => x.score >= 0.1)
       .sort((a, b) => b.score - a.score).slice(0, 2).map((x) => x.r);
     const update = near.length ? ` Rules that may already cover part of it: ${near.map((r) => `${r.id} "${r.text}" (why: ${r.why}; from: ${r.who})`).join('; ')}. If one does but lacks what the person just said (their reason, who decided, or a never/don't where it only recommends), update it: nsit add with "replaces":"<id>", keeping their words.` : '';
-    parts.push(`never-say-it-twice: this message may hold a decision, rule, correction or reason that should outlast this task, even if it is said in passing next to another request. If it does, record it now, before starting the task, with nsit add: "who" when someone else decided it, "why", "scope" for the folder or files it covers, and "until" when it ends (for a branch, check git branch -a for the real name).${update} If it is only about this one task, ignore this note.`);
+    parts.push(`never-say-it-twice: this message may hold a decision, rule, correction or reason that should outlast this task, even if it is said in passing next to another request. If it does, record it now, before starting the task, with nsit add: "who" when someone else decided it, "why", "scope" for exactly the files it covers (the file the person named, not its whole folder), and "until" when it ends (for a branch, check git branch -a for the real name).${update} If it is only about this one task, ignore this note.`);
   }
   // Rules meant for a kind of task, or for a folder the task names: bring them up only then.
   const session = loadSession(input.session_id, root);
@@ -546,7 +550,9 @@ export function preTool(input, root) {
   // 3. Rules scoped to this file or command: bring them up now, once per session.
   const due = rules.filter((r) => r.status === 'active' && !session.shown.includes(r.id) && !alwaysLoaded(r) && (
     (r.scope.paths.length && touched.some((f) => pathMatches(f, r.scope.paths))) ||
-    (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands) && appliesHere(r, root, input, command, cwdRel))) &&
+    (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands) && appliesHere(r, root, input, command, cwdRel)) ||
+    // A lesson for a package, on any command run in that package (`cd packages/billing && …`): before its scripts are guessed.
+    (command !== null && r.fix && r.scope.paths.length && packageDir(root, input.cwd, command) === lessonDir(r))) &&
     !endsNow(r));
   if (due.length) {
     session.shown.push(...due.map((r) => r.id));

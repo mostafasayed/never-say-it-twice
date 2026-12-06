@@ -1849,6 +1849,7 @@ const billing = (claude = '') => project({
 });
 const failIn = (p, sid, dir, command) => p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', cwd: path.join(p.dir, dir), tool_input: { command }, error: `npm error Missing script: "${command.split(' ').pop()}"` });
 const workIn = (p, sid, dir, command) => p.hook('post-tool', { session_id: sid, tool_name: 'Bash', cwd: path.join(p.dir, dir), tool_input: { command } });
+const folderRules = (p) => { const d = path.join(p.dir, '.claude/rules'); return fs.existsSync(d) ? fs.readdirSync(d).filter((n) => n.startsWith('nsit-')).map((n) => fs.readFileSync(path.join(d, n), 'utf8')).join('\n') : ''; };
 const lessons = (p) => (p.exists('.claude/nsit/rules.json') ? JSON.parse(p.read('.claude/nsit/rules.json')).rules.filter((r) => r.kind === 'lesson' && r.status === 'active') : []);
 
 test('learning: verify fails, validate works: the next session reads the fix before its first command', () => {
@@ -1856,7 +1857,14 @@ test('learning: verify fails, validate works: the next session reads the fix bef
   failIn(p, `v-a-${RUN}`, 'packages/billing', 'npm run verify');
   const out = workIn(p, `v-a-${RUN}`, 'packages/billing', 'npm run validate');
   assert.match(out.systemMessage, /learned: Run `npm run validate`, not `npm run verify` \(in packages\/billing\)/);
-  assert.match(p.read('CLAUDE.md'), /Run `npm run validate`, not `npm run verify` \(in packages\/billing\)\.\*\* \*Why:\* `npm run verify` failed \(missing script\) and `npm run validate` did the same job/);
+  assert.match(folderRules(p), /Run `npm run validate`, not `npm run verify` \(in packages\/billing\)/, 'kept with the package');
+  assert.doesNotMatch(p.read('CLAUDE.md'), /npm run validate/, 'the root file stays quiet');
+  const start = (dir) => ctx(p.hook('session-start', { session_id: `v-s-${RUN}-${dir}`, source: 'startup', cwd: path.join(p.dir, dir) }));
+  assert.match(start('packages/billing'), /npm run validate/, 'a session in billing reads it first');
+  assert.doesNotMatch(start('packages/web'), /npm run validate/, 'a web session never sees it');
+  const ask = (prompt) => ctx(p.hook('user-prompt', { session_id: `v-u-${RUN}-${prompt.length}`, prompt }));
+  assert.match(ask('run the billing package checks'), /npm run validate/, 'a task naming billing brings it up');
+  assert.doesNotMatch(ask('add a lastSeen field to the user in packages/web/src/user.js'), /npm run validate/, 'a web task does not');
   const pre = (dir) => p.hook('pre-tool', { session_id: `v-b-${RUN}-${dir}`, cwd: path.join(p.dir, dir), tool_name: 'Bash', tool_input: { command: 'npm run verify' } });
   assert.doesNotMatch(p.read('CLAUDE.md'), /checks with `npm run verify`/, 'the line that sent Claude there is replaced');
   assert.match(p.read('CLAUDE.md'), /Keep commits small/);
@@ -1882,7 +1890,8 @@ test('learning: unfamiliar names are left to Claude, with the lesson ready to re
   assert.deepEqual(lessons(p), [], 'not sure enough to keep alone');
   const json = nudge.match(/<<'EOF'\n(.*)\nEOF/)[1].replace('<what went wrong, in your own words; never the raw error>', 'qa was renamed');
   add(p, JSON.parse(json));
-  assert.match(p.read('CLAUDE.md'), /Run `npm run qa:inspect`, not `npm run qa` \(in packages\/billing\)/);
+  assert.match(folderRules(p), /Run `npm run qa:inspect`, not `npm run qa` \(in packages\/billing\)/);
+  assert.ok(!p.exists('CLAUDE.md') || !p.read('CLAUDE.md').includes('qa:inspect'), 'the root file stays quiet');
   const pre = p.hook('pre-tool', { session_id: `q-b-${RUN}`, cwd: path.join(p.dir, 'packages/billing'), tool_name: 'Bash', tool_input: { command: 'npm run qa' } });
   assert.equal(decision(pre), 'deny');
 });
@@ -1944,4 +1953,19 @@ test('secrets: a positional argument is never kept, only the program and a known
   }
   assert.ok(!keptFiles(p).includes(fake), 'not in rules, history, CLAUDE.md, state.json or session scratch');
   assert.match(keptFiles(p), /"command": "(git|node|vercel)"/, 'the program itself is still counted');
+});
+
+test('precision: a freeze naming the schema, scoped to the whole folder, points Claude at the schema file', () => {
+  const p = project({
+    'packages/billing/package.json': '{}',
+    'packages/billing/schema.sql': 'create table invoices ();\n',
+    'packages/billing/src/formatPrice.js': 'export const f = 1;\n',
+  });
+  const out = add(p, { text: 'Leave the billing schema alone until the redesign merges', who: 'Sara', scope: { paths: ['packages/billing/**'] }, enforce: { paths: ['packages/billing/**'] } });
+  assert.match(out, /NARROW: the rule names "schema", and in packages\/billing\/ only `packages\/billing\/schema.sql` is that/);
+  const id = JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].id;
+  add(p, { text: 'Leave the billing schema alone until the redesign merges', who: 'Sara', replaces: id, scope: { paths: ['packages/billing/schema.sql'] }, enforce: { paths: ['packages/billing/schema.sql'] } });
+  const edit = (file) => decision(p.hook('pre-tool', { tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, file), old_string: 'a', new_string: 'b' } }));
+  assert.equal(edit('packages/billing/schema.sql'), 'deny');
+  assert.notEqual(edit('packages/billing/src/formatPrice.js'), 'deny', 'the sibling file stays free');
 });

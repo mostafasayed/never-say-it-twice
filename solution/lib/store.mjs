@@ -487,8 +487,10 @@ export function normalizeScope(scope = {}) {
 
 export const isProjectWide = (rule) =>
   !rule.scope.paths.length && !rule.scope.commands.length && !rule.scope.keywords.length;
-// In the CLAUDE.md block: project-wide rules, and lessons that say which command works (wherever they apply).
-export const alwaysLoaded = (rule) => isProjectWide(rule) || Boolean(rule.fix);
+// In the CLAUDE.md block: project-wide rules, and project-wide lessons that say which command works. A lesson for one
+// package (`packages/billing/**`) goes in its folder's rule file and is brought up when the task or folder is that package:
+// someone working only on web never reads it, and the root file doesn't grow with every package's lessons.
+export const alwaysLoaded = (rule) => isProjectWide(rule) || (Boolean(rule.fix) && !rule.scope.paths.length);
 
 // Backticked tokens in a rule's text: what the rule depends on still existing.
 export function backticked(text) {
@@ -728,6 +730,27 @@ function enforceOf(value, scope, clean) {
   return unless.length ? { ...out, unless } : out;
 }
 
+// Folder globs in a rule (`packages/billing/**`) whose text names something only a few files there are ("schema" ->
+// schema.sql): those files. Words of the folder's own path, and words every rule uses, don't count.
+const VAGUE_WORDS = new Set('leave alone until branch merged merges merge lands land code file files folder package packages this that these those with without there their about change changes changing touch edit edits every whole rewriting reworking rework redesign freeze frozen keep away never always please'.split(' '));
+function narrowerFiles(rule, files) {
+  const out = [];
+  const globs = [...new Set([...rule.scope.paths, ...(rule.enforce?.paths || [])])];
+  const words = [...new Set(String(rule.text).toLowerCase().match(/[a-z][a-z0-9]{3,}/g) || [])].filter((w) => !VAGUE_WORDS.has(w));
+  for (const g of globs) {
+    const folder = g.replace(/\/(\*\*(\/\*)?)?$/, '').replace(/\/$/, '');
+    if (!folder || /[*?{[]/.test(folder)) continue;
+    const inside = files.filter((f) => f.startsWith(`${folder}/`));
+    const own = new Set(folder.toLowerCase().split(/[^a-z0-9]+/));
+    for (const word of words.filter((w) => !own.has(w))) {
+      const stem = word.replace(/s$/, '');
+      const matches = inside.filter((f) => path.basename(f).toLowerCase().replace(/\.[^.]+$/, '').split(/[^a-z0-9]+/).some((part) => part.replace(/s$/, '') === stem));
+      if (matches.length && matches.length <= 3 && matches.length < inside.length) { out.push({ word, folder, matches }); break; }
+    }
+  }
+  return out;
+}
+
 export function editDistance(a, b) {
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
@@ -820,6 +843,11 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   const seen = globs.filter((g) => files.some((f) => matchesGlob(f, g)));
   if (globs.length) rule.seenPaths = seen;
   const notes = [];
+  // "Leave the billing schema alone" scoped to all of packages/billing/** would also freeze formatPrice.js: when the
+  // text names a thing that only a few files in that folder are, point Claude at them.
+  for (const n of narrowerFiles(rule, files)) {
+    notes.push(`NARROW: the rule names "${n.word}", and in ${n.folder}/ only ${n.matches.map((f) => `\`${f}\``).join(', ')} ${n.matches.length > 1 ? 'are' : 'is'} that. If it is about ${n.matches.length > 1 ? 'those files' : 'that file'}, not the whole folder, add again with "replaces":"${rule.id}" and those paths in scope (and enforce), so the rest of ${n.folder}/ stays free`);
+  }
   if (rule.until?.pending) notes.push(`branch \`${rule.until.value}\` doesn't exist yet: the rule ends once it is created and then merged (check the name with git branch -a)`);
   const replaced = findReplaced(store, input, scope);
   if (input.replaces && !replaced) notes.push(`no active rule ${input.replaces} to replace`);

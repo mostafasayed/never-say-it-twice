@@ -163,7 +163,7 @@ export function sessionStart(input, root) {
   }
   if (findings.length) {
     const label = { stale: 'stale', misplaced: 'in the wrong place', duplicate: 'duplicate', contradiction: 'contradicts another line', long: 'too long' };
-    lines.push(`\nHand-written instructions that need cleaning. Check each against the code; if it is wrong, fix it in this session without waiting to be asked (except a contradiction: ask the person which line holds before changing either): record the corrected rule with nsit add and "replaces_line" (the old line is removed), or edit the line in place for a move; shorten a file that is too long the way its note says. Never add a second line next to it. Then tell the person in one line what you changed:\n${findings.slice(0, 12).map((f) => `- ${f.where} (${label[f.kind]}): "${f.text}": ${f.detail}`).join('\n')}`);
+    lines.push(`\nHand-written instructions that need cleaning. Check each against the code; if it is wrong, fix it in this session without waiting to be asked, even when the task is about something else (except a contradiction: ask the person which line holds before changing either): record the corrected rule with nsit add and "replaces_line" (the old line is removed), or edit the line in place for a move; shorten a file that is too long the way its note says. Never add a second line next to it. Then tell the person in one line what you changed:\n${findings.slice(0, 12).map((f) => `- ${f.where} (${label[f.kind]}): "${f.text}": ${f.detail}`).join('\n')}`);
     notes.push(`${findings.length} instruction${findings.length > 1 ? 's' : ''} to clean`);
   }
   if (unused.length) {

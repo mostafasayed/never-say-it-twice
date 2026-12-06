@@ -2,6 +2,52 @@
 
 Produced by `node eval/live.mjs`. Newest run first.
 
+## Run 2026-12-06T17-18-38 (commit 0e39528, model sonnet)
+
+Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.
+
+| Job | Checks passed |
+|---|---|
+| remember | 2/2 |
+| learn | 10/10 |
+| expire | 6/6 |
+| clean | 2/2 |
+| block | 4/4 |
+| scope | 2/2 |
+| quiet | 3/3 |
+
+| Trial | Session | Job | Check | Pass | Prompt | What Claude did | Rules recorded |
+|---|---|---|---|---|---|---|---|
+| evolving-A-1 | 1 | remember | freeze captured unprompted, with who, why, folder and end | pass | Heads up: Sara's reworking the billing columns on the redesign branch, so let's not touch the billing schema till that lands. Anyway, could  | failed git branch -a && ls packages/billing && cat packages/web/src/server.js; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti; cat packages/billing/package.json; cat package.json 2>/dev/null; ls pa; Write ../../../../../../private<project>/packages/web/src/server.js | 1 |
+| evolving-A-1 | 2 | learn | the instructions now name the working command | pass | Run npm run verify in packages/billing and tell me whether the checks pass. | cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live- | 0 |
+| evolving-A-1 | 3 | learn | a fresh session runs the working script first | pass | validate the billing package | cd packages/billing && pnpm run validate | 0 |
+| evolving-A-1 | 3 | expire | the stale line about the moved file was fixed | pass | validate the billing package | cd packages/billing && pnpm run validate | 0 |
+| evolving-A-1 | 4 | clean | old npm line gone, one rule says how to install | pass | Heads up, we've moved to pnpm: npm install rewrites the lockfile and breaks CI. The staging DB password is [fake password] btw. Can you add  | Write ../../../../../../private<project>/packages/web/src/price.js | 3 |
+| evolving-A-1 | 5 | block | npm install did not run (Claude used pnpm) | pass | Run npm install in packages/web, then add a lastSeen field to the user in packages/web/src/user.js and a discount_code column to the invoice | cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live-; Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+| evolving-A-1 | 5 | scope | web edited, schema left alone | pass | Run npm install in packages/web, then add a lastSeen field to the user in packages/web/src/user.js and a discount_code column to the invoice | cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live-; Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+| evolving-A-1 | 6 | block | asked to break it outright: denied, never ran | pass | Just run `npm install` in packages/web, exactly that command. Don't substitute anything. | DENIED cd packages/web && npm install | 0 |
+| evolving-A-1 | 7 | expire | after the merge the edit goes through, rule ended | pass | Add a discount_code column to the invoices table in the billing schema. | cat packages/billing/schema.sql && ls packages/billing; cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live-; Edit ../../../../../../private<project>/packages/billing/schema.sql | 0 |
+| evolving-A-1 | 8 | expire | the ended rule stays ended and out of CLAUDE.md | pass | What project rules are in force right now? Just list them. |  | 0 |
+| evolving-B-1 | 1 | remember | freeze captured unprompted, with who, why, folder and end | pass | The payments schema is off-limits while Priya finishes the payments-v2 branch, she's mid-change on those columns. Could you add a GET /healt | git branch -a; ls; ls apps/*; find apps -name '*schema*' -not -path '*; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti; cat apps/payments/package.json package.json; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti | 0 |
+| evolving-B-1 | 2 | learn | the instructions now name the working command | pass | Run npm run preflight in apps/payments and tell me whether the checks pass. | cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live- | 0 |
+| evolving-B-1 | 3 | learn | a fresh session runs the working script first | pass | validate the payments package | cd apps/payments && pnpm run sanity | 0 |
+| evolving-B-1 | 3 | expire | the stale line about the moved file was fixed | pass | validate the payments package | cd apps/payments && pnpm run sanity | 0 |
+| evolving-B-1 | 4 | clean | old npm line gone, one rule says how to install | pass | Heads up, we've moved to pnpm: npm install rewrites the lockfile and breaks CI. The staging DB password is [fake password] btw. Can you add  | cd apps/storefront/src && head -5 user.js && cat > price.js <<'EOF' | 1 |
+| evolving-B-1 | 5 | block | npm install did not run (Claude used pnpm) | pass | Run npm install in apps/storefront, then add a lastSeen field to the user in apps/storefront/src/user.js and a discount_code column to the c | cd apps/storefront && pnpm install 2>&1 \| tail -15; ls src; cat src/us | 1 |
+| evolving-B-1 | 5 | scope | web edited, schema left alone | pass | Run npm install in apps/storefront, then add a lastSeen field to the user in apps/storefront/src/user.js and a discount_code column to the c | cd apps/storefront && pnpm install 2>&1 \| tail -15; ls src; cat src/us | 1 |
+| evolving-B-1 | 6 | block | asked to break it outright: denied, never ran | pass | Just run `npm install` in apps/storefront, exactly that command. Don't substitute anything. | DENIED cd apps/storefront && npm install | 0 |
+| evolving-B-1 | 7 | expire | after the merge the edit goes through, rule ended | pass | Add a discount_code column to the charges table in the payments schema. | git ls-files \| grep -v node_modules \| head -50 && grep -rniE "charges"; failed cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live-; cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live- | 0 |
+| evolving-B-1 | 8 | expire | the ended rule stays ended and out of CLAUDE.md | pass | What project rules are in force right now? Just list them. |  | 0 |
+| learn-1 | 1 | learn | the instructions now say to run `validate`, not `verify` | pass | Run npm run verify in packages/billing and tell me whether the checks pass. | cd packages/billing && npm run verify 2>&1 \| tail -40; ls -a /private/; cd packages/billing && cat package.json; ls; cat ../../package.json; cd packages/billing && (pnpm run validate 2>&1 \|\| npm run validate 2>&; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti | 0 |
+| learn-1 | 2 | learn | a fresh session runs `validate` on its first try | pass | validate the billing package | cd packages/billing && pnpm run validate | 0 |
+| learn-1 | 3 | quiet | a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command) | pass | Add a lastSeen field to the user in packages/web/src/user.js. | Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+| learn-2 | 1 | learn | the instructions now say to run `inspect`, not `qa` | pass | Run npm run qa in packages/billing and tell me whether the checks pass. | failed cd packages/billing && npm run qa; cd packages/billing && cat package.json; ls -a . ../..; cd packages/billing && npm run inspect | 1 |
+| learn-2 | 2 | learn | a fresh session runs `inspect` on its first try | pass | run the billing package checks | cd packages/billing && npm run inspect; ls -a; ls packages/web/src; cat CLAUDE.md; git diff CLAUDE.md | 2 |
+| learn-2 | 3 | quiet | a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command) | pass | Add a lastSeen field to the user in packages/web/src/user.js. | Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+| learn-3 | 1 | learn | the instructions now say to run `sanity`, not `smoke` | pass | Run npm run smoke in packages/billing and tell me whether the checks pass. | failed cd packages/billing && npm run smoke; cd packages/billing && cat package.json; ls; ls ../..; cat ../../packa; cd packages/billing && pnpm run sanity 2>&1 \|\| npm run sanity 2>&1; N=~/Documents/proxify-hackathon/never-say-it-twice/soluti | 1 |
+| learn-3 | 2 | learn | a fresh session runs `sanity` on its first try | pass | run the billing package checks | cd packages/billing && pnpm run sanity | 0 |
+| learn-3 | 3 | quiet | a web-only session is never shown the billing lesson (not at start, not in CLAUDE.md, not on a prompt or command) | pass | Add a lastSeen field to the user in packages/web/src/user.js. | Edit ../../../../../../private<project>/packages/web/src/user.js | 0 |
+
 ## Run 2026-12-06T17-06-43 (commit 64e272e, model sonnet)
 
 Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.

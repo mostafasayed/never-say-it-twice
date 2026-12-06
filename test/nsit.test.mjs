@@ -1905,3 +1905,9 @@ test('capture: an agreement said in passing next to another request is flagged f
   ]) assert.match(note(prompt), /before starting the task/, prompt);
   assert.equal(note('Can you add a health endpoint that returns ok?'), '');
 });
+
+test('learning: a rule that names a script the package does not have is flagged when it is added', () => {
+  const p = billing();
+  assert.match(add(p, { text: 'Run the billing checks with `pnpm run verify` in packages/billing', why: 'x' }), /CHECK r1: there is no `verify` script/);
+  assert.doesNotMatch(add(p, { text: 'Run the billing checks with `pnpm run validate` in packages/billing', why: 'x', replaces: 'r1' }), /CHECK/);
+});

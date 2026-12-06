@@ -64,6 +64,10 @@ async function main() {
         console.log(`kept ${rule.id}: "${rule.text}" — applies to ${store.describeScope(rule)}${rule.until ? `, ends ${store.describeUntil(rule.until)}` : ''}${rule.enforce ? ', enforced' : ''}. Written to ${where}.`);
         for (const n of notes) console.log(`  ${n}`);
       }
+      // A rule that names a script or file that isn't there ("run `pnpm run verify`" with no verify script) is wrong from the start.
+      for (const { rule, reason } of checks.staleRules(root, { rules: results.map((x) => x.rule) })) {
+        if (reason) console.log(`  CHECK ${rule.id}: ${reason}. Fix the rule now: add it again with "replaces":"${rule.id}".`);
+      }
       return;
     }
     case 'retire': {

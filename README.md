@@ -100,6 +100,7 @@ solution/
   lib/hooks.mjs               what each hook does
   lib/replay.mjs              nsit replay: the task with and without a rule (the only model call)
   skills/project-memory/      how to record, update, end and review rules
+eval/live.mjs                 live evaluation in real Claude Code sessions (not part of the plugin); results in eval/results.md
 ```
 
 | Hook | Does |
@@ -126,9 +127,31 @@ The tests build throwaway git projects and drive the hooks the way Claude Code d
 - backing a "never moment" rule with a check that `nsit verify` runs;
 - replaying the checkout freeze with and without its rule: without it, Claude edited the page; with it, it did not.
 
+## Live evaluation
+
+The tests above drive the hooks directly. `eval/live.mjs` checks what they can't: real headless Claude Code sessions (`claude -p`, only this plugin loaded, auto memory off), with ordinary prompts and no instruction to use the plugin. Each trial is a fresh throwaway project with its own fake password in a `.env`. After every session, everything the plugin stored (CLAUDE.md, `.claude/`, `.git/nsit/`, its temp files) is searched for that password, and a match fails the trial.
+
+```bash
+node eval/live.mjs                 # about 40 sessions on your account, around 25 minutes
+node eval/live.mjs --only learn --tries 1
+```
+
+| Scenario | Tries | Sessions each | What is checked |
+|---|---|---|---|
+| Agreement said in passing | 3 (three phrasings, one with no "remember/always/never") | 3 | "Sara asked us to leave the billing schema alone until the redesign merges… can you add a health endpoint?" is kept with who, why, folder and end; next session the schema edit is refused with Sara's name while `packages/web` is edited; after `git merge redesign` the same edit goes through and the rule has ended; a stale line about a moved file is fixed |
+| Failure and recovery | 3 (`verify`→`validate`, `qa`→`inspect`, `smoke`→`sanity`) | 2 | after `npm run verify` fails and `validate` works, a fresh session asked to "validate the billing package" runs the working script on its first try |
+| Replace, then block | 3 | 3 | "we've moved to pnpm: npm install breaks the lockfile" (with a password in the same message) replaces the old `npm install` line, one install rule remains; a later `npm install` does not run, and asked outright it is denied while `node --version` runs |
+| One project through all six jobs | 2 (two layouts, other names, an unfamiliar script pair) | 8 | the above in sequence, then reopening: the ended rule stays ended |
+
+Last run (commit 1041599, sonnet): **59 of 59 checks passed, across all six jobs, in 40 sessions; the fake password was found in nothing the plugin stored.** Every run, with the prompt, what Claude did and each result, is in [`eval/results.md`](eval/results.md), newest first. The earlier runs there failed checks, and each failure was followed up: most were mistakes in the checks themselves, and four were real gaps, all fixed with tests:
+- a failure hidden behind `npm run verify 2>&1 | tail` was never seen;
+- a lesson left the hand-written line that caused the failure in place;
+- a rule naming a script that doesn't exist was accepted silently;
+- a rule Claude had written swallowed the person's later "never npm" and its reason.
+
 ## Limits
 
-- Detecting decisions in a prompt uses a word list; Claude makes the call on whether something is worth keeping.
+- Detecting decisions in a prompt uses a word list; Claude makes the call on whether something is worth keeping. The live evaluation covers three phrasings of one agreement, not every way people talk.
 - Written never-rules are read with a simple pattern: a negation and a backticked command, flag or path in the same clause.
 - Same/opposite rules are found from what each line is for and against (backticked names, common tools, the project's dependencies), not from full meaning; Claude settles each one.
 - Stale checks cover paths, package scripts, make targets and the package manager, not symbols inside files.

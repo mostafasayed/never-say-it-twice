@@ -598,7 +598,9 @@ const FAILURE_KINDS = [
 const LEARNABLE = new Set(['missing script', 'command not found', 'module not found', 'missing file', 'database', 'lockfile', 'wrong version', 'permission denied']);
 
 export function failureKind(input) {
-  const raw = input.error ?? input.tool_response?.stderr ?? input.tool_response ?? '';
+  // `2>&1` moves the error into stdout: read both (the text is only looked at here, never kept).
+  const tr = input.tool_response;
+  const raw = input.error ?? (tr && typeof tr === 'object' && ('stdout' in tr || 'stderr' in tr) ? `${tr.stderr || ''}\n${tr.stdout || ''}` : tr) ?? '';
   const text = (typeof raw === 'string' ? raw : JSON.stringify(raw)).slice(0, 20000);
   const kind = FAILURE_KINDS.find(([, re]) => re.test(text));
   if (kind) return kind[0];
@@ -607,21 +609,25 @@ export function failureKind(input) {
 }
 
 // The command that matters in a shell line: `cd web && npm test | tail` -> `npm test`.
+// Does the line end in a pipe to a filter (`npm run verify 2>&1 | tail -40`)? Its exit status is then the filter's.
+function pipedToFilter(command) {
+  const chains = String(command).split(/&&|\|\||;|\n/).filter((c) => c.trim());
+  const last = chains[chains.length - 1] || '';
+  if (!/(^|[^|])\|(?!\|)/.test(last)) return false;
+  const stages = commandSegments(last);
+  return READ_ONLY.test(stages[stages.length - 1] || '');
+}
 const READ_ONLY = /^(cd|echo|printf|tail|head|grep|egrep|rg|cat|less|ls|true|false|set|export|wc|sort|uniq|pwd|which|find|jq|awk|cut|tr|sleep)\b/;
 
 // The command that matters in a chain, secrets removed before it is cut short (a cut can split a token).
 // In a pipe, the exit status is the last stage's: `npm test | grep x` failing means grep found nothing,
-// so a pipe that ends in a filter is not a failure of anything worth learning (null).
+// so a failing pipe that ends in a filter is not a failure of anything worth learning (null). A pipe that "worked"
+// but whose output shows a setup failure is read through the filter instead (postTool, throughFilter).
 // `failed`: a chain with more than one real command (`npm ci && npm run absent`) can't say which one failed,
 // so nothing is learned from it (null), and a chain of only `echo`, `cat`… has nothing to learn either.
-export function mainCommand(command, root, { failed = false } = {}) {
-  const chains = String(command).split(/&&|\|\||;|\n/).filter((c) => c.trim());
-  const last = chains[chains.length - 1] || '';
-  if (/(^|[^|])\|(?!\|)/.test(last)) {
-    const stages = commandSegments(last);
-    const end = stages[stages.length - 1] || '';
-    if (READ_ONLY.test(end)) return null;
-  }
+export function mainCommand(command, root, { failed = false, throughFilter = false } = {}) {
+  // A failure seen in the output of `npm run x 2>&1 | tail` (throughFilter) is `npm run x`'s: the pipe itself "worked".
+  if (pipedToFilter(command) && failed && !throughFilter) return null;
   const segs = commandSegments(command);
   const real = segs.filter((s) => !READ_ONLY.test(s));
   if (failed && real.length !== 1) return null;
@@ -750,13 +756,14 @@ function confirmedFix(root, failed, worked) {
 const mayFix = (failed, worked) => doesSameJob(failed, worked) ||
   (firstWord(failed) === firstWord(worked) && INSTALLS.test(failed) === INSTALLS.test(worked));
 
-export function postToolFailure(input, root) {
+export function postToolFailure(input, root, { throughFilter = false } = {}) {
   if (input.tool_name !== 'Bash') return null;
   const command = String(input.tool_input?.command || '');
   if (!command || isOwnCommand(command)) return null;
   const kind = failureKind(input);
+  const name = () => mainCommand(command, root, { failed: true, throughFilter });
   // Not every .env file was read (a huge tree): an argument could be a password redaction misses, so only the program is kept.
-  const main = envScanIncomplete(root) ? firstWord(mainCommand(command, root, { failed: true }) || '') || null : mainCommand(command, root, { failed: true });
+  const main = envScanIncomplete(root) ? firstWord(name() || '') || null : name();
   // Nothing to learn about the project (see LEARNABLE), a filter at the end of a pipe, or a chain where the failing command is unknown.
   if (!LEARNABLE.has(kind) || main === null) return null;
   const note = context('PostToolUseFailure', `never-say-it-twice: \`${main}\` failed (${kind}). Once you find what works in this project, record it as a lesson (nsit add with "kind":"lesson", "text": "Run \`<what works>\`, not \`<what failed>\`", "fix": the command that works, "why": what went wrong in your own words, never the raw error output, and "replaces_line" if a CLAUDE.md line told you to do the failing thing), so the next session doesn't fail the same way. Add "enforce" only if the failing command must never be used here.`);
@@ -782,6 +789,9 @@ export function postTool(input, root) {
   if (input.tool_name !== 'Bash') return null;
   const command = String(input.tool_input?.command || '');
   if (!command || isOwnCommand(command)) return null;
+  // `npm run verify 2>&1 | tail -40` "works" (tail's exit status) while its output says the script is missing:
+  // that is a failure of `npm run verify`, learned like any other. Only setup failures (LEARNABLE), never test output.
+  if (pipedToFilter(command) && LEARNABLE.has(failureKind(input))) return postToolFailure(input, root, { throughFilter: true });
   const parts = [];
   let systemMessage;
   const session = loadSession(input.session_id, root);
@@ -807,7 +817,9 @@ export function postTool(input, root) {
     }
   }
   // `npm run dev || true` succeeds whether or not `npm run dev` did: no proof of a fix.
-  if (failures.length && !/[;|\n]/.test(command) && !/\s(--help|-h|--version)\b/.test(command) && !input.tool_input?.run_in_background) {
+  // A pipe to a filter (`npm run validate | tail`) has tail's exit status: it counts only when its output shows no failure.
+  const provenWorked = !/[;|\n]/.test(command) || (!/[;\n]/.test(command) && pipedToFilter(command) && failureKind(input) === 'failed');
+  if (failures.length && provenWorked && !/\s(--help|-h|--version)\b/.test(command) && !input.tool_input?.run_in_background) {
     const main = mainCommand(command, root);
     const here = packageDir(root, input.cwd, command);
     // A fix is a real command from the same tool or script family, in the same package, not `cat build.log`.

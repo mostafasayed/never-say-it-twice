@@ -1918,3 +1918,13 @@ test('capture: a decision next to a rule that only half says it points Claude at
   const note = ctx(p.hook('user-prompt', { prompt: "Heads up, we've moved to pnpm: npm install rewrites the lockfile and breaks CI. Can you add a price helper?" }));
   assert.match(note, /may already cover part of it: r1 "Install dependencies with `pnpm install`".*"replaces":"<id>"/);
 });
+
+test('learning: a failure hidden behind `| tail` is still learned, with the fix that worked', () => {
+  const p = billing();
+  const sid = `t-a-${RUN}`;
+  const run = (command, stdout) => p.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command }, tool_response: { stdout, stderr: '' } });
+  assert.match(ctx(run('cd packages/billing && npm run verify 2>&1 | tail -40', 'npm error Missing script: "verify"\nnpm error To see a list of scripts, run:')), /record it as a lesson/);
+  const out = run('cd packages/billing && npm run validate 2>&1 | tail -40', '> node --test\n# tests 1\n# pass 1\n# fail 0');
+  assert.match(out.systemMessage, /learned: Run `npm run validate`, not `npm run verify` \(in packages\/billing\)/);
+  assert.equal(run('npm test 2>&1 | grep -c ok', '3'), null, 'an ordinary piped success stays silent');
+});

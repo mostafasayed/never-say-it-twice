@@ -44,9 +44,9 @@ function packageVersion(root) {
   const pom = read('pom.xml').replace(/<parent>[\s\S]*?<\/parent>|<dependencies>[\s\S]*?<\/dependencies>|<build>[\s\S]*?<\/build>/g, '');
   const mvn = pom.match(/<version>\s*(\d+\.\d+[\w.+-]*)\s*<\/version>/)?.[1];
   if (mvn) return mvn;
-  // setup.py `version="1.2.0"`, mix.exs `version: "1.2.0"`, pubspec.yaml `version: 1.2.0+3`.
+  // setup.py `version="1.2.0"`, mix.exs `version: "1.2.0"` or `@version "1.2.0"`, pubspec.yaml `version: 1.2.0+3`.
   const other = read('setup.py').match(/\bversion\s*=\s*["'](\d+\.\d+[\w.+-]*)["']/)?.[1] ||
-    read('mix.exs').match(/^\s*version:\s*"(\d+\.\d+[\w.+-]*)"/m)?.[1] ||
+    read('mix.exs').match(/^\s*(?:version:|@version)\s*"(\d+\.\d+[\w.+-]*)"/m)?.[1] ||
     read('pubspec.yaml').match(/^version:\s*["']?(\d+\.\d+[\w.-]*)/m)?.[1];
   if (other) return other;
   return read('VERSION').trim().match(/^v?(\d+\.\d+[\w.+-]*)$/)?.[1] || null;
@@ -170,17 +170,20 @@ export function untilMet(root, until) {
     }
     case 'pr-merged': {
       // "Merge pull request #123", "Add login (#123)", "!123" (GitLab): a commit on the default branch since the rule.
+      // Several ("PR 12 and PR 13"): every one.
       const base = defaultBranch(root);
-      const n = v.replace(/^#|^!/, '');
+      const ns = v.replace(/^#|^!/, '').split(',');
       const range = (ref, from) => (from ? `${from}..${ref}` : ref);
       const refs = [[base, until.baseAtCreation], ...(until.upstreamAtCreation ? [[`origin/${base}`, until.upstreamAtCreation]] : [])];
       // Only a merge: GitHub's "Merge pull request #12 from …", a squash subject ending "(#12)", GitLab's "See merge request !12".
       // A commit that only mentions it ("Revert …", "refs #12", "prep for #12") is not.
-      const merged = new RegExp(`^Merge pull request #${n}\\b|\\(#${n}\\)\\s*$|See merge request [\\w./-]*!${n}\\b`, 'm');
-      const landed = base && refs.some(([ref, from]) => (git(['log', range(ref, from), '--format=%B%x00', '-n', '1000'], root) || '')
-        .split('\0').some((msg) => !/^\s*Revert\b/.test(msg) && merged.test(msg)));
-      if (landed && reverted(root, base, until.baseAtCreation, new RegExp(`Merge pull request #${n}\\b|\\(#${n}\\)`))) return null;
-      return landed ? `pull request #${n} was merged` : null;
+      const landed = (n) => {
+        const merged = new RegExp(`^Merge pull request #${n}\\b|\\(#${n}\\)\\s*$|See merge request [\\w./-]*!${n}\\b`, 'm');
+        const found = base && refs.some(([ref, from]) => (git(['log', range(ref, from), '--format=%B%x00', '-n', '1000'], root) || '')
+          .split('\0').some((msg) => !/^\s*Revert\b/.test(msg) && merged.test(msg)));
+        return found && !reverted(root, base, until.baseAtCreation, new RegExp(`Merge pull request #${n}\\b|\\(#${n}\\)`));
+      };
+      return ns.every(landed) ? `pull request${ns.length > 1 ? 's' : ''} ${ns.map((n) => `#${n}`).join(' and ')} ${ns.length > 1 ? 'were' : 'was'} merged` : null;
     }
     default: return null; // "when Sara is back": checked by the person, not by git
   }
@@ -632,20 +635,43 @@ const FORMATTER_WRITES = (pos, flags) => !flags.has('--check') && !flags.has('--
 const patchTargets = (text) => [...String(text || '').matchAll(/^(?:\+\+\+|---) (?:[ab]\/)?(\S+)/gm)].map((m) => m[1]).filter((f) => f !== '/dev/null');
 
 // Files a shell line writes, moves or deletes, from where the line starts. `read(file)` gives a patch file's text.
-// `npm run format` writes what its script writes: the line with each package script it runs added, one level deep,
-// run from that package's folder (`cd web && prettier -w src`).
+// `npm run format` writes what its script writes (see withScripts), run from that package's folder (`cd web && prettier -w src`).
 const BUILTIN = /^(install|i|ci|add|remove|rm|uninstall|update|up|upgrade|init|create|exec|dlx|x|link|publish|pack|outdated|audit|why|info|view|list|ls|config|cache|login|logout|whoami|version|help)$/;
-function withScripts(command, read) {
+// A Makefile target's or justfile recipe's lines (the first target when none is named), without `@`/`-` prefixes.
+function recipeLines(text, name) {
+  const lines = String(text || '').split('\n');
+  let at = name ? lines.findIndex((l) => new RegExp(`^@?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s+[^:=\\n]*)?\\s*:(?!=)`).test(l))
+    : lines.findIndex((l) => /^[A-Za-z0-9_-][\w.-]*\s*:(?!=)/.test(l));
+  if (at < 0) return null;
+  const out = [];
+  for (at++; at < lines.length && /^(\t| {2,})|^\s*$/.test(lines[at]); at++) if (lines[at].trim()) out.push(lines[at].trim().replace(/^[@-]+/, ''));
+  return out.join('\n');
+}
+
+// What a command runs through the project's own scripts, `depth` levels down: package scripts (`npm run format`,
+// `pnpm format`), Make targets, just recipes and shell script files (`sh scripts/setup.sh`, `./setup.sh`).
+export function withScripts(command, read, depth = 2) {
   const bodies = [];
   for (const u of shellUnits(command)) {
+    if (u.cwd === null) continue;
+    const at = (f) => path.join(u.cwd || '.', f);
     const [tool, a, b] = u.words;
-    if (!/^(npm|pnpm|yarn|bun)$/.test(tool) || u.cwd === null) continue;
-    const name = a === 'run' || a === 'run-script' ? b : tool === 'npm' ? (/^(test|start|stop|restart)$/.test(a) ? a : null) : a && !a.startsWith('-') && !BUILTIN.test(a) ? a : null;
-    let body;
-    try { body = name && JSON.parse(read(path.join(u.cwd || '.', 'package.json')) || '{}').scripts?.[name]; } catch { /* not JSON */ }
-    if (typeof body === 'string') bodies.push(u.cwd ? `cd ${JSON.stringify(u.cwd)} && ${body}` : body);
+    const target = u.words.slice(1).find((w) => !w.startsWith('-') && !w.includes('='));
+    let body = null;
+    try {
+      if (/^(npm|pnpm|yarn|bun)$/.test(tool)) {
+        const name = a === 'run' || a === 'run-script' ? b : tool === 'npm' ? (/^(test|start|stop|restart)$/.test(a) ? a : null) : a && !a.startsWith('-') && !BUILTIN.test(a) ? a : null;
+        body = name ? JSON.parse(read(at('package.json')) || '{}').scripts?.[name] : null;
+      } else if (tool === 'make' && !u.words.some((w) => /^-[Cf]$|^--(directory|file)/.test(w))) body = recipeLines(read(at('Makefile')) || read(at('makefile')), target);
+      else if (tool === 'just') body = recipeLines(['justfile', 'Justfile', '.justfile'].map((f) => read(at(f))).find(Boolean), target);
+      else if (/^(sh|bash|zsh|source|\.)$/.test(tool) && a && !a.startsWith('-') && !/[<$]/.test(a)) body = read(at(a));
+      else if (/^\.\/[\w./-]+\.sh$/.test(tool)) body = read(at(tool));
+    } catch { /* not JSON */ }
+    if (typeof body === 'string' && body && body.length < 20000) bodies.push(u.cwd ? `cd ${JSON.stringify(u.cwd)} && ${body}` : body);
   }
-  return bodies.length ? `${command}\n${bodies.join('\n')}` : command;
+  if (!bodies.length) return command;
+  const inner = bodies.join('\n');
+  return `${command}\n${depth > 1 ? withScripts(inner, read, depth - 1) : inner}`;
 }
 
 export function bashWriteTargets(command, { read = () => '' } = {}) {
@@ -751,6 +777,10 @@ export function bashRecursiveTargets(command, { read = () => '' } = {}) {
     else if (prog === 'jscodeshift' && !flags.has('-d') && !flags.has('--dry')) add(...args.filter((a) => a !== valueOf(u.words, ['-t', '--transform'])));
     else if (prog === 'fastmod' || prog === 'sd') add(...(args.length > 2 ? args.slice(2) : prog === 'fastmod' ? ['.'] : []));
     else if (prog === 'codemod' || (prog === 'comby' && flags.has('-i'))) add(valueOf(u.words, ['-d', '--directory']) || '.');
+    // Formatters that rewrite the whole project unless given paths: `cargo fmt`, `dprint fmt`, `mix format`,
+    // `terraform fmt -recursive`, `rubocop -A`, `standard --fix`. Not their checks.
+    else if (!['--check', '-check', '--diff', '--dry-run', '--list-different'].some((f) => flags.has(f)) && ((['cargo', 'dprint', 'terraform'].includes(prog) && args[0] === 'fmt') || (prog === 'mix' && args[0] === 'format')
+      || (prog === 'rubocop' && ['-A', '-a', '--autocorrect', '--autocorrect-all', '--auto-correct'].some((f) => flags.has(f))) || (prog === 'standard' && flags.has('--fix')))) add(...(prog === 'rubocop' || prog === 'standard' ? args : args.slice(1)).concat(args.length > (prog === 'rubocop' || prog === 'standard' ? 0 : 1) ? [] : ['.']));
     else if (FORMATTER_WRITES([prog, ...args], flags) || (prog === 'gofmt' && flags.has('-w')) || (prog === 'eslint' && flags.has('--fix'))) add(...args.filter((a) => !/^(format|fmt|check)$/.test(a)));
   }
   return [...new Set(out)];

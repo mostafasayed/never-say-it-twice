@@ -19,7 +19,7 @@ Requires Node.js 18 or newer on `PATH` (the hooks are Node scripts; the tests pa
 
 ## What it writes, and where
 
-Three kinds of places. **In the project**, as plain files you can read, review in a PR and commit: the first five rows. **In git's own folder** (`.git/nsit/`), never committed: counters. **In the OS temp folder**: scratch state for one session, the write lock and an error log.
+Three kinds of places. **In the project**, as plain files you can read, review in a PR and commit: the first five rows. **In git's own folder** (`.git/nsit/`), never committed: counters, and your latest message for two hours. **In the OS temp folder**: scratch state for one session, the write lock and an error log.
 
 | Path | What |
 |---|---|
@@ -28,7 +28,7 @@ Three kinds of places. **In the project**, as plain files you can read, review i
 | `.claude/nsit/.gitattributes` | One line, so `history.jsonl` merges without conflicts. |
 | `CLAUDE.md` (or `AGENTS.md`, see [other agents](#working-with-other-agents-and-branches)) | One managed block (between `never-say-it-twice:start/end` markers) with the project-wide rules. Outdated hand-written lines are removed only through `replaces_line`. |
 | `.claude/rules/nsit-<id>-<slug>.md` | One file per folder rule, with `paths:` frontmatter. |
-| `.git/nsit/state.json` | Counters, not committed: sessions seen, how often each written rule was broken, how often each rule was brought up or blocked, and commands that failed in several sessions (the command and the kind of failure). A second store in the same repo (`packages/api/.claude/nsit`) uses its own `state-<id>.json`. Outside git: `.claude/nsit/state.json`. |
+| `.git/nsit/state.json` | Counters, not committed: sessions seen, how often each written rule was broken, how often each rule was brought up or blocked, and commands that failed in several sessions (the command and the kind of failure). A second store in the same repo (`packages/api/.claude/nsit`) uses its own `state-<id>.json`. Outside git: `.claude/nsit/state.json`. Next to it, `state.prompt.json`: your latest message, redacted, kept two hours so a quote lifting a rule can be checked against it. Only the hooks write it: Claude's edits and shell writes there are blocked. |
 | `$TMPDIR/nsit-sessions/<session>.json` | Scratch state for one session (rules already shown, recent failures). Not used by later sessions. |
 | `$TMPDIR/nsit-locks/`, `$TMPDIR/nsit-errors.log` | The write lock, and hook errors. The hooks fail open: an error never blocks your session. |
 
@@ -116,7 +116,7 @@ eval/live.mjs                 live evaluation in real Claude Code sessions (not 
 
 ```bash
 ./try-plugin ~/some-project      # Claude in that project with only this plugin
-node --test test/*.test.mjs      # 179 tests: each job, each extension, secrets, robustness, and every review finding
+node --test test/*.test.mjs      # 180 tests: each job, each extension, secrets, robustness, and every review finding
 ```
 
 The tests build throwaway git projects and drive the hooks the way Claude Code does. During the build I also ran real headless sessions on a small demo shop, loaded like `try-plugin`. They covered:
@@ -167,8 +167,8 @@ Last full run, on the final plugin code (commit a8c8326, sonnet, 76 sessions): *
 - Stale checks cover paths, package scripts, make targets, the package manager, Node pins, a few swapped tools, branches, compose services and function names (found with `git grep`), not what a file's code means.
 - Usage can only be counted for scoped rules: project-wide rules are always in CLAUDE.md, so they are never offered for retirement.
 - Checks are plain text (`forbid`), not regular expressions or code, so a rule's check can never run anything.
-- Files a shell command writes are read from common forms (`rm`, `mv`, `cp`, `sed -i`, `tee`, `>`, formatters, codemods, one-line scripts, shell variables, `xargs`, `$(…)`, and a package script followed one level); a script file that writes files itself (`python3 scripts/regen.py`) and `git apply` are not followed.
-- An enforced rule can't be retired or loosened by Claude unless it quotes the person's latest message lifting it; the quote is checked against that message and shown back on screen, but whether the words truly mean "lift" is left to Claude and the person.
+- Files a shell command writes, and the commands it runs, are read from common forms (`rm`, `mv`, `cp`, `sed -i`, `tee`, `>`, formatters, codemods, patches, one-line scripts, shell variables, `xargs`, `$(…)`, `<(…)`); package scripts, Make targets, just recipes and `sh` scripts are followed two levels. A program that writes files itself (`python3 scripts/regen.py`, `node build.js`) is not followed.
+- An enforced rule can't be retired or loosened by Claude unless it quotes the person's latest message lifting it. The quote must be in that message, about this rule (or "it", "that" with nothing of another rule), with a word that ends or loosens ("off", "done", "drop", "go ahead", "can"), and not under a "not", in a question or in an if/when clause. It is shown back on screen. Those words are a short list, so an unusual phrasing ("she wrapped up") is refused, and Claude asks. `nsit retire <id> --by-person` works only in the person's own terminal.
 - Redaction catches known formats, values from `.env`, compose, secrets, tfvars, properties and `.npmrc` files, and random-looking strings; a short secret in plain words with no key name next to it can still get through, which is why no command output is ever kept. A secret typed as a command's name (`pnpm <secret>`, failing as a missing script) is kept as that script's name.
 - `nsit replay` runs each side once, so one run of a flaky task can mislead. It only adds the rule being tested, not the project's other rules, and it copies tracked files only (untracked files are left out).
 - Tested on macOS. Windows paths are handled, but the plugin has not been run on Windows.

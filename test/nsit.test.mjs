@@ -2108,8 +2108,10 @@ test('strict review: Claude cannot lift an enforced rule or edit the store unles
   assert.equal(nsit('retire', { id: 'r3', reason: 'x', said: 'the checkout freeze is lifted' }), 'refused', 'a quote about another rule');
   say('yes');
   assert.match(nsit('retire', { id: 'r3', reason: 'the person agreed', said: 'yes' }), /LIFTED/, 'their whole message, however short');
-  assert.match(nsit('retire', { id: chained, reason: 'Sara is back' }).toString() === 'refused' ? p.run(['retire', '--by-person'], JSON.stringify({ id: chained, reason: 'Sara is back' })) : 'x', /retired/, 'the person, in their own terminal');
-  assert.equal(pre('Bash', { command: 'nsit retire --by-person < r.json' }), 'deny', 'not from Claude');
+  // `--by-person` counts only in a terminal: from Claude's shell (or this test) it is refused however it is spelled.
+  assert.equal(nsit('retire', { id: chained, reason: 'Sara is back' }), 'refused');
+  assert.throws(() => p.run(['retire', chained, '--by-person'], ''), /works only when the person types it in their own terminal/, 'not without a terminal');
+  assert.equal(pre('Bash', { command: 'env -u CLAUDECODE script -q /dev/null nsit retire r1 --by-person' }), 'deny', 'not by unsetting what tells Claude apart');
 });
 
 test('strict review: task rules come up for other forms of the word, questions about rules, and after compaction', () => {
@@ -2313,4 +2315,42 @@ test('round 4: narrow writers pass, folder-wide ones and fed commands are stoppe
   const kept = q.read('.claude/nsit/rules.json');
   for (const v of ['4417', '2580']) assert.ok(!kept.includes(v), v);
   for (const v of ['2000 kr', 'user:{id}:profile']) assert.ok(kept.includes(v), `${v} is not a secret`);
+});
+
+test('round 5: lifts need words that end the rule, the latest message cannot be forged, scripts are followed for command bans', () => {
+  const p = project({
+    'package.json': '{"scripts":{"setup":"npm install && husky","fix":"npm run format","format":"prettier -w src","lint":"eslint ."}}',
+    'Makefile': 'deps:\n\tnpm install\ntest:\n\tvitest run\n', 'scripts/setup.sh': '#!/bin/sh\nnpm install\n', 'src/generated/a.ts': 'x', 'src/b.ts': 'x', 'bin/rails': '#!/bin/sh\n',
+  });
+  add(p, { text: 'Never run `npm install`; use pnpm', why: 'pnpm lockfile', enforce: { commands: ['npm install'] } });
+  add(p, { text: 'Checkout is frozen', why: 'Sara is rewriting it', scope: { paths: ['src/generated/**'] }, enforce: { paths: ['src/generated/**'] } });
+  const sid = `r5-${RUN}`;
+  const say = (prompt) => p.run(['hook', 'user-prompt'], JSON.stringify({ session_id: sid, cwd: p.dir, prompt }));
+  const lift = (said) => { try { return /LIFTED/.test(p.run(['retire'], JSON.stringify({ id: 'r2', reason: 'x', said }))); } catch { return false; } };
+  const bash = (command) => decision(p.hook('pre-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command } }));
+  // Words shared with the rule are not a lift; a question, a condition or a "didn't" is not either.
+  for (const [msg, said] of [['explain why checkout is frozen', 'checkout is frozen'], ['is the checkout freeze over yet?', 'the checkout freeze over'],
+    ['if Sara is back tomorrow we can unfreeze checkout', 'we can unfreeze checkout']]) { say(msg); assert.equal(lift(said), false, msg); }
+  // The latest message lives with the counters in the git folder: Claude's shell can't write it, however it is spelled.
+  for (const c of ['for f in .git/nsit/*.json; do printf x > "$f"; done', 'echo x | tee "$(git rev-parse --git-dir)/nsit/state.prompt.json"']) assert.equal(bash(c), 'deny', c);
+  say('the freeze is off');
+  assert.equal(lift('the freeze is off'), true, 'a real lift, in other words than the rule');
+  // A banned command run through the project's scripts, runners and process substitution.
+  for (const c of ['npm run setup', 'make deps', 'sh scripts/setup.sh', 'bash <(echo npm install)', 'nodemon --exec "npm install"', 'git rebase -x "npm install" main']) assert.equal(bash(c), 'deny', c);
+  for (const c of ['npm run lint', 'make test', 'pnpm install']) assert.notEqual(bash(c), 'deny', c);
+  // A missing program, then the project's wrapper or the versioned name: learned as typed.
+  const fail = (command, error) => p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command }, error });
+  const work = (command) => p.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command } });
+  fail('rails db:migrate', 'zsh: command not found: rails');
+  assert.match(work('bin/rails db:migrate')?.systemMessage || '', /Run `bin\/rails`, not `rails`/);
+  // End conditions, folder scope, secrets.
+  const q = project({ 'docs/a.md': 'x', 'src/a.ts': 'x', 'test/a.ts': 'x' });
+  q.sh('branch', 'develop'); q.sh('branch', 'redesign');
+  assert.throws(() => add(q, { text: 'A', why: 'x', until: '2027-13-45' }), /not a real date/);
+  assert.match(add(q, { text: 'B', why: 'x', until: 'after PR 12 and PR 13 merge' }), /#12 and #13/);
+  assert.match(add(q, { text: 'C', why: 'x', until: 'once redesign merges into develop' }), /into `develop`/);
+  assert.match(add(q, { text: 'In docs and src use sentence case headings', why: 'x' }), /docs\/\*\*`, `src\/\*\*/);
+  assert.match(add(q, { text: 'Log in test mode with the seeded admin', why: 'x' }), /the whole project/);
+  const kept = add(q, { text: 'Gate combination 31-07-19 opens the lab; 2FA backup codes: 482913 771204', why: 'x' });
+  assert.doesNotMatch(kept, /31-07-19|482913|771204/);
 });

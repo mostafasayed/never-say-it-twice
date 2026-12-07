@@ -65,12 +65,12 @@ function tokenize(text) {
       i = j + 1;
       continue;
     }
-    if (rest.startsWith('$(') && !rest.startsWith('$((')) {
+    if ((rest.startsWith('$(') && !rest.startsWith('$((')) || ((c === '<' || c === '>') && text[i + 1] === '(')) {
       let depth = 1;
       let j = i + 2;
       for (; j < text.length && depth; j++) { if (text[j] === '(') depth++; else if (text[j] === ')') depth--; }
       end();
-      toks.push({ op: 'sub', body: text.slice(i + 2, j - 1) });
+      toks.push({ op: c === '$' ? 'sub' : 'psub', body: text.slice(i + 2, j - 1) });
       i = j;
       continue;
     }
@@ -123,7 +123,11 @@ function listed(unit) {
     return [where || `${start}/**${name ? `/${name}` : ''}`];
   }
   if (/^(ls|echo|printf)$/.test(w[0])) return args(1);
-  if (w[0] === 'git' && w[1] === 'ls-files') return args(2).length ? args(2) : ['**'];
+  // A folder lists what is under it: `git ls-files src`, `rg -l foo src`, `grep -rl foo src`, `rg --files src`.
+  const under = (ps) => ps.flatMap((p) => (p === '.' ? ['**'] : [p, `${p.replace(/\/$/, '')}/**`]));
+  if (w[0] === 'git' && w[1] === 'ls-files') return args(2).length ? under(args(2)) : ['**'];
+  if (/^(rg|grep|ag|ack)$/.test(w[0]) && w.includes('--files')) return under(args(1).length ? args(1) : ['.']);
+  if (/^(rg|grep|ag|ack)$/.test(w[0]) && w.some((x) => /^-[a-zA-Z]*l[a-zA-Z]*$|^--files-with-matches$/.test(x))) return under(args(1).slice(1).length ? args(1).slice(1) : ['.']);
   return [];
 }
 
@@ -132,7 +136,9 @@ function listed(unit) {
 export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
   if (depth > 5) return [];
   const { text, bodies } = cutHeredocs(command);
-  const toks = tokenize(text);
+  // Paths git prints, as they are from the repo top: `$(git rev-parse --git-dir)/nsit` is `.git/nsit`.
+  const toks = tokenize(text.replace(/\$\(\s*git\s+rev-parse\s+--(?:absolute-)?git(?:-common)?-dir\s*\)|`\s*git\s+rev-parse\s+--(?:absolute-)?git(?:-common)?-dir\s*`/g, '.git')
+    .replace(/\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)|`\s*git\s+rev-parse\s+--show-toplevel\s*`/g, '.'));
   const units = [];
   let cwd = start.cwd;
   const vars = { ...start.vars };
@@ -236,6 +242,13 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
         continue;
       }
       if (prog === 'arch' && /^-/.test(ws[1]?.v || '')) { ws = ws.slice(2); continue; }
+      // A command handed over as one string: `nodemon --exec "npm i"`, `git rebase -x "npm i" main`, `tmux new -d "npm i"`,
+      // `concurrently "npm i" "npm run dev"`; or after `--`: `lerna exec -- npm i`, `nx exec -- npm i`.
+      const execAt = (prog === 'nodemon' || (prog === 'git' && /^rebase$/.test(ws[1]?.v))) ? ws.findIndex((w) => /^(-x|--exec)$/.test(w.v)) : -1;
+      if (execAt > 0) { nested(ws[execAt + 1]?.v || ''); return null; }
+      if (prog === 'tmux' && /^(new|new-session|new-window|neww|split-window|splitw)$/.test(ws[1]?.v) && ws.length > 2 && !ws.at(-1).v.startsWith('-')) { nested(ws.at(-1).v); return null; }
+      if (prog === 'concurrently') { for (const w of ws.slice(1)) if (!w.v.startsWith('-')) nested(w.v); return null; }
+      if ((prog === 'lerna' || prog === 'nx') && ws[1]?.v === 'exec') { const dash = ws.findIndex((w) => w.v === '--'); if (dash > 0) { ws = ws.slice(dash + 1); continue; } }
       // Secret injectors run what follows `--`: `op run --env-file .env -- npm i`, `doppler run -- …`, `aws-vault exec dev -- …`.
       const injector = ({ op: 'run', doppler: 'run', infisical: 'run', 'aws-vault': 'exec', chamber: 'exec', dotenv: null, 'dotenvx': 'run' })[prog];
       if (injector !== undefined && (injector === null || ws[1]?.v === injector)) {
@@ -248,6 +261,7 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
         if (cIdx > 0) { nested(ws[cIdx + 1]?.v || ''); return null; }
         // `bash <<'EOF'`, `bash <<< "…"`, `echo "npm i" | sh`: what it reads is the command.
         const script = ws.slice(1).find((w) => !w.v.startsWith('-'));
+        if (script?.printed) { nested(script.printed); return null; }
         if (!script || script.v === '-' || script.v === '-s') {
           const fromPipe = io.piped && (/^(echo|printf)$/.test(io.piped.words[0]) ? io.piped.words.slice(1).filter((x) => !x.startsWith('-')).join(' ').replace(/\\n/g, '\n')
             : io.piped.words[0] === 'cat' ? io.piped.heredoc ?? io.piped.herestring : null);
@@ -297,6 +311,8 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
     }
     // `rm $(find src/gen -name '*.ts')`: the outer command gets what the inner one lists.
     if (t.op === 'sub') { const at = units.length; nested(t.body); const inner = listed(units.slice(at).at(-1)); words.push(...(inner.length ? inner.map((v) => ({ v, q: false })) : [{ v: '$(…)', q: true }])); continue; }
+    // `bash <(echo "npm i")`: the file the shell reads is what the inner command prints.
+    if (t.op === 'psub') { const at = units.length; nested(t.body); const u = units.slice(at).at(-1); words.push({ v: '<(…)', q: true, printed: u && /^(echo|printf)$/.test(u.words[0]) ? u.words.slice(1).filter((x) => !x.startsWith('-')).join(' ') : null }); continue; }
     if (t.op === 'redir') {
       const target = toks[i + 1];
       if (target && target.op === undefined) {

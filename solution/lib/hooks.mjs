@@ -9,7 +9,7 @@ import {
   appendHistory, saveLatestPrompt, bannedCommands, envScanIncomplete, defaultBranch, describeUntil, repoTop, governs, alwaysLoaded, editDistance, handWrittenLines, backticked,
 } from './store.mjs';
 import {
-  untilMet, scanInstructions, staleRules, commandMatches, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, bashRemovedSources, bashCopySources, bashCleans, bashRecursiveTargets, shellUnits, CONDITIONAL,
+  untilMet, scanInstructions, staleRules, commandMatches, withScripts, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, bashRemovedSources, bashCopySources, bashCleans, bashRecursiveTargets, shellUnits, CONDITIONAL,
 } from './checks.mjs';
 
 // A scoped rule that hasn't come up in this many sessions is offered for retirement.
@@ -216,7 +216,13 @@ const REPEATED = new RegExp([
 const GENERIC_PATH_WORDS = new Set(['src', 'lib', 'app', 'apps', 'pages', 'page', 'components', 'component', 'packages', 'index', 'test', 'tests', 'spec', 'utils', 'util', 'common', 'shared', 'core', 'main', 'js', 'ts', 'tsx', 'jsx', 'md', 'json', 'web', 'api', 'docs', 'public', 'assets', 'styles', 'server', 'client']);
 // A keyword in its other forms: "release" matches "releasing", "released", "releases"; a short one only whole, with an
 // ending (`ci` is not "circuit", `tag` matches "tagging"). A phrase ("db migration") needs every word.
-const LOOKS_ONLY = /^(cat|less|more|head|tail|grep|rg|ag|ls|tree|wc|file|stat|echo|printf|which|type|git\s+(log|show|diff|status|blame|grep|branch|tag\s+-l))(\s|$)/;
+// Calls that are not the task a rule is about: reading, staging, branching, making folders, running tests.
+const NOT_THE_TASK = /^(cat|less|more|head|tail|grep|rg|ag|ls|tree|wc|file|stat|echo|printf|which|type|mkdir|touch|git\s+(log|show|diff|status|blame|grep|branch|tag\s+-l|add|commit|checkout|switch|stash|restore)|(npx\s+|pnpm\s+|yarn\s+|bunx\s+)?(vitest|jest|mocha|pytest|playwright\s+test)|(npm|pnpm|yarn|bun)\s+(run\s+)?test|go\s+test|cargo\s+test)(\s|$)/;
+// Commands that do a task under another name: a deploy (`vercel --prod`, `kubectl apply`) or a migration (`makemigrations`).
+const DOES_TASK = [
+  [/^(deploy|release|ship|publish|roll ?out|go live|prod)/, /^(vercel|netlify|flyctl|fly|heroku|serverless|sls|kubectl\s+(apply|rollout|set)|helm\s+(install|upgrade)|terraform\s+apply|pulumi\s+up|cdk\s+deploy|eb\s+deploy|gcloud\s+\S+\s+deploy)\b|\s--prod\b/],
+  [/^(migrat|schema)/, /\bmakemigrations\b|\bmigrate\b|^(alembic|flyway|liquibase|dbmate|goose)\b|\b(alter|create|drop)\s+table\b/i],
+];
 const SUFFIX = /(ing|ed|es|s|e)$/;
 function keywordHit(keyword, promptWords) {
   const parts = keyword.toLowerCase().split(/[^a-z0-9_-]+/).filter(Boolean);
@@ -344,10 +350,10 @@ function relativePath(root, file, base = root) {
 function unitsAt(command, root, cwd) {
   const base = cwd || root;
   return shellUnits(command).map((u) => {
-    if (u.cwd === null) return { text: u.text, abs: null, at: null };
+    if (u.cwd === null) return { text: u.text, words: u.words, abs: null, at: null };
     const dir = path.resolve(base, u.cwd);
     const abs = u.prefix ? workspaceDir(root, dir, u.prefix) : dir;
-    return { text: u.text, abs, at: relativePath(root, abs) };
+    return { text: u.text, words: u.words, abs, at: relativePath(root, abs) };
   });
 }
 // A prefix is a folder (`--prefix ../api`) or a workspace's name (`-w @shop/web`, `--filter web`).
@@ -373,6 +379,9 @@ function shellTargets(command, root, cwd, find = bashWriteTargets) {
     const rel = relativePath(root, path.resolve(base, t));
     if (rel === null) continue;
     if (!/[*?[]/.test(rel)) { out.push(rel); continue; }
+    // git doesn't list its own folder: a glob in `.git/nsit` counts as that folder.
+    const head = rel.split(/[*?[]/)[0].replace(/\/[^/]*$/, '');
+    if (/^\.git(\/|$)/.test(head)) { out.push(head); continue; }
     // A glob is what the shell expands it to: files and folders (`rm -rf src/*` takes `src/generated` along). One that
     // matches nothing (`rm -rf src/*.tmp` with no .tmp files) touches nothing.
     const files = (git(['ls-files', '-co', '--exclude-standard'], root) || '').split('\n').filter(Boolean);
@@ -443,12 +452,12 @@ export function preTool(input, root) {
   const tool = input.tool_name;
   const ti = input.tool_input || {};
   const command = tool === 'Bash' ? String(ti.command || '') : null;
+  // `--by-person` counts only from the person's terminal, which nsit tells by CLAUDECODE: no command needs to touch it.
+  if (command !== null && /\bCLAUDECODE\b/.test(command)) return deny('never-say-it-twice: CLAUDECODE tells nsit a command comes from Claude Code; leave it as it is. To lift an enforced rule, quote the person\'s words in "said", or ask them.');
   if (command !== null && isOwnCommand(command)) {
     // Lifting an enforced rule is checked by nsit itself (assertLiftable), however the command is written.
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'never-say-it-twice records a rule' } };
   }
-  // `--by-person` is for the person's own terminal: from Claude's shell it would lift a rule without their word.
-  if (command !== null && /--by-person\b/.test(command)) return deny('never-say-it-twice: `--by-person` is for the person to type in their own terminal. To lift an enforced rule, quote their words in "said", or ask them.');
   const file = relativePath(root, ti.file_path || ti.notebook_path, input.cwd || root);
   if (command === null && !file) return null;
   // The files this call changes: the one being edited, or what a shell command writes, moves or deletes.
@@ -490,13 +499,17 @@ export function preTool(input, root) {
   const tried = (n) => (n > 1 ? ` It has been tried ${n - 1} time${n > 2 ? 's' : ''} before.` : '');
 
   // 1. Rules recorded with "enforce": blocked every time, except the forms "unless" allows.
-  for (const r of rules.filter((x) => x.enforce)) {
+  // A banned command run through a project script (`npm run setup` running `npm install`, `make deps`) counts too,
+  // for these and for written never-rules.
+  const enforced = rules.filter((x) => x.enforce);
+  const ran = command !== null ? unitsAt(withScripts(command, (f) => readOr(path.resolve(input.cwd || root, f))), root, input.cwd) : units;
+  for (const r of enforced) {
     // Each command in a chain on its own: `pnpm e2e --grep smoke && pnpm e2e` still runs the forbidden form.
     // An informational call is never a breach, unless the rule names exactly that call.
     const forbiddenSeg = (s) => !(ASKS_ABOUT.test(s) && !r.enforce.commands.some((c) => c.trim().replace(/\s+/g, ' ') === s)) && commandMatches(s, r.enforce.commands) && !(r.enforce.unless && commandMatches(s, r.enforce.unless));
-    const allowed = r.enforce.unless && (command !== null ? !units.some((u) => forbiddenSeg(u.text)) && commandMatches(command, r.enforce.unless) : pathMatches(file, r.enforce.unless));
+    const allowed = r.enforce.unless && (command !== null ? !ran.some((u) => forbiddenSeg(u.text)) && commandMatches(command, r.enforce.unless) : pathMatches(file, r.enforce.unless));
     if (allowed) continue;
-    const hit = units.find((u) => forbiddenSeg(u.text) && inRuleDirs(r, u.at)) ||
+    const hit = ran.find((u) => forbiddenSeg(u.text) && inRuleDirs(r, u.at)) ||
       touched.some((f) => hitsPath(f, r.enforce.paths));
     if (!hit || endsNow(r)) continue;
     const n = bump(r.id);
@@ -625,7 +638,7 @@ export function preTool(input, root) {
     const here = (at) => !p.dir || (at !== null && (at === p.dir || at.startsWith(`${p.dir}/`)));
     const hit = p.kind === 'command'
       // `npm --version` doesn't break "never `npm`", unless that exact call is what the line names.
-      ? units.some((u) => here(u.at) && commandMatches(u.text, [p.pattern]) && (!ASKS_ABOUT.test(u.text) || p.pattern.trim() === u.text))
+      ? ran.some((u) => here(u.at) && commandMatches(u.text, [p.pattern]) && (!ASKS_ABOUT.test(u.text) || p.pattern.trim() === u.text))
       : touched.some((f) => hitsPath(f, [p.pattern]) && (!p.onlyPaths?.length || hitsPath(f, p.onlyPaths)));
     if (!hit) continue;
     if (p.ruleId) { const r = rules.find((x) => x.id === p.ruleId); if (!r || endsNow(r)) continue; }
@@ -644,15 +657,18 @@ export function preTool(input, root) {
 
   // 3. Rules scoped to this file or command: bring them up now, once per session.
   // A call that only reads (`cat`, `grep`, `git log`) is not the task itself.
-  const acting = units.filter((u) => !LOOKS_ONLY.test(u.text));
-  const toolWords = new Set([...acting.flatMap((u) => u.text.split(/\s+/).slice(0, 3)), ...touched, file || ''].join(' ').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2));
+  // The command's own words, or the file being written (`release.yml`), not paths a command only names; never a Read.
+  const acting = units.filter((u) => !NOT_THE_TASK.test(u.text));
+  const written = (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit') && file && !/\.(md|mdx|txt|rst)$/i.test(file) ? file : '';
+  const toolWords = new Set([...acting.flatMap((u) => u.text.split(/\s+/).slice(0, 3)), written].join(' ').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2));
+  const doesTask = (k) => acting.some((u) => DOES_TASK.some(([kw, cmd]) => kw.test(k.toLowerCase()) && cmd.test(u.words.join(" "))));
   const due = rules.filter((r) => r.status === 'active' && !session.shown.includes(r.id) && !alwaysLoaded(r) && (
     (r.scope.paths.length && touched.some((f) => pathMatches(f, r.scope.paths))) ||
     (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands) && appliesHere(r, root, input, command)) ||
     // A lesson for a package, on any command run in that package (`cd packages/billing && …`): before its scripts are guessed.
     (command !== null && r.fix && r.scope.paths.length && packageDir(root, input.cwd, command) === lessonDir(r)) ||
     // A task rule, when the call itself is that task (`./infra/deploy.sh` for a "deploy" rule, editing `release.yml`).
-    (r.scope.keywords.length && !r.scope.paths.length && r.scope.keywords.some((k) => keywordHit(k, toolWords)))) &&
+    (r.scope.keywords.length && !r.scope.paths.length && r.scope.keywords.some((k) => keywordHit(k, toolWords) || doesTask(k)))) &&
     !endsNow(r));
   if (due.length) {
     session.shown.push(...due.map((r) => r.id));
@@ -689,7 +705,7 @@ const FAILURE_KINDS = [
   ['network', /\b(ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN)\b|getaddrinfo|network|could not resolve host|connection (refused|reset|timed out)|socket hang up|\b50[234]\b/i],
   ['timeout', /timed? ?out|\bETIMEDOUT\b|deadline exceeded/i],
   ['killed', /\bkilled\b|SIGKILL|SIGTERM|SIGINT|exit code (130|137|143)\b|interrupted/i],
-  ['missing script', /missing script|no script named|script .* not found|unknown script|command ".*" not found|no rule to make target/i],
+  ['missing script', /missing script|no script named|script .* not found|unknown script|command ".*" not found|no rule to make target|does not contain recipe|task ".*" does not exist/i],
   ['command not found', /command not found|no such command|unknown command/i],
   ['module not found', /cannot find module|module not found|modulenotfounderror|no module named|cannot find package|could not resolve/i],
   ['missing file', /no such file or directory|ENOENT|file not found|cannot open file/i],
@@ -783,7 +799,7 @@ const SUBCOMMANDS = Object.fromEntries(Object.entries({
 }).map(([tool, words]) => [tool, new Set(words.split(' '))]));
 for (const [alias, tool] of [['podman', 'docker'], ['pnpm', 'npm'], ['yarn', 'npm'], ['bun', 'npm'], ['pip3', 'pip'], ['./gradlew', null], ['gradle', null]]) if (tool) SUBCOMMANDS[alias] = SUBCOMMANDS[tool];
 // Tools whose next word may be a script or target by name (`pnpm dev`, `make build`, `rake db:migrate`, `gradle test`).
-const BY_NAME = new Set(['pnpm', 'yarn', 'bun', 'make', 'rake', 'gradle', './gradlew', 'mix']);
+const BY_NAME = new Set(['pnpm', 'yarn', 'bun', 'make', 'rake', 'gradle', './gradlew', 'mix', 'just', 'task']);
 // Tools whose next word may be a script file (`node scripts/seed.js`, `python manage.py`).
 const RUNS_FILE = new Set(['node', 'deno', 'bun', 'python', 'python3', 'ruby', 'php', 'tsx', 'ts-node', 'jest', 'vitest', 'playwright']);
 // A script or target name: words joined by `:`, `-`, `_` or `.`, the first all letters (`db:seed`, `test-unit`, `build-v2`).
@@ -804,6 +820,8 @@ export function commandName(segment) {
     (['docker', 'podman'].includes(tool) && second === 'compose' && plain(third) && SUBCOMMANDS.compose.has(third)) ||
     (/^python3?$/.test(tool) && second === '-m' && plain(third) && SCRIPT_NAME.test(third));
   if (nested) out.push(third);
+  // `yarn workspace web build`: the package and its script, or the lesson would read "Run `yarn workspace`".
+  if (tool === 'yarn' && second === 'workspace' && plain(third) && plain(words[3]) && SCRIPT_NAME.test(words[3])) out.push(third, words[3]);
   return out.join(' ');
 }
 
@@ -912,12 +930,21 @@ const RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const INSTALLS = /^(npm|pnpm|yarn|bun)\s+(i|install|add|ci)\b/;
 // The script names a package defines (names only, never their bodies), or null without a package.json.
 function packageScripts(root, dir, tool = 'npm') {
+  // A justfile's recipes, a Taskfile's tasks (the names under `tasks:`).
+  if (tool === 'just') {
+    const f = ['justfile', 'Justfile', '.justfile'].map((x) => path.join(root, dir || '', x)).find((x) => fs.existsSync(x));
+    try { return f ? [...fs.readFileSync(f, 'utf8').matchAll(/^@?([A-Za-z0-9_-]+)(?:\s+[^:=\n]*)?:(?!=)/gm)].map((m) => m[1]) : null; } catch { return null; }
+  }
+  if (tool === 'task') {
+    const f = ['Taskfile.yml', 'Taskfile.yaml', 'taskfile.yml'].map((x) => path.join(root, dir || '', x)).find((x) => fs.existsSync(x));
+    try { return f ? [...(fs.readFileSync(f, 'utf8').split(/^tasks:\s*$/m)[1] || '').matchAll(/^ {2}([\w:-]+):/gm)].map((m) => m[1]) : null; } catch { return null; }
+  }
   if (tool === 'make') {
     try { return [...fs.readFileSync(path.join(root, dir || '', 'Makefile'), 'utf8').matchAll(/^([\w][\w.-]*)\s*:(?!=)/gm)].map((m) => m[1]).filter((t) => t !== 'PHONY'); } catch { return null; }
   }
   try { return Object.keys(JSON.parse(fs.readFileSync(path.join(root, dir || '', 'package.json'), 'utf8')).scripts || {}); } catch { return null; }
 }
-const scriptTool = (command) => (RUNNERS.has(firstWord(command)) ? 'npm' : firstWord(command) === 'make' ? 'make' : null);
+const scriptTool = (command) => (RUNNERS.has(firstWord(command)) ? 'npm' : ['make', 'just', 'task'].includes(firstWord(command)) ? firstWord(command) : null);
 const bareName = (s) => String(s || '').toLowerCase().replace(/[:_.-]/g, '');
 const nearName = (a, b) => { const [x, y] = [bareName(a), bareName(b)]; return x.length >= 4 && y.length >= 4 && editDistance(x, y) <= 2; };
 // Sure enough to keep after one session: a script the package doesn't have, then in the same package one it has that
@@ -1040,19 +1067,22 @@ export function postTool(input, root) {
   const provenWorked = !/[;|\n]/.test(command) || (!/[;\n]/.test(command) && pipedToFilter(command) && failureKind(input) === 'failed');
   if (failures.length && provenWorked && !/\s(--help|-h|--version)\b/.test(command) && !input.tool_input?.run_in_background) {
     const main = mainCommand(command, root);
+    // As typed: `bin/rails` and `python3` read as `rails` and `python` above, the very names that were not found.
+    const typed = commandName(String(command).split('&&').at(-1).trim());
     const here = packageDir(root, input.cwd, command);
     // A fix is a real command from the same tool or script family, in the same package, not `cat build.log`.
     // The latest failure it may fix, not an older one.
     const related = main && !READ_ONLY.test(main) &&
-      [...failures].reverse().find((f) => f.main && f.main !== main && (f.dir || '') === here &&
-        (mayFix(f.main, main) || viaRunner(f.main, command) || (f.kind === 'command not found' && (viaWrapper(f.main, command) || scriptRuns(root, f, main)))));
+      [...failures].reverse().find((f) => f.main && (f.main !== main || (f.kind === 'command not found' && typed !== f.main)) && (f.dir || '') === here &&
+        (mayFix(f.main, main) || viaRunner(f.main, command) || (f.kind === 'command not found' && (viaWrapper(f.main, command) || scriptRuns(root, f, main) || (typed !== f.main && doesSameJob(f.main, typed))))));
     if (related) {
       const state = loadState(root);
       const f = state.failures[failureKey(root, related.main, related.kind, related.dir)];
       const dir = related.dir || '';
-      if (confirmedFix(root, related, main, command)) {
+      const worked = related.kind === 'command not found' && typed !== main ? typed : main;
+      if (confirmedFix(root, related, worked, command)) {
         // The wrapper as it was typed (`./mvnw test`), not its bare name.
-        const fix = viaRunner(related.main, command) || (viaWrapper(related.main, command) && String(command).trim().split(/\s+/).slice(0, related.main.split(/\s+/).length).join(' ')) || main;
+        const fix = viaRunner(related.main, command) || (viaWrapper(related.main, command) && String(command).trim().split(/\s+/).slice(0, related.main.split(/\s+/).length).join(' ')) || worked;
         const lesson = keepLesson(root, state, {
           main: related.main, kind: related.kind, dir, fix,
           why: `\`${related.main}\` failed (${related.kind}) and \`${fix}\` did the same job`,

@@ -19,12 +19,14 @@ function parseJson(text, what) {
   }
 }
 
-// `nsit retire --by-person`: the person, in their own terminal, needs no quote. Claude's shell calls with it are refused by the hooks.
+// `nsit retire r3 --by-person`: the person, in their own terminal, needs no quote. Only a terminal counts: Claude's shell
+// has no terminal on stdout and sets CLAUDECODE, however the flag is spelled.
 const BY_PERSON = process.argv.includes('--by-person');
 const [cmd, arg] = process.argv.slice(2).filter((a) => a !== '--by-person');
 const root = store.projectRoot();
 
 async function main() {
+  if (BY_PERSON && (!process.stdout.isTTY || process.env.CLAUDECODE)) throw new Error('--by-person works only when the person types it in their own terminal (not from Claude Code). To lift an enforced rule from a session, quote their words in "said". Nothing was changed');
   switch (cmd) {
     case 'hook': {
       // Fail open: any error here is logged and the session goes on untouched.
@@ -75,10 +77,10 @@ async function main() {
       return;
     }
     case 'retire': {
-      const input = parseJson(readStdin(), 'retire');
+      const input = BY_PERSON && arg ? { id: arg, reason: 'the person retired it in their own terminal' } : parseJson(readStdin(), 'retire');
       const rule = store.withLock(root, () => {
         const s = store.load(root);
-        const said = store.assertLiftable(root, store.active(s).find((x) => x.id === input.id), input.said, { byPerson: BY_PERSON });
+        const said = store.assertLiftable(root, store.active(s).find((x) => x.id === input.id), input.said, { byPerson: BY_PERSON, others: store.active(s) });
         const r = store.retireRule(root, s, input.id, input.reason, 'retired', said);
         store.save(root, s);
         store.renderViews(root, s);

@@ -2208,7 +2208,7 @@ test('strict review: cleanup finds more kinds of stale line and leaves patterns 
   }
   assert.doesNotMatch(out, /CLAUDE\.md:(8|9|12|13|14) /, 'a naming pattern, an output file, a library call, other versions and a phrase are not stale');
   add(p, { text: 'Run unit tests with jest', why: 'x' });
-  assert.match(ctx(p.hook('session-start', { source: 'startup' })), /r1 "Run unit tests with jest": package.json has vitest, not jest/, 'kept rules too');
+  assert.match(ctx(p.hook('session-start', { source: 'startup' })), /r1 "Run unit tests with jest": the project's manifests have vitest, not jest/, 'kept rules too');
 });
 
 test('strict review: scope follows pushd, subshells, chained cd, workspaces, letter case and symlinks', () => {
@@ -2398,4 +2398,15 @@ test('round 8: tool, version and lockfile claims are checked against every manif
   const out = p.run(['check']);
   for (const n of [2, 3, 4, 5, 6, 7, 8]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
   for (const n of [9, 10, 11]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right`);
+});
+
+test('round 9: Ruby and Dockerfile pins, hypothetical lines, version conflicts, project-wide folders', () => {
+  const p = project({
+    'CLAUDE.md': '# P\n- We run Ruby 3.1.\n- The image runs Python 3.10.\n- If we ever add `src/workers/`, give each worker a test.\n- Always deploy on Node 18 servers only.\n- Always deploy on Node 20 servers only.\n- Never edit `config/sidekiq.yml` by hand.\n- We run Ruby 3.3.\n',
+    '.ruby-version': 'ruby-3.3.0\n', 'Dockerfile': 'FROM python:3.12-slim\n', 'config/sidekiq.yml': 'x: 1\n', 'src/app.py': '',
+  });
+  const out = p.run(['check']);
+  for (const n of [2, 3]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
+  assert.match(out, /CLAUDE\.md:6 .*disagrees/, 'two versions in one file are a contradiction');
+  for (const n of [4, 7, 8]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right`);
 });

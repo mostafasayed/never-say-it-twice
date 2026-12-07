@@ -296,8 +296,12 @@ const DATABASES = { postgres: /postgres|postgis|timescale/, mysql: /mysql/, mari
 export function lineStale(root, line, ctx) {
   const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
   const py = line.match(/\bpython\s*(3\.\d+)(?!\.?\d)/i);
-  const pyPin = py && (read('.python-version').trim().match(/^(3\.\d+)/)?.[1] || read('pyproject.toml').match(/requires-python\s*=\s*["'][^"'\d]*(3\.\d+)/)?.[1]);
+  const pyPin = py && (read('.python-version').trim().match(/^(3\.\d+)/)?.[1] || read('pyproject.toml').match(/requires-python\s*=\s*["'][^"'\d]*(3\.\d+)/)?.[1] || dockerPin(read, 'python', true));
   if (pyPin && pyPin !== py[1] && !NOT_A_PIN.test(line)) return `the project pins Python ${pyPin}, not ${py[1]}`;
+  const ruby = line.match(/\bruby\s*(\d\.\d+)(?!\.?\d)/i);
+  const rubyPin = ruby && (read('.ruby-version').trim().replace(/^ruby-/, '').match(/^(\d\.\d+)/)?.[1] || read('Gemfile').match(/^\s*ruby\s+["'][^"'\d]*(\d\.\d+)/m)?.[1] ||
+    read('.tool-versions').match(/^ruby\s+(\d\.\d+)/m)?.[1] || dockerPin(read, 'ruby', true));
+  if (rubyPin && rubyPin !== ruby[1] && !NOT_A_PIN.test(line)) return `the project pins Ruby ${rubyPin}, not ${ruby[1]}`;
   const go = line.match(/\bgo\s+(1\.\d+)(?!\.?\d)/i);
   const goPin = go && read('go.mod').match(/^go\s+(1\.\d+)/m)?.[1];
   if (goPin && goPin !== go[1] && !/\b(above|later|than|from|upgrad\w*|unsupported|no longer)\b/i.test(line)) return `go.mod says Go ${goPin}, not ${go[1]}`;
@@ -324,7 +328,7 @@ export function lineStale(root, line, ctx) {
     if (ctx.files?.length && !ctx.files.some((f) => path.basename(f) === m[1]) && !/\b(writ\w*|creat\w*|add|will|new)\b/i.test(line)) return `there is no ${m[1]} in the repo`;
   }
   const node = line.match(/\bnode(?:\.js)?\s*(?:v|version\s*)?(\d{1,2})(?:\.\d+)*(?!\d|\.\d|\s*\+)/i);
-  const pinned = node && nodePin(root);
+  const pinned = node && (nodePin(root) || dockerPin(read, 'node')?.split('.')[0]);
   // "Requires Node 16" against a pin of 22. Not a line about other versions ("below Node 20 is unsupported", "upgrade from Node 16").
   if (pinned && pinned !== node[1] && !NOT_A_PIN.test(line)) return `the project pins Node ${pinned}, not ${node[1]}`;
   // "Tests live in src/tests/unit": a path written without backticks, in a folder that exists, that is gone.
@@ -339,10 +343,15 @@ export function lineStale(root, line, ctx) {
     for (const group of ALTERNATIVES) {
       const named = group.find((t) => new RegExp(`\\b${t}\\b`, 'i').test(line));
       const used = group.filter((t) => ctx.deps.has(t));
-      if (named && !ctx.deps.has(named) && used.length && !used.some((t) => new RegExp(`\\b${t}\\b`, 'i').test(line))) return `package.json has ${used.join(', ')}, not ${named}`;
+      if (named && !ctx.deps.has(named) && used.length && !used.some((t) => new RegExp(`\\b${t}\\b`, 'i').test(line))) return `the project's manifests have ${used.join(', ')}, not ${named}`;
     }
   }
   return null;
+}
+// The version a Dockerfile's base image pins: `FROM ruby:3.2-slim`, `FROM python:3.12`, `FROM node:20-alpine`.
+// `minor`: only a pin with a minor version counts (`python:3` says nothing against "Python 3.11").
+function dockerPin(read, image, minor = false) {
+  return read('Dockerfile').match(new RegExp(`^\\s*FROM\\s+(?:[\\w.-]+/)*${image}:(\\d+${minor ? '\\.\\d+' : '(?:\\.\\d+)?'})`, 'im'))?.[1] || null;
 }
 function nodePin(root) {
   const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
@@ -458,6 +467,8 @@ function sharedFolder(paths) {
 }
 
 const ROOT_FILES = new Set(['CLAUDE.md', 'AGENTS.md', '.claude/CLAUDE.md']);
+// "If we ever add `src/workers/`…": a line about what might come, not what is there.
+const HYPOTHETICAL = /\b(if|when|once|in case|should)\s+(we|you|someone)\s+(ever|later|eventually|one day)\b|\bif\s+(we|you)\s+ever\b|\bsomeday\b/i;
 const SAYS_GONE = /\b(removed|deleted|no longer|dropped|gone|deprecated|retired|formerly|previously|used to)\b/i;
 const MAX_INSTRUCTION_LINES = 200; // Claude Code's memory docs suggest staying under about 200 lines
 
@@ -481,7 +492,7 @@ export function scanInstructions(root) {
       // Package folders the line names, backticked or not (`apps/web`): their scripts count too.
       const lineCtx = { ...ctx, line, dirs: packageDirsNamed(root, line), lineMentions: (pm) => new RegExp(`\\b${pm}\\b`).test(line) };
       // "`e2e/` was removed in phase 9": the line already says the path is gone.
-      const saysGone = SAYS_GONE.test(line);
+      const saysGone = SAYS_GONE.test(line) || HYPOTHETICAL.test(line);
       for (const token of saysGone ? [] : backticked(line).filter((t) => !rejected(line, t))) {
         const reason = staleReason(root, token, fileDir, lineCtx);
         if (reason) { findings.push({ kind: 'stale', where, text: line.trim(), detail: reason }); break; }
@@ -504,7 +515,7 @@ export function scanInstructions(root) {
       // A setup step that names files in one folder ("Copy `config/x.dist` to `config/x`") is for everyone.
       if (ROOT_FILES.has(file) && !/^\s*[|#]/.test(line) && !/^\s*[-*]?\s*(copy|cp|duplicate|rename|create|symlink|link)\b|\b(on first run|after cloning|first time)\b/i.test(line) && /\b(always|never|don'?t|do not|must|should|use|run|prefer|avoid|keep|make sure|before|after)\b/i.test(line)) {
         const dir = sharedFolder(backticked(line).filter((t) => looksLikePath(t, root)));
-        if (dir) {
+        if (dir && !/^(config|conf|etc|bin|scripts?|tools|\.github|\.circleci|docs?)$/.test(dir)) {
           if (fs.existsSync(path.join(root, dir)) && fs.statSync(path.join(root, dir)).isDirectory()) {
             findings.push({ kind: 'misplaced', where, text: line.trim(), detail: `it is only about \`${dir}/\`: scope it to \`${dir}/**\` instead of the whole project` });
           }
@@ -522,8 +533,9 @@ export function scanInstructions(root) {
       // "…must commit…" and "…must not commit…" are worded alike but disagree: a contradiction, not a duplicate.
       const negated = (t) => /\b(not|never|don'?t|do not|no)\b/i.test(t);
       const alike = words.split(/\s+/).length >= 4 && near.find((s) => s.text === words || similarity(s.text, words) >= 0.85);
-      const dup = alike && negated(alike.text) === negated(words) && alike;
-      const rel = !dup && (alike ? { s: alike, r: { kind: 'contradicts', token: 'not' } } : near.map((s) => ({ s, r: relation(words, s.text, ctx.deps) })).find((x) => x.r));
+      const versions = (t) => (t.match(/\d+(?:\.\d+)*/g) || []).join(' ');
+      const dup = alike && negated(alike.text) === negated(words) && versions(alike.text) === versions(words) && alike;
+      const rel = !dup && (alike ? { s: alike, r: { kind: 'contradicts', token: versions(alike.text) !== versions(words) ? `the version (${versions(alike.text)} vs ${versions(words)})` : 'not' } } : near.map((s) => ({ s, r: relation(words, s.text, ctx.deps) })).find((x) => x.r));
       if (dup) findings.push({ kind: 'duplicate', where, text: words, detail: `says the same as ${dup.where}` });
       else if (rel?.r.kind === 'contradicts') findings.push({ kind: 'contradiction', where, text: words, detail: `disagrees with ${rel.s.where} ("${rel.s.text}") on ${rel.r.token}: ask the person which holds and keep only that one` });
       else if (rel?.r.kind === 'duplicates') findings.push({ kind: 'duplicate', where, text: words, detail: `says the same as ${rel.s.where} ("${rel.s.text}"): keep one` });

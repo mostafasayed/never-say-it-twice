@@ -174,13 +174,6 @@ export function sessionStart(input, root) {
   const here = relativePath(root, input.cwd || root) || '';
   const local = here ? active(store).filter((r) => r.fix && r.scope.paths.length && (here === lessonDir(r) || here.startsWith(`${lessonDir(r)}/`))) : [];
   if (local.length) lines.push(`\nLessons for ${here}:\n${local.map((r) => `- ${renderRule(r)}`).join('\n')}`);
-  // The rules kept for a folder, command or task, by id and where only (not their text: that comes when they apply), so a
-  // task phrased in words no keyword has still knows to look: `nsit list` shows them.
-  const scoped = active(store).filter((r) => !alwaysLoaded(r) && !local.includes(r));
-  if (scoped.length) {
-    const where = (r) => [...r.scope.paths, ...r.scope.commands.map((c) => `\`${c}\``), ...r.scope.keywords.slice(0, 3)].slice(0, 4).join(', ');
-    lines.push(`\nOther kept rules, brought up when they apply (${NSIT} list shows them; check before work they may cover): ${scoped.slice(0, 40).map((r) => `${r.id} (${where(r)})`).join('; ')}${scoped.length > 40 ? `; ${scoped.length - 40} more` : ''}.`);
-  }
   // Compaction drops what the hooks brought up earlier in this session: say it again.
   if (input.source === 'compact') {
     const session = loadSession(input.session_id, root);

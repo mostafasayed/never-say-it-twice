@@ -47,6 +47,8 @@ async function main() {
         const who = store.whoIsUser(root);
         const { sessions } = store.loadState(root);
         const batch = Array.isArray(input) ? input : [input];
+        // Replacing an enforced rule with one that no longer enforces it is lifting it.
+        for (const i of batch) if (i && i.replaces && !i.enforce && !i.check) store.assertLiftable(root, store.active(s).find((x) => x.id === i.replaces));
         // Check the whole batch first, on a copy: one bad rule must not leave half of it done (a line removed, its rule missing).
         const copy = structuredClone(s);
         batch.forEach((i, n) => {
@@ -74,6 +76,7 @@ async function main() {
       const input = parseJson(readStdin(), 'retire');
       const rule = store.withLock(root, () => {
         const s = store.load(root);
+        store.assertLiftable(root, store.active(s).find((x) => x.id === input.id));
         const r = store.retireRule(root, s, input.id, input.reason);
         store.save(root, s);
         store.renderViews(root, s);

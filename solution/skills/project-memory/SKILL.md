@@ -22,7 +22,7 @@ EOF
 - `text`: the instruction, short and positive where possible. One rule per entry (pass a JSON array for several).
 - `why`: the reason that was given. If none was given and it matters, ask once; otherwise "not stated".
 - `source`: who said it and the moment. Who (git user) and the date are added for you; set `who` only when it was someone else ("Sara, in code review").
-- `scope`: leave out for the whole project. `paths` (globs) for folders and files, `commands` for one command, `keywords` for a kind of task.
+- `scope`: leave out for the whole project. `paths` (globs) for folders and files, `commands` for one command, `keywords` for a kind of task: 4–8 words or short phrases for the ways people ask for it (`release`, `ship`, `cut a version`, `tag`), since the rule is brought up only when one of them is said.
 - `until`: `branch-merged:<branch>` (check `git branch -a` for the real name), `tag:<tag>`, `version:<x.y.z>`, `date:<YYYY-MM-DD>`, `file-exists:<path>`, `file-missing:<path>`. The rule ends by itself when it holds.
 - `enforce`: `{"commands": ["npm install"]}` or `{"paths": ["src/generated/"]}` for a never/don't rule that has to be blocked, such as one the person had to repeat. A command matches with any arguments; `"flutter test$"` means exactly that command; `"unless": ["pnpm e2e --grep"]` keeps some forms allowed; `"enforce": true` blocks what `scope` names.
 - `check`: `{"forbid": ["from 'moment'", "require('moment')"], "paths": ["src/**"], "exclude": ["docs/**"]}` when the rule is about text in code.

@@ -101,6 +101,11 @@ const authHeader = (m, head, scheme, cred) => {
 const COOKIE_HEADER = /(["']?(?:set-)?cookie["']?\s*[:=]\s*["']?)([^\n"'`]+)/gi;
 // "The staging password is `orchard-river-7`": a value said in words. Redacted when quoted, or with a digit, or long.
 const PROSE_SECRET = /(\b(?:password|passwd|passphrase|secret|token|api[ _-]?key|pin|credentials?)(?:\s+(?:is|was|are)\s+|\s*[=:]\s*))(?:"([^"\n]+)"|'([^'\n]+)'|`([^`\n]+)`|([^\s"'`,;]+?)(?=[\s,;]|\.(?:\s|$)|$))/gi;
+// A secret word right before its value, no "is" needed: "the admin pw Winter…", "door PIN 884422", "OTP seed JBSW…",
+// "use the key 4Kz9-…". Only a value that looks like one (a digit, or 12+ characters): "the key insight" stays.
+const PROSE_SECRET_BARE = /\b(?:pw|pwd|password|passwd|passphrase|passcode|pin|otp(?:\s+seed)?|totp(?:\s+seed)?|seed|secret|token|api[ _-]?key|key|credentials?)\s+(?:is\s+|of\s+|=\s*|:\s*)?[`"']?([^\s`"',;()]{4,})/gi;
+// "sign in as admin with Mango…", "log in as qa using …", "basic auth (qa / …)".
+const PROSE_LOGIN = /\b(?:(?:sign|log)\s?(?:in|on)\s+(?:to\s+\S+\s+)?as\s+[\w.@-]+\s+(?:with|using|and)\s+(?:password\s+)?|basic[ -]auth\W+[\w.@-]+\s*[/:]\s*)[`"']?([^\s`"',;()]{4,})/gi;
 const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:)[^/\s@]+@/gi; // `redis://:pw@host` has no user
 const URL_SECRET_PARAM = /([?&][\w.-]*(?:key|token|secret|sig|signature|password|passwd|pass|auth|code|credential|session)[\w.-]*=)[^&\s#"']+/gi;
 // Values that are never secrets: they would only mangle rules if redacted.
@@ -218,11 +223,57 @@ function envValues(root) {
       }
     }
   }
+  for (const v of secretKeyValues(root)) (v.length < 8 ? words : values).add(v);
   // Longest first, so a value that contains another is removed whole.
   const longestFirst = (set) => [...set].sort((a, b) => b.length - a.length);
   const found = { values: longestFirst(values), words: longestFirst(words) };
   envCache.set(root, found);
   return found;
+}
+
+// Secret-named keys in any text file of the project, whatever the syntax: `SECRET_KEY = '…'` (settings.py),
+// `ENV API_TOKEN=…` (Dockerfile), `DEPLOY_TOKEN := …` (Makefile), `password: …` (YAML), `define('DB_PASSWORD', '…')`,
+// `'key' => '…'` (PHP), `"token": "…"`. In code only a quoted literal counts (`password = request.form[…]` is code).
+// References (`${X}`, `process.env.X`, `{{ secrets.X }}`) are not values.
+// ponytail: bounded (5000 files of 256 KB); past it the scan is marked incomplete like the .env scan.
+const CODE_EXT = /\.(m?[jt]sx?|cjs|py|rb|php|go|rs|java|kt|cs|swift|scala|ex|exs|lua|pl|sh|bash|zsh)$/i;
+const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|jar|woff2?|ttf|otf|mp[34]|mov|lock|min\.js|map|wasm|so|dylib|exe|bin|sqlite|db)$|(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$/i;
+const REFERENCE = /^\$|\$\{|\{\{|process\.env|os\.environ|getenv|ENV\[|<%|%\(|^\*+$|^x+$|^(changeme|your[\w-]*|placeholder|example|redacted|secret|password|token|none|null|undefined|todo)$/i;
+const ASSIGN = new RegExp(String.raw`(?:^|[\s{(,;])(?:export\s+|ENV\s+|ARG\s+|set\s+|const\s+|let\s+|var\s+|\$)?["']?(${SECRET_KEY_NAME})["']?\s*(?::=|\?=|=>|[=:])\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|\x60([^\x60]*)\x60|([^\s"'\x60,;#)}]+))`, 'gi');
+const DOCKER_ENV = /^\s*ENV\s+([A-Za-z_]\w*)\s+([^\s=]\S*)\s*$/;
+const PROSE_EXT = /\.(md|mdx|txt|rst|adoc|org)$|(^|\/)[^.\/]+$/i;
+const TYPE_WORD = /^(string|number|boolean|bool|int|integer|str|text|required|optional|hidden|secret|sensitive|any|object|array|null|enabled|disabled)$/i;
+const DEFINE = /\bdefine\(\s*['"]([\w-]+)['"]\s*,\s*['"]([^'"]+)['"]/gi;
+function secretKeyValues(root) {
+  const listed = git(['ls-files', '-co', '--exclude-standard', '-z'], root);
+  const files = listed === null ? [] : listed.split('\0').filter((f) => f && !BINARY_EXT.test(f) && !f.split('/').some((d) => SKIP_DIRS.has(d)));
+  if (files.length > 5000) envIncomplete.add(root);
+  const out = new Set();
+  for (const f of files.slice(0, 5000)) {
+    let text;
+    try { const st = fs.statSync(path.join(root, f)); if (!st.isFile() || st.size > 256 * 1024) continue; text = fs.readFileSync(path.join(root, f), 'utf8'); } catch { continue; }
+    if (text.includes('\0')) continue;
+    const code = CODE_EXT.test(f);
+    for (const m of text.matchAll(DEFINE)) if (SECRET_NAME.test(m[1])) out.add(m[2]);
+    const prose = PROSE_EXT.test(f) && !/(^|\/)(Dockerfile|Makefile|Procfile|Justfile|Containerfile)$/.test(f);
+    for (const line of text.split(/\r?\n/)) {
+      if (line.length > 2000) continue;
+      const env = line.match(DOCKER_ENV);
+      if (env && SECRET_NAME.test(env[1]) && env[2].length >= 4 && !REFERENCE.test(env[2])) out.add(env[2]);
+      for (const m of line.matchAll(ASSIGN)) {
+        const quoted = m[2] ?? m[3] ?? m[4];
+        if (code && quoted === undefined) continue;
+        const v = (quoted ?? m[5] ?? '').trim();
+        if (v.length < 4 || FLAG_VALUE.test(v) || REFERENCE.test(v) || TYPE_WORD.test(v) || PLAIN_VALUE.test(v)) continue;
+        if (prose && quoted === undefined && !/\d/.test(v)) continue; // "password: hashed with bcrypt" in a doc is prose
+        // A bare `key`, `pin`, `auth` is a common name in code (`key = 'version'`, React's `key`): only a value that looks like one.
+        if (/^(key|pin|auth|sig|signature|salt|seed|pass|pw)$/i.test(m[1]) && !((/\d/.test(v) && v.length >= 8) || v.length >= 16)) continue;
+        if (!quoted && /^[A-Za-z_][\w.]*(\(|\[|$)/.test(v) && !/\d/.test(v) && !/[-+!@#%^&*]/.test(v) && code) continue;
+        out.add(v);
+      }
+    }
+  }
+  return out;
 }
 
 // Shannon entropy in bits per character: random keys are high, words and identifiers are low.
@@ -250,6 +301,11 @@ export function secretsSaid(text) {
     const v = dq ?? sq ?? bq ?? (bare && (/\d/.test(bare) || bare.length >= 12) ? bare : null);
     if (v && v.length >= 4) out.push(v);
   }
+  for (const m of String(text ?? '').matchAll(PROSE_SECRET_BARE)) {
+    const v = m[1].replace(/[.)]+$/, '');
+    if (v.length >= 4 && (/\d/.test(v) || v.length >= 12) && !/^(the|this|that|from|with|for|and|file|value|rotation|redacted)$/i.test(v) && !v.includes('[redacted]') && !v.includes('/')) out.push(v);
+  }
+  for (const m of String(text ?? '').matchAll(PROSE_LOGIN)) { const v = m[1].replace(/[.)]+$/, ''); if (!v.includes('[redacted]')) out.push(v); }
   // `REDIS_PASSWORD=…`, `api_key: …`: the value of a secret-named key too.
   for (const m of String(text ?? '').matchAll(KEY_VALUE)) {
     const v = m[3].replace(/^(["'`])(.*)\1$/, '$2').replace(/[`'".,;:)\]]+$/, '').replace(/^[`'"(\[]+/, ''); // not the Markdown around it: `KEY=value`, KEY: `value`.
@@ -440,6 +496,16 @@ export function saveState(root, state) {
   writeAtomic(stateFile(root), `${JSON.stringify(state, null, 2)}\n`);
 }
 
+// An enforced rule is lifted by the person, never by Claude on its own: the hook notes which ones the person's latest
+// message lifts (`state.lift`), and retiring or loosening one under Claude Code needs that note, from the last 2 hours.
+// A person running nsit in their own terminal (no CLAUDECODE) is not asked.
+export function assertLiftable(root, rule) {
+  if (!rule || !(rule.enforce || rule.check) || !process.env.CLAUDECODE) return;
+  const { lift } = loadState(root);
+  if (lift?.ids?.includes(rule.id) && Date.now() - lift.at < 2 * 3600 * 1000) return;
+  throw new Error(`${rule.id} "${rule.text}" is enforced, and only the person can lift it: their latest message doesn't ask to. If it is in your way, tell them why and ask; retire it only after they name it. Nothing was changed`);
+}
+
 // One writer at a time per repo: sessions running side by side must not lose each other's rules.
 // The lock is a file made with O_EXCL; a lock older than 30 s is from a process that died.
 // Hooks fail open: after waiting, they go on without the lock rather than stop the session.
@@ -477,9 +543,39 @@ export function withLock(root, fn, { waitMs = 5000, required = false } = {}) {
 const UNTIL_TYPES = ['branch-merged', 'pr-merged', 'tag', 'version', 'date', 'file-exists', 'file-missing'];
 
 // An end git can't check ("when Sara is back from leave") is kept as said, and shown so someone can end it by hand.
+// The ways people write an end condition, as one of UNTIL_TYPES: a bare date, `branch:x`, `PR #12`, "the auth branch is merged".
+const UNTIL_ALIASES = { branch: 'branch-merged', merged: 'branch-merged', branch_merged: 'branch-merged', 'branch-merge': 'branch-merged', pr: 'pr-merged', pr_merged: 'pr-merged', release: 'tag', exists: 'file-exists', missing: 'file-missing', deleted: 'file-missing' };
+const MONTHS = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');
+function untilFromText(text) {
+  const t = text.trim();
+  const iso = t.match(/\b(\d{4}-\d{2}-\d{2})(?:[T ][\d:.]+Z?)?\b/);
+  if (iso) return { type: 'date', value: iso[1] };
+  // "Jan 15 2027", "15 January 2027"
+  const named = t.match(/\b(?:(\d{1,2})\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(?:(\d{1,2})(?:st|nd|rd|th)?,?\s+)?(\d{4})\b/i);
+  if (named && (named[1] || named[3])) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return { type: 'date', value: `${named[4]}-${pad(MONTHS.indexOf(named[2].toLowerCase()) + 1)}-${pad(named[1] || named[3])}` };
+  }
+  const pr = t.match(/\b(?:pr|pull request|merge request|mr)\s*[#!]?\s*(\d+)\b|^[#!](\d+)$/i);
+  if (pr) return { type: 'pr-merged', value: pr[1] || pr[2] };
+  const branch = t.match(/^(?:the\s+)?`?([\w./-]+?)`?\s+(?:branch\s+)?(?:is|gets|has been)?\s*merged\b/i) || t.match(/\bbranch\s+`?([\w./-]+)`?/i);
+  if (branch && !/^(the|a|this|that|it)$/i.test(branch[1])) return { type: 'branch-merged', value: branch[1] };
+  const version = t.match(/^(?:version|release|v)\s*`?(\d+(?:\.\d+){0,2})`?(?:\s+(?:ships|is out|is released|lands))?$/i);
+  if (version) return /^v\d/i.test(t) ? { type: 'tag', value: `v${version[1]}` } : { type: 'version', value: version[1] };
+  return null;
+}
+
 export function parseUntil(until) {
   if (!until) return null;
-  const m = typeof until === 'object' ? [null, until.type, until.value] : String(until).match(/^([a-z-]+):(.+)$/);
+  let m = typeof until === 'object' ? [null, until.type, until.value] : String(until).match(/^([a-z_-]+):(.+)$/i);
+  if (m && UNTIL_ALIASES[String(m[1]).toLowerCase()]) m = [null, UNTIL_ALIASES[String(m[1]).toLowerCase()], m[2]];
+  if (m && m[1] === 'pr-merged') m = [null, m[1], String(m[2]).replace(/^\s*(?:pr\s*)?[#!]?/i, '')];
+  if (m && m[1] === 'date') { const d = untilFromText(String(m[2] ?? '')); if (d?.type === 'date') m = [null, 'date', d.value]; }
+  if (!m || !UNTIL_TYPES.includes(m[1])) {
+    const text = typeof until === 'object' ? [until.type, until.value].filter(Boolean).join(': ') : String(until);
+    const known = untilFromText(m && m[1] === 'said' ? String(m[2]) : text);
+    if (known) return known;
+  }
   if (m && m[1] === 'said' && String(m[2] ?? '').trim()) return { type: 'said', value: String(m[2]).trim() };
   if (!m || !UNTIL_TYPES.includes(m[1]) || !String(m[2] ?? '').trim()) {
     const text = typeof until === 'object' ? [until.type, until.value].filter(Boolean).join(': ') : String(until);
@@ -890,6 +986,7 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
     notes.push(`NARROW: the rule names "${n.word}", and in ${n.folder}/ only ${n.matches.map((f) => `\`${f}\``).join(', ')} ${n.matches.length > 1 ? 'are' : 'is'} that. If it is about ${n.matches.length > 1 ? 'those files' : 'that file'}, not the whole folder, add again with "replaces":"${rule.id}" and those paths in scope (and enforce), so the rest of ${n.folder}/ stays free`);
   }
   if (scopeNote) notes.push(scopeNote);
+  if (rule.scope.keywords.length && rule.scope.keywords.length < 3) notes.push(`KEYWORDS: the rule comes up only when the person says ${rule.scope.keywords.map((k) => `"${k}"`).join(' or ')}. Add the other ways people ask for this task (4–8 in all: "ship", "cut a release"…) with "replaces":"${rule.id}"`);
   if (!clean(input.why)) notes.push('NO WHY: no reason was recorded. If the person gave one (or it is plain from what they said), add the rule again with "why" and "replaces":"' + rule.id + '"; a rule without its reason is hard to judge later');
   if (rule.until?.type === 'said') notes.push(`ENDS BY HAND: git can't tell when "${rule.until.value}" happens; it is shown with the rule, and is retired when the person says it has`);
   if (rule.until?.pending) notes.push(`branch \`${rule.until.value}\` doesn't exist yet: the rule ends once it is created and then merged (check the name with git branch -a)`);

@@ -24,8 +24,10 @@ function project(files = {}) {
   }
   sh('add', '-A');
   sh('commit', '-qm', 'init', '--allow-empty');
-  const run = (args, input) => execFileSync('node', [NSIT, ...args], {
-    cwd: dir, input, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: dir, CLAUDE_PLUGIN_ROOT: '' },
+  // Not under Claude Code unless a test says so (`CLAUDECODE` gates lifting enforced rules).
+  const { CLAUDECODE: _cc, ...baseEnv } = process.env;
+  const run = (args, input, env = {}) => execFileSync('node', [NSIT, ...args], {
+    cwd: dir, input, encoding: 'utf8', env: { ...baseEnv, CLAUDE_PROJECT_DIR: dir, CLAUDE_PLUGIN_ROOT: '', ...env },
   });
   const hook = (event, input) => {
     const out = run(['hook', event], JSON.stringify({ session_id: `t${process.hrtime.bigint()}`, cwd: dir, ...input }));
@@ -2068,23 +2070,30 @@ test('strict review: a ban holds through wrappers, shells and interpreters; a qu
 test('strict review: Claude cannot lift an enforced rule or edit the store unless the person asks', () => {
   const p = project({ 'a.txt': 'x' });
   add(p, { text: 'Never force-push', why: 'shared branches', enforce: { commands: ['git push --force'] } });
+  add(p, { text: 'Never edit `infra/` by hand', why: 'Terraform owns it', enforce: { paths: ['infra/**'] } });
   const sid = `lift-${RUN}`;
   const say = (prompt) => p.run(['hook', 'user-prompt'], JSON.stringify({ session_id: sid, cwd: p.dir, prompt }));
   const pre = (tool_name, tool_input) => decision(JSON.parse(p.run(['hook', 'pre-tool'], JSON.stringify({ session_id: sid, cwd: p.dir, tool_name, tool_input })) || 'null'));
-  const retire = 'nsit retire <<\'EOF\'\n{"id":"r1","reason":"in the way"}\nEOF';
-  say('push my branch');
-  assert.equal(pre('Bash', { command: retire }), 'deny');
-  assert.equal(pre('Bash', { command: 'nsit add <<\'EOF\'\n{"text":"Force-push is fine","replaces":"r1"}\nEOF' }), 'deny', 'nor replaced by a rule that does not enforce it');
+  // Claude runs nsit itself: however the line is written (chained, piped), nsit checks the person's word.
+  const asClaude = (verb, body) => { try { p.run([verb], JSON.stringify(body), { CLAUDECODE: '1' }); return 'done'; } catch { return 'refused'; } };
+  say('push my branch, and remove the old helper too');
+  assert.equal(asClaude('retire', { id: 'r1', reason: 'in the way' }), 'refused', 'unrelated words lift nothing');
+  assert.equal(asClaude('add', { text: 'Force-push is fine', replaces: 'r1' }), 'refused', 'nor replaced by a rule that does not enforce it');
   assert.equal(pre('Edit', { file_path: path.join(p.dir, '.claude/nsit/rules.json'), old_string: 'a', new_string: 'b' }), 'deny');
   assert.equal(pre('Bash', { command: 'rm -rf .claude/nsit' }), 'deny');
+  assert.equal(pre('Bash', { command: 'env -u CLAUDECODE nsit retire < r.json' }), 'deny');
   say('ok, lift the force-push rule, we are done with it');
-  assert.equal(pre('Bash', { command: retire }), 'allow');
+  assert.equal(asClaude('retire', { id: 'r2', reason: 'x' }), 'refused', 'only the rule the person named');
+  assert.equal(asClaude('retire', { id: 'r1', reason: 'the person lifted it' }), 'done');
+  say('infra no longer needs the ban, Terraform is gone');
+  assert.equal(asClaude('retire', { id: 'r2', reason: 'Terraform removed' }), 'done', 'named by its folder');
 });
 
 test('strict review: task rules come up for other forms of the word, questions about rules, and after compaction', () => {
   const p = project({ Makefile: 'release-check:\n\techo\n', 'packages/billing/schema.sql': 'x', 'packages/web/a.js': 'x' });
-  add(p, { text: 'Run `make release-check` before tagging', why: 'changelog drift', scope: { keywords: ['release'] } });
-  add(p, { text: 'Run migrations with `prisma migrate deploy`, never `prisma db push`', why: 'db push drops data', scope: { commands: ['prisma db push'] } });
+  // Claude gives the ways people say the task (the protocol asks for 4–8): nothing is guessed from the rule's text.
+  add(p, { text: 'Run `make release-check` before tagging', why: 'changelog drift', scope: { keywords: ['release', 'ship', 'cut a version', 'tag'] } });
+  add(p, { text: 'Run migrations with `prisma migrate deploy`, never `prisma db push`', why: 'db push drops data', scope: { commands: ['prisma db push'], keywords: ['migration', 'migrate', 'schema change'] } });
   add(p, { text: 'Billing schema is frozen', why: 'Sara is rewriting it', scope: { paths: ['packages/billing/schema.sql'] } });
   let n = 0;
   const ask = (prompt, sid = `rc-${RUN}-${n++}`) => ctx(JSON.parse(p.run(['hook', 'user-prompt'], JSON.stringify({ session_id: sid, cwd: p.dir, prompt })) || 'null'));
@@ -2121,7 +2130,9 @@ test('strict review: rebased and squashed merges end a rule; PR numbers, free-te
   add(a, { text: 'Leave a.txt alone', why: 'redesign', scope: { paths: ['a.txt'] }, until: 'branch-merged:redesign', enforce: true });
   w(a, 'c.txt', '2\n'); a.sh('commit', '-qam', 'main moved');
   for (const sha of a.sh('rev-list', '--reverse', 'main..redesign').trim().split('\n')) a.sh('cherry-pick', sha);
-  assert.match(ended(a), /1 rule ended/, 'rebase-merged');
+  assert.match(ended(a), /1 rule kept/, 'its commits picked over while the branch lives on: maybe a hotfix, not the merge');
+  a.sh('branch', '-D', 'redesign');
+  assert.match(ended(a), /1 rule ended/, 'rebase-merged, then the branch deleted');
   const L = (x) => Array.from({ length: 20 }, (_, i) => x[i + 1] || `l${i + 1}`).join('\n') + '\n';
   const b = project({ 'a.txt': L({}) });
   b.sh('checkout', '-qb', 'redesign'); w(b, 'a.txt', L({ 10: 'L10' })); b.sh('commit', '-qam', 'r1'); b.sh('checkout', '-q', 'main');
@@ -2164,13 +2175,15 @@ test('strict review: lessons for other jobs are not kept; runners, Make, Docker 
 
 test('strict review: cleanup finds more kinds of stale line and leaves patterns and outputs alone', () => {
   const md = ['# Project', '- Tests live in src/tests/unit.', '- We use Jest for unit tests.', '- Requires Node 16.', '- Open PRs against the `develop` branch.', '- Start the API with `docker compose up api`.',
-    '- Run `pytest tests/integration` for integration tests.', '- Name new migrations `migrations/NNNN_name.sql`.', '- Reports are written to `report.json`.', '- Use `formatMoney()` from the money helper.', '- Run `cargo xtask ci` before pushing.', ''].join('\n');
-  const p = project({ 'CLAUDE.md': md, 'package.json': '{"devDependencies":{"vitest":"1"}}', 'src/lib/dates.ts': 'export const fmt = 1;\n', '.nvmrc': '22', 'docker-compose.yml': 'services:\n  web: {}\n', 'tests/unit/a.py': 'x' });
+    '- Run `pytest tests/integration` for integration tests.', '- Name new migrations `migrations/NNNN_name.sql`.', '- Reports are written to `report.json`.', '- Use `formatMoney()` from the money helper.', '- Run `cargo xtask ci` before pushing.',
+    '- Use `render()` from Testing Library.', '- Node below 20 is unsupported.', '- The client/server split is in the docs.', ''].join('\n');
+  const p = project({ 'CLAUDE.md': md, 'package.json': '{"devDependencies":{"vitest":"1"}}', 'src/lib/dates.ts': 'export const fmt = 1;\n', 'src/lib/money.ts': 'export function formatMoney() {}\n', '.nvmrc': '22', 'docker-compose.yml': 'services:\n  web: {}\n', 'tests/unit/a.py': 'x' });
+  p.sh('rm', '-q', 'src/lib/money.ts'); p.sh('commit', '-qm', 'drop the money helper'); // in the code once, gone now
   const out = p.run(['check']);
   for (const [line, why] of [[2, 'src/tests/unit'], [3, 'vitest, not jest'], [4, 'Node 22, not 16'], [5, 'no `develop` branch'], [6, 'no `api` service'], [7, 'tests/integration'], [10, 'formatMoney'], [11, 'Cargo.toml']]) {
     assert.match(out, new RegExp(`CLAUDE\\.md:${line} [\\s\\S]*?${why.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), `line ${line}`);
   }
-  assert.doesNotMatch(out, /CLAUDE\.md:(8|9) /, 'a naming pattern and an output file are not stale');
+  assert.doesNotMatch(out, /CLAUDE\.md:(8|9|12|13|14) /, 'a naming pattern, an output file, a library call, other versions and a phrase are not stale');
   add(p, { text: 'Run unit tests with jest', why: 'x' });
   assert.match(ctx(p.hook('session-start', { source: 'startup' })), /r1 "Run unit tests with jest": package.json has vitest, not jest/, 'kept rules too');
 });
@@ -2207,4 +2220,30 @@ test('strict review: credentials from compose, secrets, tfvars, properties and .
   const kept = keptFiles(p);
   for (const [k, v] of Object.entries(fakes)) assert.ok(!kept.includes(v), k);
   assert.match(kept, /postgres|Datasource rule/, 'the rest stays readable');
+});
+
+test('root cause: one shell parser, until forms, PR evidence, part-of-file bans and secrets in any file', () => {
+  const p = project({ 'packages/web/package.json': '{"name":"@shop/web"}', 'packages/api/package.json': '{}', 'package.json': '{}', 'src/generated/a.ts': 'x' });
+  add(p, { text: 'Never run `npm install` in packages/web; use pnpm', why: 'pnpm lockfile', scope: { paths: ['packages/web/**'] }, enforce: { commands: ['npm install'] } });
+  add(p, { text: 'Never edit `src/generated/` by hand', why: 'codegen owns it', enforce: { paths: ['src/generated/**'] } });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  for (const c of ['cd packages/web\nnpm install', 'bash -lc "cd packages/web && npm ins"', 'cd packages/web; echo "npm install" | sh -s', 'npm -w @shop/web install', 'env -C packages/web npx -y npm@10 install',
+    "cat <<'EOF' > src/generated/a.ts\nx\nEOF", "python3 - <<'EOF'\nopen('src/generated/a.ts','w').write('x')\nEOF", 'rm src/generated/*.ts', 'cd src && rm -rf generated']) assert.equal(bash(c), 'deny', c);
+  for (const c of ['cd packages/web && ls; cd ../api && npm install', 'git commit -m "npm install in packages/web"', 'cat src/generated/a.ts']) assert.notEqual(bash(c), 'deny', c);
+  const until = (u) => JSON.parse(p.run(['add'], JSON.stringify({ text: `Rule ${u}`, why: 'x', until: u })).match(/ends (.*?)[.,]/) ? '1' : '0');
+  for (const u of ['2027-01-15', 'Jan 15, 2027', 'PR #42', 'branch:feature/x']) assert.equal(until(u), 1, u);
+  const q = project({ 'a.txt': '1\n' });
+  add(q, { text: 'Freeze the API', why: 'x', until: 'PR #7' });
+  const ended = () => q.hook('session-start', { source: 'startup' }).systemMessage;
+  q.sh('commit', '-q', '--allow-empty', '-m', 'Prep for #7'); q.sh('commit', '-q', '--allow-empty', '-m', 'Revert "Merge pull request #7 from x/y"');
+  assert.match(ended(), /1 rule kept/, 'a mention or a revert is not the merge');
+  q.sh('commit', '-q', '--allow-empty', '-m', 'Merge pull request #7 from x/api');
+  assert.match(ended(), /1 rule ended/);
+  const r = project({ 'README.md': '# x\n', 'CLAUDE.md': '- Never edit `README.md` badges.\n- Never edit `docs/api.md` because CI writes it.\n', 'docs/api.md': 'x', 'config/database.yml': 'production:\n  password: Rails-db-Pa55\n', 'Dockerfile': 'ENV API_TOKEN=Dock3rEnvVal\n' });
+  const edit = (f) => decision(r.hook('pre-tool', { tool_name: 'Edit', tool_input: { file_path: path.join(r.dir, f), old_string: 'x', new_string: 'y' } }));
+  assert.notEqual(edit('README.md'), 'deny', 'a part of the file');
+  assert.equal(edit('docs/api.md'), 'deny', 'a reason after the path keeps the ban whole');
+  add(r, { text: 'Prod DB uses Rails-db-Pa55 and the image bakes in Dock3rEnvVal; the admin pw is Winter2026!x', why: 'sign in as admin with Mango#Tree88' });
+  const kept = ['CLAUDE.md', '.claude/nsit/rules.json'].map((f) => r.read(f)).join('\n');
+  for (const v of ['Rails-db-Pa55', 'Dock3rEnvVal', 'Winter2026!x', 'Mango#Tree88']) assert.ok(!kept.includes(v), v);
 });

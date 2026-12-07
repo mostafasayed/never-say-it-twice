@@ -2388,3 +2388,14 @@ test('round 7: the person retires a rule from a real terminal; more runners and 
   try { out = execFileSync('script', argv, { cwd: p.dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { if (e.code === 'ENOENT') return t.skip('no `script` here'); throw e; }
   assert.match(out, /retired r1/, 'the person can retire an enforced rule in their own terminal');
 });
+
+test('round 8: tool, version and lockfile claims are checked against every manifest, not only package.json', () => {
+  const p = project({
+    'CLAUDE.md': '# P\n- HTTP handlers use echo.\n- Tests use minitest.\n- We build with Go 1.20.\n- Install with `poetry install`.\n- Run `make test` first.\n- Local Postgres is version 14.\n- Mail goes out through `send_invoice()` in `app/mail.py`.\n- We use gin for HTTP.\n- Never add a `build.rs`.\n- Tests need Postgres 16.\n',
+    'go.mod': 'module x\n\ngo 1.22\n\nrequire github.com/gin-gonic/gin v1.9.0\n', 'Gemfile': "gem 'rspec'\n", 'uv.lock': '', 'pyproject.toml': '[project]\nname="x"\n',
+    'docker-compose.yml': 'services:\n  db:\n    image: postgres:16\n', 'app/mail.py': 'def send_receipt(): pass\n', 'main.go': 'package main\n',
+  });
+  const out = p.run(['check']);
+  for (const n of [2, 3, 4, 5, 6, 7, 8]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
+  for (const n of [9, 10, 11]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right`);
+});

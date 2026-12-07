@@ -116,7 +116,7 @@ eval/live.mjs                 live evaluation in real Claude Code sessions (not 
 
 ```bash
 ./try-plugin ~/some-project      # Claude in that project with only this plugin
-node --test test/*.test.mjs      # 182 tests: each job, each extension, secrets, robustness, and every review finding
+node --test test/*.test.mjs      # 183 tests: each job, each extension, secrets, robustness, and every review finding
 ```
 
 The tests build throwaway git projects and drive the hooks the way Claude Code does. During the build I also ran real headless sessions on a small demo shop, loaded like `try-plugin`. They covered:
@@ -164,7 +164,7 @@ Last full run, on the final plugin code (commit a8c8326, sonnet, 76 sessions): *
 - Detecting decisions in a prompt uses a word list; Claude makes the call on whether something is worth keeping. The live evaluation covers three phrasings of one agreement, not every way people talk.
 - Written never-rules are read with a simple pattern: a negation and a backticked command, flag or path in the same clause.
 - Same/opposite rules are found from what each line is for and against (backticked names, common tools, the project's dependencies), not from full meaning; Claude settles each one.
-- Stale checks cover paths, package scripts, make targets, just recipes, the package manager, Node, Python and Go pins, a few swapped tools and databases, the port the code listens on, branches, compose services, import aliases, and function, class and setting names (found with `git grep`), not what a file's code means.
+- Stale checks cover paths, package scripts, make targets, just recipes, the package manager and Python lockfile, Node, Python, Go and Rust pins, a few swapped tools (against every manifest: package.json, Cargo.toml, pyproject.toml, requirements, Gemfile, go.mod), the database and its version in the compose file, the port the code listens on, branches, compose services, import aliases, and function, class and setting names (found with `git grep`), not what a file's code means.
 - Usage can only be counted for scoped rules: project-wide rules are always in CLAUDE.md, so they are never offered for retirement.
 - Checks are plain text (`forbid`), not regular expressions or code, so a rule's check can never run anything.
 - Files a shell command writes, and the commands it runs, are read from common forms (`rm`, `mv`, `cp`, `sed -i`, `tee`, `>`, formatters, codemods, patches, one-line scripts, shell variables, `xargs`, `$(…)`, `<(…)`); package scripts, Make targets, just recipes and `sh` scripts are followed two levels. A program that writes files itself (`python3 scripts/regen.py`, `node build.js`) is not followed.

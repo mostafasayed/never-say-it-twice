@@ -819,13 +819,22 @@ const AGAINST = /\b(never|not|don'?t|do not|no|avoid|stop|instead of|rather than
 const QUALIFIER = /\b(unless|without|except|only if|only when|before|after|until|in|when|while|during|on|inside|outside|against|if)\b/i;
 const DIRECTIVE = /\b(use|using|prefer|always|never|don'?t|do not|avoid|only|must|should|stop|instead|run|install|keep|write)\b/i;
 
+// The project's dependencies by name, from every manifest it has: package.json, Cargo.toml, pyproject.toml (and the
+// `[tool.x]` it configures), requirements*.txt, Gemfile, go.mod.
 export function projectWords(root) {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-    return new Set(Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).map((d) => d.toLowerCase()));
-  } catch {
-    return new Set();
-  }
+  const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
+  const out = new Set();
+  try { const pkg = JSON.parse(read('package.json') || '{}'); for (const d of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })) out.add(d.toLowerCase()); } catch { /* not JSON */ }
+  const cargo = read('Cargo.toml');
+  for (const block of cargo.split(/^\[/m).filter((b) => /^(workspace\.)?(dev-|build-)?dependencies\]/.test(b))) for (const m of block.matchAll(/^([\w-]+)\s*=/gm)) out.add(m[1].toLowerCase());
+  const py = read('pyproject.toml');
+  for (const m of py.matchAll(/["']([A-Za-z][\w.-]*)(?:\[[^\]]*\])?\s*(?:[<>=!~;].*?)?["']/g)) out.add(m[1].toLowerCase());
+  for (const m of py.matchAll(/^\[tool\.([\w-]+)/gm)) out.add(m[1].toLowerCase());
+  for (const m of py.matchAll(/^([\w-]+)\s*=\s*["'{^~\d]/gm)) if (/^\[tool\.poetry\.(dev-)?dependencies\]/m.test(py)) out.add(m[1].toLowerCase());
+  for (const f of ['requirements.txt', 'requirements-dev.txt']) for (const m of read(f).matchAll(/^([A-Za-z][\w.-]*)/gm)) out.add(m[1].toLowerCase());
+  for (const m of read('Gemfile').matchAll(/^\s*gem\s+["']([\w-]+)/gm)) out.add(m[1].toLowerCase());
+  for (const m of read('go.mod').matchAll(/^\s*(?:require\s+)?([\w.-]+\/[\w./-]+)\s+v\d/gm)) out.add(m[1].split('/').pop().toLowerCase());
+  return out;
 }
 
 // `Use pnpm, not npm` -> pnpm: +1, npm: -1. Only for directive lines ("use", "never", "only"…): a line

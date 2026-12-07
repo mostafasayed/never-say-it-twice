@@ -266,7 +266,7 @@ function packageDirsNamed(root, line) {
     .filter((t) => !t.startsWith('.') && fs.existsSync(path.join(root, t, 'package.json')));
 }
 
-const MANIFEST_OF = { just: /^\.?[jJ]ustfile$/, tox: /^tox\.(ini|toml)$/, cargo: /^Cargo\.toml$/, go: /^go\.mod$/, poetry: /^pyproject\.toml$/, bundle: /^Gemfile$/, composer: /^composer\.json$/, mvn: /^pom\.xml$/, gradle: /^build\.gradle(\.kts)?$/ };
+const MANIFEST_OF = { make: /^(GNUmakefile|[Mm]akefile)$/, just: /^\.?[jJ]ustfile$/, tox: /^tox\.(ini|toml)$/, cargo: /^Cargo\.toml$/, go: /^go\.mod$/, poetry: /^pyproject\.toml$/, bundle: /^Gemfile$/, composer: /^composer\.json$/, mvn: /^pom\.xml$/, gradle: /^build\.gradle(\.kts)?$/ };
 const CODE_FILE = /\.(m?[jt]sx?|cjs|py|rb|go|rs|java|kt|php|cs|swift|dart|vue|svelte)$/;
 function composeServices(root) {
   const file = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'].find((f) => fs.existsSync(path.join(root, f)));
@@ -288,7 +288,8 @@ function branchList(root) {
 
 // Plain-text claims a line makes about the setup: "Requires Node 16" when .nvmrc says 22, "We use Jest" when
 // package.json has vitest and no jest.
-const ALTERNATIVES = [['redux', 'zustand', 'mobx', 'jotai', 'recoil', 'pinia', 'vuex'], ['axios', 'ky', 'got', 'superagent', 'undici'], ['jest', 'vitest', 'mocha', 'ava', 'jasmine'], ['webpack', 'vite', 'rollup', 'parcel', 'esbuild', 'rspack'], ['eslint', 'biome', 'oxlint'], ['prettier', 'biome', 'dprint'], ['moment', 'dayjs', 'date-fns', 'luxon'], ['express', 'fastify', 'koa', 'hono']];
+const ALTERNATIVES = [['diesel', 'sqlx', 'sea-orm'], ['insta', 'expect-test'], ['actix-web', 'axum', 'rocket', 'warp'], ['black', 'ruff', 'yapf', 'autopep8'],
+  ['rq', 'celery', 'dramatiq', 'huey'], ['flask', 'django', 'fastapi'], ['rspec', 'minitest'], ['gin', 'echo', 'fiber', 'chi'], ['redux', 'zustand', 'mobx', 'jotai', 'recoil', 'pinia', 'vuex'], ['axios', 'ky', 'got', 'superagent', 'undici'], ['jest', 'vitest', 'mocha', 'ava', 'jasmine'], ['webpack', 'vite', 'rollup', 'parcel', 'esbuild', 'rspack'], ['eslint', 'biome', 'oxlint'], ['prettier', 'biome', 'dprint'], ['moment', 'dayjs', 'date-fns', 'luxon'], ['express', 'fastify', 'koa', 'hono']];
 // The version a line names against the project's pin: Python (`.python-version`, `requires-python`), Go (`go.mod`).
 const NOT_A_PIN = /\b(at least|or (newer|later|above|higher)|>=?|below|under|older|newer|before|after|above|prior|than|from|upgrad\w*|downgrad\w*|migrat\w*|deprecat\w*|unsupported|no longer|drop(ped)?)\b/i;
 const DATABASES = { postgres: /postgres|postgis|timescale/, mysql: /mysql/, mariadb: /mariadb/, mongodb: /mongo/, redis: /redis/ };
@@ -304,13 +305,20 @@ export function lineStale(root, line, ctx) {
   const port = line.match(/\bport\s+(\d{2,5})\b/i);
   const listens = port && (git(['grep', '-h', '-o', '-E', 'listen\\(\\s*[0-9]{2,5}', '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root) || '').match(/\d{2,5}/g);
   if (listens?.length && !listens.includes(port[1]) && !/\b(not|never|instead|default)\b/i.test(line)) return `the code listens on ${[...new Set(listens)].join(', ')}, not ${port[1]}`;
-  // "The database is Postgres 14" when the compose file runs mysql.
+  // "We build with Rust 1.70" against rust-toolchain.toml or Cargo's rust-version.
+  const rust = line.match(/\brust\s+(1\.\d+)(?!\.?\d)/i);
+  const rustPin = rust && (read('rust-toolchain.toml').match(/channel\s*=\s*["'](1\.\d+)/)?.[1] || read('rust-toolchain').trim().match(/^(1\.\d+)/)?.[1] || read('Cargo.toml').match(/rust-version\s*=\s*["'](1\.\d+)/)?.[1]);
+  if (rustPin && rustPin !== rust[1] && !NOT_A_PIN.test(line)) return `the project pins Rust ${rustPin}, not ${rust[1]}`;
+  // "The database is Postgres 14" when the compose file runs mysql, or postgres:16.
   const db = Object.keys(DATABASES).find((d) => new RegExp(`\\b${d === 'postgres' ? 'postgres(ql)?' : d}\\b`, 'i').test(line));
-  const images = db && [...read(['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'].find((f) => read(f)) || '').matchAll(/^\s*image:\s*["']?([\w./-]+)/gm)].map((m) => m[1]);
+  const images = db && [...read(['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'].find((f) => read(f)) || '').matchAll(/^\s*image:\s*["']?([\w./:-]+)/gm)].map((m) => m[1]);
   if (db && db !== 'redis' && images?.length && !images.some((i) => DATABASES[db].test(i)) && !FORBIDS.test(line)) {
     const other = Object.keys(DATABASES).find((d) => d !== 'redis' && images.some((i) => DATABASES[d].test(i)));
     if (other) return `the compose file runs ${other}, not ${db}`;
   }
+  const dbVersion = db && line.match(new RegExp(`\\b${db === 'postgres' ? 'postgres(?:ql)?' : db}\\b\\D{0,15}?(\\d{1,2})(?:\\.\\d+)?\\b`, 'i'));
+  const tag = dbVersion && images?.map((i) => i.match(/^[\w./-]*?([a-z]+):(\d{1,2})/)).find((m) => m && DATABASES[db].test(m[1]));
+  if (tag && tag[2] !== dbVersion[1] && !NOT_A_PIN.test(line)) return `the compose file runs ${db} ${tag[2]}, not ${dbVersion[1]}`;
   // "See CONTRIBUTING.md": a top-level doc named without backticks that the repo doesn't have.
   for (const m of line.replace(/`[^`]*`/g, ' ').matchAll(/\b([A-Z][A-Z_]{3,}\.md)\b/g)) {
     if (ctx.files?.length && !ctx.files.some((f) => path.basename(f) === m[1]) && !/\b(writ\w*|creat\w*|add|will|new)\b/i.test(line)) return `there is no ${m[1]} in the repo`;
@@ -369,7 +377,11 @@ export function staleReason(root, token, fileDir, ctx) {
   const words = token.split(/\s+/);
   // `cargo xtask ci` in a repo with no Cargo.toml: the tool has nothing to work on.
   const manifest = MANIFEST_OF[words[0]];
-  if (manifest && words.length > 1 && ctx.files && !ctx.files.some((f) => manifest.test(path.basename(f)))) return `there is no ${({ just: 'justfile', tox: 'tox.ini' })[words[0]] || manifest.source.replace(/\\|\^|\$/g, '').split('|')[0]} in the repo for \`${words[0]}\``;
+  // `poetry install` in a project locked with uv: the other tool's lockfile is the one kept.
+  const PY_LOCKS = { uv: 'uv.lock', poetry: 'poetry.lock', pipenv: 'Pipfile.lock', pdm: 'pdm.lock' };
+  const lockedWith = ctx.files && Object.keys(PY_LOCKS).filter((t) => ctx.files.includes(PY_LOCKS[t]));
+  if (PY_LOCKS[words[0]] && lockedWith?.length === 1 && lockedWith[0] !== words[0] && !FORBIDS.test(ctx.line || '')) return `the project is locked with ${lockedWith[0]} (${PY_LOCKS[lockedWith[0]]}), not ${words[0]}`;
+  if (manifest && words.length > 1 && ctx.files && !ctx.files.some((f) => manifest.test(path.basename(f)))) return `there is no ${({ make: 'Makefile', just: 'justfile', tox: 'tox.ini' })[words[0]] || manifest.source.replace(/\\|\^|\$/g, '').split('|')[0]} in the repo for \`${words[0]}\``;
   // `docker compose up api` when the compose file has no `api` service.
   const compose = token.match(/^docker[ -]compose\s+(?:up|run|start|restart|logs|exec|build)\s+(?:-\S+\s+)*([\w.-]+)/);
   const services = compose && composeServices(root);
@@ -406,6 +418,9 @@ export function staleReason(root, token, fileDir, ctx) {
     !/\b(add|create|introduc\w*|will|new|planned|e\.g\.|for example|such as|like)\b/i.test(ctx.line || '')) return `\`${token}\` isn't in the code`;
   // `formatMoney()` that no code defines or calls any more.
   const fn = token.match(/^([A-Za-z_$][\w$]*)\(\)$/);
+  // "… by `send_invoice()` in `shop/orders/tasks.py`": the file the line names, which doesn't have it.
+  const home = fn && backticked(ctx.line || '').find((t) => t !== token && /\.\w+$/.test(t) && fs.existsSync(path.join(root, t)));
+  if (home && !fs.readFileSync(path.join(root, home), 'utf8').includes(fn[1])) return `\`${home}\` has no \`${fn[1]}\``;
   // Only a name the code once had (git history): "use `render()` from Testing Library" names a library call, not one removed.
   if (fn && fn[1].length >= 4 && ctx.files?.some((f) => CODE_FILE.test(f)) && git(['grep', '-q', '-w', '-F', fn[1], '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root) === null &&
     git(['log', '-S', fn[1], '--format=%h', '-n', '1', '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root)) {
@@ -415,6 +430,8 @@ export function staleReason(root, token, fileDir, ctx) {
     // `migrations/NNNN_name.sql` is a pattern to follow, and "reports are written to `report.json`" names an output.
     if (/(^|[\/_.-])(N{3,}|X{3,}|YYYY|<[^>]*>|\{[^}]*\})(?=[\/_.-]|$)|(^|[\/_-])(name|example|your[\w-]*)\.\w+$/.test(token)) return null;
     if (/\b(writ(es|ten|ing)|generat\w*|outputs?|creat(e|es|ed)|produc\w*|emit\w*|saved?|will be|placeholder|e\.g\.|for example|such as)\b/i.test(ctx.line || '')) return null;
+    // "Never add a `build.rs`": a file the line forbids making, not one it points at.
+    if (FORBIDS.test(ctx.line || '') && /\b(add|create|introduce|make|commit)\b/i.test(ctx.line || '')) return null;
     // "Copy `x.dist` to `x`": the copy is made by following the line.
     if (new RegExp(`\\b(copy|cp|rename|move|mv)\\b.*\\bto\\s+\x60${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\x60`, 'i').test(ctx.line || '')) return null;
     const clean = token.replace(/^\.\//, '').replace(/\/$/, '').replace(/:\d+$/, '');

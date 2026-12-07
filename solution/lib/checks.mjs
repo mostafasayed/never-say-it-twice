@@ -266,7 +266,7 @@ function packageDirsNamed(root, line) {
     .filter((t) => !t.startsWith('.') && fs.existsSync(path.join(root, t, 'package.json')));
 }
 
-const MANIFEST_OF = { cargo: /^Cargo\.toml$/, go: /^go\.mod$/, poetry: /^pyproject\.toml$/, bundle: /^Gemfile$/, composer: /^composer\.json$/, mvn: /^pom\.xml$/, gradle: /^build\.gradle(\.kts)?$/ };
+const MANIFEST_OF = { just: /^\.?[jJ]ustfile$/, tox: /^tox\.(ini|toml)$/, cargo: /^Cargo\.toml$/, go: /^go\.mod$/, poetry: /^pyproject\.toml$/, bundle: /^Gemfile$/, composer: /^composer\.json$/, mvn: /^pom\.xml$/, gradle: /^build\.gradle(\.kts)?$/ };
 const CODE_FILE = /\.(m?[jt]sx?|cjs|py|rb|go|rs|java|kt|php|cs|swift|dart|vue|svelte)$/;
 function composeServices(root) {
   const file = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'].find((f) => fs.existsSync(path.join(root, f)));
@@ -288,12 +288,37 @@ function branchList(root) {
 
 // Plain-text claims a line makes about the setup: "Requires Node 16" when .nvmrc says 22, "We use Jest" when
 // package.json has vitest and no jest.
-const ALTERNATIVES = [['jest', 'vitest', 'mocha', 'ava', 'jasmine'], ['webpack', 'vite', 'rollup', 'parcel', 'esbuild', 'rspack'], ['eslint', 'biome', 'oxlint'], ['prettier', 'biome', 'dprint'], ['moment', 'dayjs', 'date-fns', 'luxon'], ['express', 'fastify', 'koa', 'hono']];
+const ALTERNATIVES = [['redux', 'zustand', 'mobx', 'jotai', 'recoil', 'pinia', 'vuex'], ['axios', 'ky', 'got', 'superagent', 'undici'], ['jest', 'vitest', 'mocha', 'ava', 'jasmine'], ['webpack', 'vite', 'rollup', 'parcel', 'esbuild', 'rspack'], ['eslint', 'biome', 'oxlint'], ['prettier', 'biome', 'dprint'], ['moment', 'dayjs', 'date-fns', 'luxon'], ['express', 'fastify', 'koa', 'hono']];
+// The version a line names against the project's pin: Python (`.python-version`, `requires-python`), Go (`go.mod`).
+const NOT_A_PIN = /\b(at least|or (newer|later|above|higher)|>=?|below|under|older|newer|before|after|above|prior|than|from|upgrad\w*|downgrad\w*|migrat\w*|deprecat\w*|unsupported|no longer|drop(ped)?)\b/i;
+const DATABASES = { postgres: /postgres|postgis|timescale/, mysql: /mysql/, mariadb: /mariadb/, mongodb: /mongo/, redis: /redis/ };
 export function lineStale(root, line, ctx) {
+  const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
+  const py = line.match(/\bpython\s*(3\.\d+)(?!\.?\d)/i);
+  const pyPin = py && (read('.python-version').trim().match(/^(3\.\d+)/)?.[1] || read('pyproject.toml').match(/requires-python\s*=\s*["'][^"'\d]*(3\.\d+)/)?.[1]);
+  if (pyPin && pyPin !== py[1] && !NOT_A_PIN.test(line)) return `the project pins Python ${pyPin}, not ${py[1]}`;
+  const go = line.match(/\bgo\s+(1\.\d+)(?!\.?\d)/i);
+  const goPin = go && read('go.mod').match(/^go\s+(1\.\d+)/m)?.[1];
+  if (goPin && goPin !== go[1] && !/\b(above|later|than|from|upgrad\w*|unsupported|no longer)\b/i.test(line)) return `go.mod says Go ${goPin}, not ${go[1]}`;
+  // "The API listens on port 3000" when the code calls `listen(8080)`.
+  const port = line.match(/\bport\s+(\d{2,5})\b/i);
+  const listens = port && (git(['grep', '-h', '-o', '-E', 'listen\\(\\s*[0-9]{2,5}', '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root) || '').match(/\d{2,5}/g);
+  if (listens?.length && !listens.includes(port[1]) && !/\b(not|never|instead|default)\b/i.test(line)) return `the code listens on ${[...new Set(listens)].join(', ')}, not ${port[1]}`;
+  // "The database is Postgres 14" when the compose file runs mysql.
+  const db = Object.keys(DATABASES).find((d) => new RegExp(`\\b${d === 'postgres' ? 'postgres(ql)?' : d}\\b`, 'i').test(line));
+  const images = db && [...read(['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'].find((f) => read(f)) || '').matchAll(/^\s*image:\s*["']?([\w./-]+)/gm)].map((m) => m[1]);
+  if (db && db !== 'redis' && images?.length && !images.some((i) => DATABASES[db].test(i)) && !FORBIDS.test(line)) {
+    const other = Object.keys(DATABASES).find((d) => d !== 'redis' && images.some((i) => DATABASES[d].test(i)));
+    if (other) return `the compose file runs ${other}, not ${db}`;
+  }
+  // "See CONTRIBUTING.md": a top-level doc named without backticks that the repo doesn't have.
+  for (const m of line.replace(/`[^`]*`/g, ' ').matchAll(/\b([A-Z][A-Z_]{3,}\.md)\b/g)) {
+    if (ctx.files?.length && !ctx.files.some((f) => path.basename(f) === m[1]) && !/\b(writ\w*|creat\w*|add|will|new)\b/i.test(line)) return `there is no ${m[1]} in the repo`;
+  }
   const node = line.match(/\bnode(?:\.js)?\s*(?:v|version\s*)?(\d{1,2})(?:\.\d+)*(?!\d|\.\d|\s*\+)/i);
   const pinned = node && nodePin(root);
   // "Requires Node 16" against a pin of 22. Not a line about other versions ("below Node 20 is unsupported", "upgrade from Node 16").
-  if (pinned && pinned !== node[1] && !/\b(at least|or (newer|later|above|higher)|>=?|below|under|older|newer|before|after|above|prior|than|from|upgrad\w*|downgrad\w*|migrat\w*|deprecat\w*|unsupported|no longer|drop(ped)?)\b/i.test(line)) return `the project pins Node ${pinned}, not ${node[1]}`;
+  if (pinned && pinned !== node[1] && !NOT_A_PIN.test(line)) return `the project pins Node ${pinned}, not ${node[1]}`;
   // "Tests live in src/tests/unit": a path written without backticks, in a folder that exists, that is gone.
   // Two slashes at least: "client/server" or "and/or" is a phrase, not a path.
   for (const m of line.replace(/`[^`]*`/g, ' ').matchAll(/(?:^|[\s(])((?:[\w-]+\/){2,}[\w.-]+)\/?(?=[\s).,;:]|$)/g)) {
@@ -344,14 +369,15 @@ export function staleReason(root, token, fileDir, ctx) {
   const words = token.split(/\s+/);
   // `cargo xtask ci` in a repo with no Cargo.toml: the tool has nothing to work on.
   const manifest = MANIFEST_OF[words[0]];
-  if (manifest && words.length > 1 && ctx.files && !ctx.files.some((f) => manifest.test(path.basename(f)))) return `there is no ${manifest.source.replace(/\\|\^|\$/g, '').split('|')[0]} in the repo for \`${words[0]}\``;
+  if (manifest && words.length > 1 && ctx.files && !ctx.files.some((f) => manifest.test(path.basename(f)))) return `there is no ${({ just: 'justfile', tox: 'tox.ini' })[words[0]] || manifest.source.replace(/\\|\^|\$/g, '').split('|')[0]} in the repo for \`${words[0]}\``;
   // `docker compose up api` when the compose file has no `api` service.
   const compose = token.match(/^docker[ -]compose\s+(?:up|run|start|restart|logs|exec|build)\s+(?:-\S+\s+)*([\w.-]+)/);
   const services = compose && composeServices(root);
   if (services && !services.includes(compose[1])) return `the compose file has no \`${compose[1]}\` service (it has ${services.map((x) => `\`${x}\``).join(', ')})`;
   // A path given to a command (`pytest tests/integration`) that is gone.
-  if (words.length > 1 && !/^(git|cd|echo|grep|rg|find|ls|curl|wget|ssh|scp|docker|kubectl)$/.test(words[0])) {
-    for (const arg of words.slice(1).filter((w) => !w.startsWith('-') && w.includes('/') && !/\.\.\.|[*?{}$<>]/.test(w))) {
+  // `go test ./internal/legacy/...` is the folder `internal/legacy`.
+  if (words.length > 1 && !/^(git|cd|echo|grep|rg|find|ls|curl|wget|ssh|scp|docker)$/.test(words[0])) {
+    for (const arg of words.slice(1).map((w) => w.replace(/\/\.\.\.$/, '')).filter((w) => !w.startsWith('-') && w.includes('/') && !/\.\.\.|[*?{}$<>]/.test(w))) {
       const clean = arg.replace(/^\.\//, '').replace(/\/$/, '').replace(/:\d+$/, '');
       if (looksLikePath(clean, root) && fs.existsSync(path.join(root, clean.split('/')[0])) && !fs.existsSync(path.join(root, clean)) && !fs.existsSync(path.join(fileDir, clean)) && !ignored(root, clean)) {
         return `\`${clean}\` (in \`${token}\`) no longer exists`;
@@ -365,6 +391,19 @@ export function staleReason(root, token, fileDir, ctx) {
     const remote = token.match(/^(origin|upstream)\//);
     if (branches && !(remote && !git(['remote'], root)) && !branches.has(token.replace(/^(origin|upstream)\//, '')) && !looksLikePath(token, root)) return `there is no \`${token}\` branch (the branches are ${[...branches].slice(0, 5).map((b) => `\`${b}\``).join(', ')})`;
   }
+  // `python manage.py test billing`: a Django app (a folder) that isn't there.
+  const app = token.match(/\bmanage\.py\s+test\s+([a-z_]\w*)/);
+  if (app && ctx.files?.length && !ctx.files.some((f) => f.startsWith(`${app[1]}/`) || f.includes(`/${app[1]}/`))) return `there is no \`${app[1]}\` app to test`;
+  // `@/lib/types`: the import alias for `src/` (or the root), with the usual extensions.
+  const alias = token.match(/^@\/([\w./-]+)$/);
+  if (alias && ctx.files?.some((f) => CODE_FILE.test(f))) {
+    const exists = ['src/', ''].some((d) => ['', '.ts', '.tsx', '.js', '.jsx', '.d.ts', '/index.ts', '/index.tsx', '/index.js'].some((e) => fs.existsSync(path.join(root, `${d}${alias[1]}${e}`))));
+    if (!exists) return `\`${token}\` (\`src/${alias[1]}\`) no longer exists`;
+  }
+  // `UserService`, `LEGACY_API_URL`: an app class or a setting the line says the code has, that no code names.
+  const named = token.match(/^[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)*(?:Service|Controller|Repository|Repo|Manager|Handler|Store|Factory|Helper)$|^[A-Z][A-Z0-9]+(?:_[A-Z0-9]+){2,}$/);
+  if (named && ctx.files?.some((f) => CODE_FILE.test(f)) && git(['grep', '-q', '-w', '-F', token, '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root) === null &&
+    !/\b(add|create|introduc\w*|will|new|planned|e\.g\.|for example|such as|like)\b/i.test(ctx.line || '')) return `\`${token}\` isn't in the code`;
   // `formatMoney()` that no code defines or calls any more.
   const fn = token.match(/^([A-Za-z_$][\w$]*)\(\)$/);
   // Only a name the code once had (git history): "use `render()` from Testing Library" names a library call, not one removed.
@@ -376,6 +415,8 @@ export function staleReason(root, token, fileDir, ctx) {
     // `migrations/NNNN_name.sql` is a pattern to follow, and "reports are written to `report.json`" names an output.
     if (/(^|[\/_.-])(N{3,}|X{3,}|YYYY|<[^>]*>|\{[^}]*\})(?=[\/_.-]|$)|(^|[\/_-])(name|example|your[\w-]*)\.\w+$/.test(token)) return null;
     if (/\b(writ(es|ten|ing)|generat\w*|outputs?|creat(e|es|ed)|produc\w*|emit\w*|saved?|will be|placeholder|e\.g\.|for example|such as)\b/i.test(ctx.line || '')) return null;
+    // "Copy `x.dist` to `x`": the copy is made by following the line.
+    if (new RegExp(`\\b(copy|cp|rename|move|mv)\\b.*\\bto\\s+\x60${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\x60`, 'i').test(ctx.line || '')) return null;
     const clean = token.replace(/^\.\//, '').replace(/\/$/, '').replace(/:\d+$/, '');
     if (fs.existsSync(path.join(fileDir, clean)) || fs.existsSync(path.join(root, clean))) return null;
     if (ignored(root, clean)) return null; // `dist/`, `.env`: made by a build or kept out of git, not gone
@@ -443,7 +484,8 @@ export function scanInstructions(root) {
       // A root rule about one folder only: it belongs next to that folder. Not a table row or heading:
       // a map of the folders is about the whole project.
       // Only a line that tells Claude what to do ("Run…", "Never…"), not one that describes ("Copy lives in `web/copy`").
-      if (ROOT_FILES.has(file) && !/^\s*[|#]/.test(line) && /\b(always|never|don'?t|do not|must|should|use|run|prefer|avoid|keep|make sure|before|after)\b/i.test(line)) {
+      // A setup step that names files in one folder ("Copy `config/x.dist` to `config/x`") is for everyone.
+      if (ROOT_FILES.has(file) && !/^\s*[|#]/.test(line) && !/^\s*[-*]?\s*(copy|cp|duplicate|rename|create|symlink|link)\b|\b(on first run|after cloning|first time)\b/i.test(line) && /\b(always|never|don'?t|do not|must|should|use|run|prefer|avoid|keep|make sure|before|after)\b/i.test(line)) {
         const dir = sharedFolder(backticked(line).filter((t) => looksLikePath(t, root)));
         if (dir) {
           if (fs.existsSync(path.join(root, dir)) && fs.statSync(path.join(root, dir)).isDirectory()) {
@@ -602,8 +644,9 @@ function wordParts(rawWords) {
     if (options && w === '--') { options = false; continue; }
     if (options && w.length > 1 && w.startsWith('-') && !/\s/.test(w)) {
       const f = w.split('=')[0];
+      // `-rf` is `-r -f`; the whole word is kept too, for single-dash long flags (`terraform fmt -check`).
       if (/^-[A-Za-z]{2,}$/.test(f)) for (const c of f.slice(1)) flags.add(`-${c}`);
-      else flags.add(f);
+      flags.add(f);
       if (w !== f) flags.add(w);
     } else pos.push(w);
   }
@@ -662,9 +705,10 @@ export function withScripts(command, read, depth = 2) {
       if (/^(npm|pnpm|yarn|bun)$/.test(tool)) {
         const name = a === 'run' || a === 'run-script' ? b : tool === 'npm' ? (/^(test|start|stop|restart)$/.test(a) ? a : null) : a && !a.startsWith('-') && !BUILTIN.test(a) ? a : null;
         body = name ? JSON.parse(read(at('package.json')) || '{}').scripts?.[name] : null;
-      } else if (tool === 'make' && !u.words.some((w) => /^-[Cf]$|^--(directory|file)/.test(w))) body = recipeLines(read(at('Makefile')) || read(at('makefile')), target);
+      } else if (tool === 'turbo' && a === 'run' && b) body = JSON.parse(read(at('package.json')) || '{}').scripts?.[b];
+      else if (tool === 'make' && !u.words.some((w) => /^-[Cf]$|^--(directory|file)|^-[a-zA-Z]*n[a-zA-Z]*$|^--(dry-run|just-print|recon)$/.test(w))) body = recipeLines(read(at('Makefile')) || read(at('makefile')), target);
       else if (tool === 'just') body = recipeLines(['justfile', 'Justfile', '.justfile'].map((f) => read(at(f))).find(Boolean), target);
-      else if (/^(sh|bash|zsh|source|\.)$/.test(tool) && a && !a.startsWith('-') && !/[<$]/.test(a)) body = read(at(a));
+      else if (/^(sh|bash|zsh|source|\.)$/.test(tool) && target && !/[<$]/.test(target) && !u.words.some((w) => /^-[a-z]*c$/.test(w))) body = read(at(target));
       else if (/^\.\/[\w./-]+\.sh$/.test(tool)) body = read(at(tool));
     } catch { /* not JSON */ }
     if (typeof body === 'string' && body && body.length < 20000) bodies.push(u.cwd ? `cd ${JSON.stringify(u.cwd)} && ${body}` : body);
@@ -695,10 +739,12 @@ export function bashWriteTargets(command, { read = () => '' } = {}) {
     }
     else if (prog === 'awk' && args[0] === 'inplace') add(...args.slice(2)); // gawk -i inplace '…' f
     // `find … -delete`: bashRecursiveTargets (only what it matches).
+    else if (prog === 'sponge') add(...args); // `sed … f | sponge f`
+    else if (prog === 'clang-format' && flags.has('-i')) add(...args);
     else if (prog === 'dd') add(...args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3)));
     // `vim -c "%s/a/b/g|wq" f`, `ex +wq f`: an editor run with a write command writes its files.
-    else if (/^(vim?|nvim|ex)$/.test(prog) && u.words.some((w, i) => (/^(-c|--cmd)$/.test(u.words[i - 1]) || w.startsWith('+')) && /(^|[|:+])\s*(w|wq|x|wa|wqa|xa|write|update|sav\w*)!?(\s|$|\|)/.test(w))) {
-      add(...u.words.slice(1).filter((w, i) => !w.startsWith('-') && !w.startsWith('+') && !/^(-c|--cmd)$/.test(u.words[i])));
+    else if (/^(vim?|nvim|ex)$/.test(prog) && u.words.some((w, i) => (/^-[a-z]*c$|^--cmd$/.test(u.words[i - 1]) || w.startsWith('+')) && /(^|[|:+])\s*(w|wq|x|wa|wqa|xa|write|update|sav\w*)!?(\s|$|\|)/.test(w))) {
+      add(...u.words.slice(1).filter((w, i) => !w.startsWith('-') && !w.startsWith('+') && !/^-[a-z]*c$|^--cmd$/.test(u.words[i])));
     }
     else if (prog === 'curl') add(valueOf(u.words, ['-o', '--output']));
     else if (prog === 'wget') add(valueOf(u.words, ['-O', '--output-document']), valueOf(u.words, ['-P', '--directory-prefix']));
@@ -779,7 +825,9 @@ export function bashRecursiveTargets(command, { read = () => '' } = {}) {
     else if (prog === 'codemod' || (prog === 'comby' && flags.has('-i'))) add(valueOf(u.words, ['-d', '--directory']) || '.');
     // Formatters that rewrite the whole project unless given paths: `cargo fmt`, `dprint fmt`, `mix format`,
     // `terraform fmt -recursive`, `rubocop -A`, `standard --fix`. Not their checks.
-    else if (!['--check', '-check', '--diff', '--dry-run', '--list-different'].some((f) => flags.has(f)) && ((['cargo', 'dprint', 'terraform'].includes(prog) && args[0] === 'fmt') || (prog === 'mix' && args[0] === 'format')
+    // `git stash pop`: whatever the stash changed, anywhere.
+    else if (prog === 'git' && args[0] === 'stash' && ['pop', 'apply'].includes(args[1])) add('.');
+    else if (!['--check', '-check', '--diff', '--dry-run', '--list-different', '--check-formatted', '--verify-no-changes'].some((f) => flags.has(f)) && ((['cargo', 'dprint', 'terraform'].includes(prog) && args[0] === 'fmt') || (prog === 'mix' && args[0] === 'format') || (prog === 'dotnet' && args[0] === 'format')
       || (prog === 'rubocop' && ['-A', '-a', '--autocorrect', '--autocorrect-all', '--auto-correct'].some((f) => flags.has(f))) || (prog === 'standard' && flags.has('--fix')))) add(...(prog === 'rubocop' || prog === 'standard' ? args : args.slice(1)).concat(args.length > (prog === 'rubocop' || prog === 'standard' ? 0 : 1) ? [] : ['.']));
     else if (FORMATTER_WRITES([prog, ...args], flags) || (prog === 'gofmt' && flags.has('-w')) || (prog === 'eslint' && flags.has('--fix'))) add(...args.filter((a) => !/^(format|fmt|check)$/.test(a)));
   }

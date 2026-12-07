@@ -226,6 +226,11 @@ const DOES_TASK = [
 const SUFFIX = /(ing|ed|es|s|e)$/;
 function keywordHit(keyword, promptWords) {
   const parts = keyword.toLowerCase().split(/[^a-z0-9_-]+/).filter(Boolean);
+  // "rollout" said as "roll it out", "setup" as "set it up": the verb and its particle, both in the prompt.
+  const compound = parts.length === 1 && parts[0].match(/^([a-z]{3,})(out|up|down|over|back)$/);
+  if (compound && promptWords.has(compound[2]) && keywordHit(compound[1], promptWords)) return true;
+  // "redeploy", "re-run": the same word again.
+  promptWords = new Set([...promptWords].flatMap((w) => (/^re-?[a-z]{4,}/.test(w) ? [w, w.replace(/^re-?/, '')] : [w])));
   return parts.length > 0 && parts.every((k) => {
     if (k.length < 5) return [...promptWords].some((w) => w === k || new RegExp(`^${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(s|es|ed|ing|${k.slice(-1)}ing|${k.slice(-1)}ed)$`).test(w));
     // "migration" -> `migrat` or `migr` (migrate, migrating); "configuration" -> `configur`; "deletion" -> `delet`.

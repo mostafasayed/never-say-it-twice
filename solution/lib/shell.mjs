@@ -247,6 +247,10 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
       const execAt = (prog === 'nodemon' || (prog === 'git' && /^rebase$/.test(ws[1]?.v))) ? ws.findIndex((w) => /^(-x|--exec)$/.test(w.v)) : -1;
       if (execAt > 0) { nested(ws[execAt + 1]?.v || ''); return null; }
       if (prog === 'tmux' && /^(new|new-session|new-window|neww|split-window|splitw)$/.test(ws[1]?.v) && ws.length > 2 && !ws.at(-1).v.startsWith('-')) { nested(ws.at(-1).v); return null; }
+      // `screen -dm npm i`, `git bisect run npm i`: what follows runs; `hyperfine "npm i"` runs each string.
+      if (prog === 'screen' && ws.some((w) => /^-[a-zA-Z]*[dD][a-zA-Z]*m|^-[a-zA-Z]*m/.test(w.v))) { let i = 1; while (i < ws.length && ws[i].v.startsWith('-')) i += /^-[SL]$/.test(ws[i].v) ? 2 : 1; ws = ws.slice(i); continue; }
+      if (prog === 'git' && ws[1]?.v === 'bisect' && ws[2]?.v === 'run') { ws = ws.slice(3); continue; }
+      if (prog === 'hyperfine') { for (const w of ws.slice(1)) if (!w.v.startsWith('-') && /\s/.test(w.v)) nested(w.v); return null; }
       if (prog === 'concurrently') { for (const w of ws.slice(1)) if (!w.v.startsWith('-')) nested(w.v); return null; }
       if ((prog === 'lerna' || prog === 'nx') && ws[1]?.v === 'exec') { const dash = ws.findIndex((w) => w.v === '--'); if (dash > 0) { ws = ws.slice(dash + 1); continue; } }
       // Secret injectors run what follows `--`: `op run --env-file .env -- npm i`, `doppler run -- …`, `aws-vault exec dev -- …`.

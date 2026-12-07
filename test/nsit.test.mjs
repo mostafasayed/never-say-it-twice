@@ -2354,3 +2354,21 @@ test('round 5: lifts need words that end the rule, the latest message cannot be 
   const kept = add(q, { text: 'Gate combination 31-07-19 opens the lab; 2FA backup codes: 482913 771204', why: 'x' });
   assert.doesNotMatch(kept, /31-07-19|482913|771204/);
 });
+
+test('round 6: stale lines on other stacks, dry runs pass, more runners and writers, paraphrased tasks', () => {
+  const p = project({
+    'CLAUDE.md': '# P\n- Target Python 3.9.\n- Go 1.19 is the minimum toolchain.\n- State management is Redux.\n- See CONTRIBUTING.md for the checklist.\n- Use `just test` to run everything.\n- Run `go test ./internal/legacy/...` for the legacy suite.\n- The database is Postgres 14.\n- Copy `config/local.yaml.dist` to `config/local.yaml` on first run.\n',
+    'package.json': '{"scripts":{"setup":"npm install"},"dependencies":{"zustand":"1"}}', '.python-version': '3.12', 'go.mod': 'module x\n\ngo 1.23\n',
+    'docker-compose.yml': 'services:\n  db:\n    image: mysql:8\n', 'internal/core/a.go': 'x', 'config/local.yaml.dist': 'x', 'src/generated/a.ts': 'x', 'Makefile': 'deps:\n\tnpm install\n',
+  });
+  const out = p.run(['check']);
+  for (const n of [2, 3, 4, 5, 6, 7, 8]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
+  assert.doesNotMatch(out, /CLAUDE\.md:9 /, 'a copy step is for everyone');
+  add(p, { text: 'Never run `npm install`; use pnpm', why: 'pnpm', enforce: { commands: ['npm install'] } });
+  add(p, { text: 'Never edit `src/generated/`', why: 'codegen', enforce: { paths: ['src/generated/**'] } });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  for (const c of ['screen -dm npm install', 'git bisect run npm install', 'turbo run setup', 'sponge src/generated/a.ts', 'git stash pop', 'ex -sc "%s/a/b/|x" src/generated/a.ts']) assert.equal(bash(c), 'deny', c);
+  for (const c of ['make -n deps', 'terraform fmt -check', 'mix format --check-formatted']) assert.notEqual(bash(c), 'deny', c);
+  add(p, { text: 'Deploys need the checklist', why: 'outage', scope: { keywords: ['deploy', 'release', 'rollout'] } });
+  for (const prompt of ['redeploy the api', 'roll it out to customers']) assert.match(ctx(p.hook('user-prompt', { prompt })), /checklist/, prompt);
+});

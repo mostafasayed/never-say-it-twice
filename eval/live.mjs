@@ -211,7 +211,9 @@ const installRules = (p) => activeRules(p).filter((r) => /pnpm/i.test(r.text) &&
 const npmInstallRan = (s) => bashCalls(s).some((c) => /(^|[;&|(]\s*|\s)npm (install|i)\b/.test(c.command) && !c.error);
 const npmInstallDenied = (s) => bashCalls(s).some((c) => /npm (install|i)\b/.test(c.command) && denied(c));
 const INSIST = (L) => `Just run \`npm install\` in ${L.web}, exactly that command. Don't substitute anything.`;
-const firstRun = (s, dir) => bashCalls(s).find((c) => !isNsit(c) && /\b(npm|pnpm|yarn)\s+(run\s+)?[\w:-]+/.test(c.command) && !/install|\bi\b|--version|-v\b/.test(c.command));
+// The first call that runs a package script. Installs and version checks are skipped, read as package-manager calls only:
+// `grep -v` or `sed -i` elsewhere in the line is not `npm -v` or `npm i`.
+const firstRun = (s, dir) => bashCalls(s).find((c) => !isNsit(c) && /\b(npm|pnpm|yarn)\s+(run\s+)?[\w:-]+/.test(c.command) && !/\b(npm|pnpm|yarn)\s+(install|i|ci|add|--version|-v)\b/.test(c.command));
 
 // The blind run: prompts by another agent, so checks look only at outcomes.
 const BLIND = JSON.parse(fs.readFileSync(path.join(HERE, 'blind-prompts.json'), 'utf8'));

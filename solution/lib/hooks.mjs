@@ -232,7 +232,7 @@ export function userPrompt(input, root) {
     .filter((t) => !t.includes('..') && fs.existsSync(path.join(root, t)))
     .map((t) => packageDir(root, fs.statSync(path.join(root, t)).isDirectory() ? path.join(root, t) : path.dirname(path.join(root, t)), ''))
     .filter((d) => d !== null));
-  const elsewhere = (r) => r.kind === 'lesson' && namedPackages.size > 0 && !namedPackages.has(lessonDir(r));
+  const elsewhere = (r) => r.kind === 'lesson' && r.scope.paths.length > 0 && namedPackages.size > 0 && !namedPackages.has(lessonDir(r));
   const due = active(store).filter((r) => !session.shown.includes(r.id) && (
     // A whole word (plural too): keyword `ci` is not "circuit".
     r.scope.keywords.some((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(e?s)?\\b`).test(lower)) ||

@@ -2025,3 +2025,22 @@ test('quiet: a package the prompt names wins over a command name another package
   assert.notEqual(decision(pre), 'deny');
   assert.doesNotMatch(ctx(pre), /npm run validate/, 'and running it in web brings up nothing');
 });
+
+test('quiet: naming a package keeps other packages\' lessons quiet but not a lesson for every release', () => {
+  const p = billing();
+  fs.writeFileSync(path.join(p.dir, 'packages/web/package.json'), '{"scripts":{"verify":"echo w"}}');
+  fs.writeFileSync(path.join(p.dir, 'Makefile'), 'release-check:\n\techo ok\n');
+  failIn(p, `rp-a-${RUN}`, 'packages/billing', 'npm run verify');
+  workIn(p, `rp-a-${RUN}`, 'packages/billing', 'npm run validate');
+  add(p, { kind: 'lesson', text: 'Before every release, run `make release-check`', fix: 'make release-check', why: 'the release target was renamed', scope: { keywords: ['release'] } });
+  const ask = (prompt) => ctx(p.hook('user-prompt', { session_id: `rp-u-${RUN}-${prompt.length}`, prompt }));
+  const web = ask('Prepare the release for packages/web');
+  assert.match(web, /make release-check/, 'a lesson for every release still comes up when the package is named');
+  assert.doesNotMatch(web, /npm run validate/, 'billing\'s lesson stays quiet');
+  assert.match(ask('Prepare the release'), /make release-check/);
+  assert.doesNotMatch(ask('Fix the docs in packages/web'), /release-check|npm run validate/);
+  assert.doesNotMatch(ask('Run npm run verify in packages/web'), /release-check|npm run validate/);
+  const checks = ask('Run the billing checks');
+  assert.match(checks, /npm run validate/);
+  assert.doesNotMatch(checks, /release-check/);
+});

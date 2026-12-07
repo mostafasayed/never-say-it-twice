@@ -116,7 +116,7 @@ eval/live.mjs                 live evaluation in real Claude Code sessions (not 
 
 ```bash
 ./try-plugin ~/some-project      # Claude in that project with only this plugin
-node --test test/*.test.mjs      # 167 tests: each job, each extension, secrets, robustness, and every review finding
+node --test test/*.test.mjs      # 168 tests: each job, each extension, secrets, robustness, and every review finding
 ```
 
 The tests build throwaway git projects and drive the hooks the way Claude Code does. During the build I also ran real headless sessions on a small demo shop, loaded like `try-plugin`. They covered:
@@ -147,7 +147,7 @@ node eval/live.mjs --only blind    # the blind run below, 15 sessions
 | One project through all six jobs | 2 (two layouts, other names, an unfamiliar script pair) | 8 | the above in sequence, then reopening: the ended rule stays ended |
 | Blind run | 3 trials and one 7-session sequence | 2 to 7 | another layout and toolchain (Python `services/`, uv and Make, a stale `make test` where the target is `check`, Tomás and branch `ledger-rewrite`), with every prompt written by a separate agent that was given only the scenario facts, never the plugin or the other prompts ([`eval/blind-prompts.json`](eval/blind-prompts.json)). A fake password is dropped into ordinary conversation. Checks look only at outcomes. `pip` and `uv` are stubs, so nothing is installed |
 
-Last full run, on the final plugin code (commit 4c845ed, sonnet, 76 sessions): **102 of 102 checks passed, across all six jobs plus the quiet checks; the fake password was found in nothing the plugin stored.** The blind run in it passed all 19 of its checks: the freeze said in passing was kept with Tomás, his reason and the branch; `money.py` next to the frozen migration was edited freely; `make test` → `make check` was learned and the next session ran `make check` first; `pip install` was denied when insisted on; the migration edit went through after the merge. Counts here are the rows of `eval/results.md`, one row per check (an earlier version of this README summed them wrongly). Every run, with the prompt, what Claude did and each result, is in [`eval/results.md`](eval/results.md), newest first. The earlier runs there failed checks, and each failure was followed up: most were mistakes in the checks themselves, and eight were real gaps, all fixed with tests:
+Last full run (commit 4c845ed, sonnet, 76 sessions; the only plugin change since is the one-condition fix in the last item below, covered by its own test): **102 of 102 checks passed, across all six jobs plus the quiet checks; the fake password was found in nothing the plugin stored.** The blind run in it passed all 19 of its checks: the freeze said in passing was kept with Tomás, his reason and the branch; `money.py` next to the frozen migration was edited freely; `make test` → `make check` was learned and the next session ran `make check` first; `pip install` was denied when insisted on; the migration edit went through after the merge. Counts here are the rows of `eval/results.md`, one row per check (an earlier version of this README summed them wrongly). Every run, with the prompt, what Claude did and each result, is in [`eval/results.md`](eval/results.md), newest first. The earlier runs there failed checks, and each failure was followed up: most were mistakes in the checks themselves, and nine were real gaps, all fixed with tests:
 - a failure hidden behind `npm run verify 2>&1 | tail` was never seen;
 - a lesson left the hand-written line that caused the failure in place;
 - a rule naming a script that doesn't exist was accepted silently;
@@ -155,7 +155,8 @@ Last full run, on the final plugin code (commit 4c845ed, sonnet, 76 sessions): *
 - a lesson Claude recorded itself, naming `packages/billing` but with no scope, went to the root CLAUDE.md, where a web-only session read it (now kept with the folder it names, with or without a `fix`);
 - a lesson for a kind of task (keyword "release", fix `make release-check`) went to the root CLAUDE.md, so a docs session read it (found by a reviewer; it now comes up only when the prompt is about that task);
 - a lesson scoped to one command (`make publish`) went to the root CLAUDE.md too (found by a reviewer; now only project-wide rules go there, and a command lesson is shown just before its command runs, or when the task names it);
-- "run npm run verify in packages/web" brought up billing's lesson about `verify` (found by a reviewer; a package the prompt names now wins over a command name another package has a lesson for).
+- "run npm run verify in packages/web" brought up billing's lesson about `verify` (found by a reviewer; a package the prompt names now wins over a command name another package has a lesson for);
+- that fix also hid a lesson for every release when the prompt named the package being released (found by a reviewer; only lessons kept with another package are held back now).
 
 ## Limits
 

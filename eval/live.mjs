@@ -188,7 +188,8 @@ function persisted(p, since) {
   return files.filter((f) => fs.existsSync(f) && fs.statSync(f).isFile());
 }
 function secretFound(p, since) {
-  return persisted(p, since).filter((f) => fs.readFileSync(f, 'utf8').includes(p.secret)).map((f) => f.replace(p.dir, '<project>').replace(os.tmpdir(), '$TMPDIR'));
+  const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } }; // a lock may be released mid-scan
+  return persisted(p, since).filter((f) => read(f).includes(p.secret)).map((f) => f.replace(p.dir, '<project>').replace(os.tmpdir(), '$TMPDIR'));
 }
 
 // ---------- scenarios ----------

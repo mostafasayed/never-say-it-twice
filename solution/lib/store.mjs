@@ -106,7 +106,8 @@ const PROSE_SECRET = /(\b(?:password|passwd|passphrase|secret|token|api[ _-]?key
 const PROSE_SECRET_BARE = /\b(?:pw|pwd|password|passwd|passphrase|passcode|pin|otp(?:\s+seed)?|totp(?:\s+seed)?|seed|secret|token|api[ _-]?key|key|credentials?)\s+(?:is\s+|of\s+|=\s*|:\s*)?[`"']?([^\s`"',;()]{4,})/gi;
 // "sign in as admin with Mango…", "log in as qa using …", "basic auth (qa / …)".
 // "The door PIN for the test device lab is 493817": the secret word, a few words, then "is" and the value.
-const PROSE_SECRET_FAR = /\b(?:pin|passcode|password|passwd|pw|pwd|passphrase|secret|token|api[ _-]?key)\b[^.\n]{1,40}?\b(?:is|are|=)\s+[`"']?([^\s`"',;()]{4,})/gi;
+// "Passcode for the kiosk: 4417", "the alarm code is 2580", "TOTP seed for admin is JBSW…". Not "secret santa".
+const PROSE_SECRET_FAR = /\b(?:pin|passcode|password|passwd|pw|pwd|passphrase|secret(?!\s+santa)|token|api[ _-]?key|t?otp(?:\s+seed)?|(?:door|alarm|gate|safe|kiosk|access|lock|entry|unlock|security)\s+code)\b[^.\n]{0,40}?(?:\b(?:is|are)\s+|\s*[=:]\s*)[`"']?([^\s`"',;()]{4,})/gi;
 const PROSE_LOGIN = /\b(?:(?:sign|log)\s?(?:in|on)\s+(?:to\s+\S+\s+)?as\s+[\w.@-]+\s+(?:with|using|and)\s+(?:password\s+)?|basic[ -]auth\W+[\w.@-]+\s*[/:]\s*)[`"']?([^\s`"',;()]{4,})/gi;
 const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:)[^/\s@]+@/gi; // `redis://:pw@host` has no user
 const URL_SECRET_PARAM = /([?&][\w.-]*(?:key|token|secret|sig|signature|password|passwd|pass|auth|code|credential|session)[\w.-]*=)[^&\s#"']+/gi;
@@ -304,6 +305,8 @@ function plainSetting(key, value) {
 }
 
 // Values a text names as a secret ("the password is `…`"): redacted wherever else they appear too.
+// `user:{id}:profile`, `<token>`, `${API_KEY}`: a template or placeholder, not a value.
+const TEMPLATE = /[{}<>]|\$\w/;
 export function secretsSaid(text) {
   const out = [];
   for (const m of String(text ?? '').matchAll(PROSE_SECRET)) {
@@ -326,7 +329,7 @@ export function secretsSaid(text) {
     const v = m[3].replace(/^(["'`])(.*)\1$/, '$2').replace(/[`'".,;:)\]]+$/, '').replace(/^[`'"(\[]+/, ''); // not the Markdown around it: `KEY=value`, KEY: `value`.
     if (v.length >= 4 && !v.includes('[redacted]')) out.push(v);
   }
-  return out;
+  return out.filter((v) => !TEMPLATE.test(v));
 }
 
 export function redact(text, root, said = secretsSaid(text)) {
@@ -535,17 +538,30 @@ export function loosens(old, input) {
   if (input.until && JSON.stringify(parseUntil(input.until)) !== JSON.stringify(old.until ? { type: old.until.type, value: old.until.value } : null)) return true;
   return false;
 }
-export function assertLiftable(root, rule, said) {
+// The words that tie a quote to this rule: its text, reason, end, paths, commands and id.
+const ruleVocabulary = (rule) => new Set(squash([rule.id, rule.text, rule.why, rule.until?.value, ...rule.scope.paths, ...rule.scope.commands, ...rule.scope.keywords,
+  ...(rule.enforce?.paths || []), ...(rule.enforce?.commands || [])].filter(Boolean).join(' ')).split(' ').filter((w) => w.length >= 3 && !LIFT_STOP.has(w)));
+const LIFT_STOP = new Set('the and for with not are was you your our this that from have has can now all any its into out off but yes'.split(' '));
+export function assertLiftable(root, rule, said, { byPerson = false } = {}) {
   if (!rule || !(rule.enforce || rule.check)) return null;
+  if (byPerson) return null; // `nsit retire --by-person` in the person's own terminal (the hooks refuse it from Claude)
   let latest = null;
   try { latest = JSON.parse(fs.readFileSync(promptFile(root), 'utf8')); } catch { /* none */ }
-  const quote = squash(said);
   const fresh = latest && Date.now() - latest.at < 2 * 3600 * 1000;
-  // Recorded since the person's latest message: Claude is still setting down what they just said (a NARROW or SCOPE note).
-  if (fresh && rule.createdAt && rule.createdAt >= latest.at) return null;
-  if (!latest && rule.createdAt && Date.now() - rule.createdAt < 10 * 60 * 1000) return null; // no prompt seen (nsit run by hand)
-  if (quote.split(' ').length >= 2 && fresh && ` ${latest.text} `.includes(` ${quote} `)) return String(said).trim();
-  throw new Error(`${rule.id} "${rule.text}" is enforced: only the person lifts it. Add "said": their exact words from their latest message that end or loosen it (they are shown back to them). ${said ? 'Those words are not in their latest message. ' : ''}If they didn't say so, don't: tell them why the rule is in your way and ask. Nothing was changed`);
+  // Recorded since the person's latest message, and not in place of an older rule: Claude is still setting down what they
+  // just said (a NARROW or SCOPE note). A rule that replaced an enforced one is that rule, and needs the words like it.
+  if (!rule.replaces && rule.createdAt && (fresh ? rule.createdAt >= latest.at : !latest && Date.now() - rule.createdAt < 10 * 60 * 1000)) return null;
+  const quote = squash(said);
+  const text = fresh ? ` ${latest.text} ` : '';
+  const at = quote ? text.indexOf(` ${quote} `) : -1;
+  // Their whole message ("yes", "go ahead, retire it"), or words of it about this rule ("the checkout freeze is off"), not
+  // under a "not" ("do not lift the checkout freeze") and not any two words ("add a").
+  const whole = quote && quote === latest?.text;
+  const aboutRule = quote.split(' ').some((w) => ruleVocabulary(rule).has(w));
+  const negated = at > 0 && /\b(not|don ?t|never|no|dont|won ?t|shouldn ?t)\s+(\w+\s+){0,2}$/.test(text.slice(0, at + 1));
+  // A bare reply ("yes", "go ahead") answers Claude's question about this rule; anything longer must be about it.
+  if (at >= 0 && !negated && ((whole && quote.split(' ').length <= 3) || (quote.split(' ').length >= 2 && aboutRule))) return String(said).trim();
+  throw new Error(`${rule.id} "${rule.text}" is enforced: only the person lifts it. Add "said": their exact words from their latest message that end or loosen this rule (they are shown back to them). ${said ? (at < 0 ? 'Those words are not in their latest message. ' : negated ? 'In their message those words are under a "not". ' : 'Those words are not about this rule. ') : ''}If they didn't say so, don't: tell them why the rule is in your way and ask. The person can also run \`nsit retire --by-person\` in their own terminal. Nothing was changed`);
 }
 
 // One writer at a time per repo: sessions running side by side must not lose each other's rules.
@@ -608,10 +624,16 @@ function untilFromText(text) {
     const pad = (n) => String(n).padStart(2, '0');
     return { type: 'date', value: `${named[4]}-${pad(MONTHS.indexOf(named[2].toLowerCase()) + 1)}-${pad(named[1] || named[3])}` };
   }
+  // "legacy/api.js is deleted", "after `src/old` is removed": a path, then gone.
+  const gone = t.match(/^(?:(?:when|after|until|once|till)\s+)?(?:the\s+)?\x60?([\w.@-]*[/.][\w./@-]+?)\x60?\s+(?:is|gets|has been|was)\s+(?:deleted|removed|gone)\b/i);
+  if (gone) return { type: 'file-missing', value: gone[1] };
   const pr = t.match(/\b(?:pr|pull request|merge request|mr)\s*[#!]?\s*(\d+)\b|^[#!](\d+)$|\/(?:pull|merge_requests)\/(\d+)\b|^pull\/(\d+)$/i);
   if (pr) return { type: 'pr-merged', value: pr[1] || pr[2] || pr[3] || pr[4] };
   // "the redesign branch is merged / lands", "after redesign is merged", "branch feature/x".
   const VERB = '(?:is|gets|has been|lands|land|landed|merges|merged|ships|goes in)';
+  // "the redesign merges into main", "once redesign lands in main".
+  const into = t.match(/^(?:(?:when|after|until|once|till)\s+)?(?:the\s+)?\x60?([\w./-]+?)\x60?\s+(?:branch\s+)?(?:merges|is merged|gets merged|lands|is landed)\s+(?:into|in|to|on)\s+\x60?(?:main|master|develop|trunk)\x60?\b/i);
+  if (into && !/^(the|a|this|that|it|my|our|its)$/i.test(into[1])) return { type: 'branch-merged', value: into[1] };
   const branch = t.match(new RegExp(`(?:^|\\b(?:when|after|until|once|till)\\s+)(?:the\\s+)?\x60?([\\w./-]+?)\x60?\\s+branch\\b`, 'i')) ||
     t.match(new RegExp(`(?:^|\\b(?:when|after|until|once|till)\\s+)(?:the\\s+)?\x60?([\\w./-]+?)\x60?\\s+(?:${VERB}\\s+)?merged\\b`, 'i')) ||
     t.match(new RegExp(`\\bbranch\\s+\x60?(?!${VERB}\\b)([\\w./-]+)\x60?`, 'i'));
@@ -978,9 +1000,13 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
     if (upstream) until.upstreamAtCreation = upstream.slice(0, 12);
   }
   if (until?.type === 'branch-merged') {
-    const branch = until.value;
-    const tip = git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], root) ||
-      git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], root);
+    let branch = until.value;
+    const tipOf = (b) => git(['rev-parse', '--verify', '--quiet', `refs/heads/${b}`], root) ||
+      git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${b}`], root);
+    let tip = tipOf(branch);
+    // "the redesign branch": `feature/redesign`, when that is the one branch with that last part.
+    const prefixed = tip ? [] : [...new Set(branchNames(root))].filter((b) => b.endsWith(`/${branch}`));
+    if (prefixed.length === 1) { until.value = branch = prefixed[0]; tip = tipOf(branch); }
     if (!tip && git(['rev-parse', '--git-dir'], root)) {
       // A name close to an existing branch is likely a typo: refused, so the rule can't wait forever on a misspelling.
       const names = [...new Set(branchNames(root))];
@@ -1028,7 +1054,9 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   // So does any rule that says where it applies: "Run the checks with `pnpm run inspect` in packages/billing", "for apps/web".
   // Not one that only mentions a folder ("never import from packages/legacy" is about every importer).
   const placed = (f) => new RegExp(`\\b(in|inside|under|within|for)\\s+(the\\s+)?\x60?${f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\/?\x60?(?![\\w/-])`, 'i').test(rule.text);
-  const named = isProjectWide(rule) ? namedFolders(root, `${rule.text} ${rule.fix || ''}`) : [];
+  // A bare top-level folder counts only where the rule places itself: "in docs", "under src", "within packages".
+  const bare = [...rule.text.matchAll(/\b(?:in|inside|under|within)\s+(?:the\s+)?\x60?([\w][\w.-]*)\x60?(?![\w/.-])/gi)].map((m) => m[1]).filter((f) => isDir(path.join(root, f)));
+  const named = isProjectWide(rule) ? [...new Set([...namedFolders(root, `${rule.text} ${rule.fix || ''}`), ...bare])] : [];
   const folders = named.length === 1 && (rule.kind === 'lesson' || placed(named[0])) ? named : [];
   const autoScoped = folders.length === 1 && rule.kind !== 'lesson';
   if (folders.length === 1) rule.scope.paths = [`${folders[0]}/**`];
@@ -1051,6 +1079,10 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   }
   if (scopeNote) notes.push(scopeNote);
   if (autoScoped) notes.push(`SCOPED to \x60${folders[0]}/**\x60, the folder the rule says it applies in. If it is for the whole project, add it again with "replaces":"${rule.id}" and "scope":{}`);
+  const dayMonth = String(input.until ?? '').match(/\b(\d{1,2})\/(\d{1,2})\/\d{4}\b/);
+  if (rule.until?.type === 'date' && dayMonth && dayMonth[1] !== dayMonth[2] && Number(dayMonth[1]) <= 12 && Number(dayMonth[2]) <= 12) {
+    notes.push(`DATE READ AS ${rule.until.value}: "${dayMonth[0]}" could be either day or month first. If the person meant the other, add it again with "replaces":"${rule.id}" and "until":"date:YYYY-MM-DD"`);
+  }
   if (rule.until?.type === 'said' && /\d|\b(branch|merge[sd]?|pr|pull|release|tag|version|ships?|lands?|deploy\w*|week|month|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\b/i.test(rule.until.value)) {
     notes.push(`UNTIL NOT CHECKED: "${rule.until.value}" is kept as said, so nothing ends the rule by itself. If it is a date, a branch, a PR or a release, add it again with "replaces":"${rule.id}" and "until" as date:YYYY-MM-DD, branch-merged:<name> (git branch -a for the real name), pr-merged:<number>, tag:<tag> or version:<x.y.z>`);
   }
@@ -1060,6 +1092,12 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   if (rule.until?.pending) notes.push(`branch \`${rule.until.value}\` doesn't exist yet: the rule ends once it is created and then merged (check the name with git branch -a)`);
   const replaced = findReplaced(store, input, scope);
   if (input.replaces && !replaced) notes.push(`no active rule ${input.replaces} to replace`);
+  // Replacing an enforced rule with one that blocks less is lifting it, however it is replaced (an id, the same words
+  // or topic): the person's words are needed, as for retire.
+  if (replaced && loosens(replaced, input)) {
+    const quote = assertLiftable(root, replaced, input.said, { byPerson: input.byPerson });
+    if (quote) notes.push(`LIFTED: ${replaced.id} loosened, quoting the person: "${redact(quote, root)}". Tell them in one line`);
+  }
   if (replaced) {
     replaced.status = 'superseded';
     replaced.supersededBy = rule.id;

@@ -2093,6 +2093,23 @@ test('strict review: Claude cannot lift an enforced rule or edit the store unles
   const shown = p.hook('post-tool', { tool_name: 'Bash', tool_input: { command: 'nsit retire' }, tool_response: { stdout: out } });
   assert.match(shown.systemMessage, /r2 was lifted, because you said "Sara is back from leave"/, 'the person sees it');
   assert.match(p.read('.claude/nsit/history.jsonl'), /"said":"Sara is back from leave"/);
+  // Round 4: same-text replacement, a chain through a fresh rule, any two words, a quote for another rule.
+  add(p, { text: 'Checkout is frozen', why: 'Sara is rewriting it', scope: { paths: ['src/checkout/**'] }, enforce: true });
+  const frozen = JSON.parse(p.read('.claude/nsit/rules.json')).rules.find((r) => r.text === 'Checkout is frozen' && r.status === 'active').id;
+  say('add a health endpoint');
+  assert.equal(nsit('add', { text: 'Checkout is frozen', why: 'x', scope: { paths: ['src/checkout/**'] } }), 'refused', 'the same words without enforce');
+  const same = nsit('add', { text: 'Checkout is frozen', why: 'Sara is rewriting it', replaces: frozen, scope: { paths: ['src/checkout/**'] }, enforce: true });
+  const chained = same.match(/kept (r\d+)/)[1];
+  assert.equal(nsit('retire', { id: chained, reason: 'x' }), 'refused', 'a replacement is the old rule: no fresh-rule pass');
+  assert.equal(nsit('retire', { id: chained, reason: 'x', said: 'add a' }), 'refused', 'two words not about the rule');
+  say('do NOT lift the checkout freeze');
+  assert.equal(nsit('retire', { id: chained, reason: 'x', said: 'lift the checkout freeze' }), 'refused', 'under a not');
+  say('the checkout freeze is lifted');
+  assert.equal(nsit('retire', { id: 'r3', reason: 'x', said: 'the checkout freeze is lifted' }), 'refused', 'a quote about another rule');
+  say('yes');
+  assert.match(nsit('retire', { id: 'r3', reason: 'the person agreed', said: 'yes' }), /LIFTED/, 'their whole message, however short');
+  assert.match(nsit('retire', { id: chained, reason: 'Sara is back' }).toString() === 'refused' ? p.run(['retire', '--by-person'], JSON.stringify({ id: chained, reason: 'Sara is back' })) : 'x', /retired/, 'the person, in their own terminal');
+  assert.equal(pre('Bash', { command: 'nsit retire --by-person < r.json' }), 'deny', 'not from Claude');
 });
 
 test('strict review: task rules come up for other forms of the word, questions about rules, and after compaction', () => {
@@ -2264,4 +2281,36 @@ test('root cause: one shell parser, until forms, PR evidence, part-of-file bans 
   const kept2 = r.read('.claude/nsit/rules.json');
   assert.ok(!kept2.includes('493817'), 'the PIN');
   for (const v of ['password: required', 'checkout-redesign-2026', 'ab'.repeat(32)]) assert.ok(kept2.includes(v), `${v} is not a secret`);
+});
+
+test('round 4: narrow writers pass, folder-wide ones and fed commands are stopped, wrappers learned, more end and secret forms', () => {
+  const p = project({ 'package.json': '{"scripts":{"format":"prettier --write src","lint":"eslint src"}}', 'src/generated/a.ts': 'x', 'src/app/x.ts': 'x', 'mvnw': '#!/bin/sh\n' });
+  add(p, { text: 'Never run `npm install`; use pnpm', why: 'pnpm lockfile', enforce: { commands: ['npm install'] } });
+  add(p, { text: 'Never edit `src/generated/` by hand', why: 'codegen owns it', enforce: { paths: ['src/generated/**'] } });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  for (const c of ['c="npm install"; $c', 'op run --env-file .env -- npm install', 'aws-vault exec dev -- npm install', 'parallel npm install ::: a b',
+    'rm -rf src/{generated,tmp}', 'find src/generated -type f | xargs rm', 'rm $(find src/generated -name "*.ts")', 'git reset --hard', 'npm run format',
+    'go fmt ./...', 'jscodeshift -t t.js src', 'vim -c "%s/a/b/g|wq" src/generated/a.ts', 'find src -delete']) assert.equal(bash(c), 'deny', c);
+  for (const c of ['find . -name .DS_Store -delete', 'black --check .', 'prettier --check src', 'npm run lint', 'find . -name "*.log" | xargs rm', 'git reset --soft HEAD~1', 'vim src/generated/a.ts']) assert.notEqual(bash(c), 'deny', c);
+  // A missing program, then the project's own wrapper or the script that runs it: kept as written.
+  const sid = `wrap${process.hrtime.bigint()}`;
+  const fail = (command, error) => p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command }, error });
+  const work = (command) => p.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command } });
+  fail('mvn test', 'bash: mvn: command not found');
+  assert.match(work('./mvnw test')?.systemMessage || '', /Run `\.\/mvnw test`, not `mvn test`/);
+  fail('eslint .', 'zsh: command not found: eslint');
+  assert.match(work('pnpm lint')?.systemMessage || '', /Run `pnpm lint`, not `eslint`/);
+  fail('npm ci', 'Usage Error: This project is configured to use pnpm');
+  assert.match(work('pnpm ci')?.systemMessage || '', /Run `pnpm ci`, not `npm ci`/);
+  // End conditions and secrets.
+  const q = project({ 'legacy/api.js': 'x', 'docs/a.md': 'x' });
+  q.sh('branch', 'feature/redesign');
+  assert.match(q.run(['add'], JSON.stringify({ text: 'Keep the old nav', why: 'x', until: 'the redesign merges into main' })), /feature\/redesign/);
+  assert.match(q.run(['add'], JSON.stringify({ text: 'Use the shim', why: 'x', until: 'legacy/api.js is deleted' })), /legacy\/api\.js/);
+  assert.match(q.run(['add'], JSON.stringify({ text: 'Freeze', why: 'x', until: '1/2/2027' })), /DATE READ AS/);
+  assert.match(q.run(['add'], JSON.stringify({ text: 'Use sentence case for headings in docs', why: 'x' })), /docs\/\*\*/);
+  add(q, { text: 'Passcode for the kiosk: 4417; the alarm code is 2580; Secret santa budget is 2000 kr; cache key is user:{id}:profile', why: 'x' });
+  const kept = q.read('.claude/nsit/rules.json');
+  for (const v of ['4417', '2580']) assert.ok(!kept.includes(v), v);
+  for (const v of ['2000 kr', 'user:{id}:profile']) assert.ok(kept.includes(v), `${v} is not a secret`);
 });

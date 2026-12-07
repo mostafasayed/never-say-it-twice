@@ -214,17 +214,18 @@ const REPEATED = new RegExp([
 
 // The distinctive words in a rule's paths: `src/pages/checkout/**` -> checkout.
 const GENERIC_PATH_WORDS = new Set(['src', 'lib', 'app', 'apps', 'pages', 'page', 'components', 'component', 'packages', 'index', 'test', 'tests', 'spec', 'utils', 'util', 'common', 'shared', 'core', 'main', 'js', 'ts', 'tsx', 'jsx', 'md', 'json', 'web', 'api', 'docs', 'public', 'assets', 'styles', 'server', 'client']);
-// Word stems for matching a task: "releasing", "released" and "releases" are `releas`; a few common names for the same
-// task count too. Words under 4 letters only whole (`ci`), and words every rule uses never.
 // A keyword in its other forms: "release" matches "releasing", "released", "releases"; a short one only whole, with an
 // ending (`ci` is not "circuit", `tag` matches "tagging"). A phrase ("db migration") needs every word.
+const LOOKS_ONLY = /^(cat|less|more|head|tail|grep|rg|ag|ls|tree|wc|file|stat|echo|printf|which|type|git\s+(log|show|diff|status|blame|grep|branch|tag\s+-l))(\s|$)/;
 const SUFFIX = /(ing|ed|es|s|e)$/;
 function keywordHit(keyword, promptWords) {
   const parts = keyword.toLowerCase().split(/[^a-z0-9_-]+/).filter(Boolean);
   return parts.length > 0 && parts.every((k) => {
     if (k.length < 5) return [...promptWords].some((w) => w === k || new RegExp(`^${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(s|es|ed|ing|${k.slice(-1)}ing|${k.slice(-1)}ed)$`).test(w));
-    const stem = k.replace(SUFFIX, '');
-    return [...promptWords].some((w) => w.startsWith(stem) && w.length - stem.length <= 4);
+    // "migration" -> `migrat` or `migr` (migrate, migrating); "configuration" -> `configur`; "deletion" -> `delet`.
+    const nouns = /ation$/.test(k) ? [k.slice(0, -5) + 'at', k.slice(0, -5)] : /ion$/.test(k) ? [k.slice(0, -3)] : [];
+    const stems = [k.replace(SUFFIX, ''), ...nouns.filter((x) => x.length >= 4)];
+    return [...promptWords].some((w) => stems.some((stem) => w.startsWith(stem) && w.length - stem.length <= 4));
   });
 }
 
@@ -376,7 +377,7 @@ function shellTargets(command, root, cwd, find = bashWriteTargets) {
     // matches nothing (`rm -rf src/*.tmp` with no .tmp files) touches nothing.
     const files = (git(['ls-files', '-co', '--exclude-standard'], root) || '').split('\n').filter(Boolean);
     const dirs = new Set(files.flatMap((f) => f.split('/').slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join('/'))));
-    out.push(...[...files, ...dirs].filter((f) => pathMatches(f, [rel]) && f.split('/').length === rel.split('/').length));
+    out.push(...[...files, ...dirs].filter((f) => pathMatches(f, [rel]) && (rel.includes('**') || f.split('/').length === rel.split('/').length)));
   }
   return out;
 }
@@ -446,6 +447,8 @@ export function preTool(input, root) {
     // Lifting an enforced rule is checked by nsit itself (assertLiftable), however the command is written.
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'never-say-it-twice records a rule' } };
   }
+  // `--by-person` is for the person's own terminal: from Claude's shell it would lift a rule without their word.
+  if (command !== null && /--by-person\b/.test(command)) return deny('never-say-it-twice: `--by-person` is for the person to type in their own terminal. To lift an enforced rule, quote their words in "said", or ask them.');
   const file = relativePath(root, ti.file_path || ti.notebook_path, input.cwd || root);
   if (command === null && !file) return null;
   // The files this call changes: the one being edited, or what a shell command writes, moves or deletes.
@@ -640,7 +643,9 @@ export function preTool(input, root) {
   }
 
   // 3. Rules scoped to this file or command: bring them up now, once per session.
-  const toolWords = new Set([...units.flatMap((u) => u.text.split(/\s+/).slice(0, 3)), ...touched, file || ''].join(' ').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2));
+  // A call that only reads (`cat`, `grep`, `git log`) is not the task itself.
+  const acting = units.filter((u) => !LOOKS_ONLY.test(u.text));
+  const toolWords = new Set([...acting.flatMap((u) => u.text.split(/\s+/).slice(0, 3)), ...touched, file || ''].join(' ').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2));
   const due = rules.filter((r) => r.status === 'active' && !session.shown.includes(r.id) && !alwaysLoaded(r) && (
     (r.scope.paths.length && touched.some((f) => pathMatches(f, r.scope.paths))) ||
     (command !== null && r.scope.commands.length && commandMatches(command, r.scope.commands) && appliesHere(r, root, input, command)) ||
@@ -673,6 +678,8 @@ const GIT_STATE_CHANGE = /\b(git\s+(merge|pull|fetch|tag|checkout|switch|rebase|
 const FAILURE_KINDS = [
   // The shell saying it has no such program (`sh: eslint: command not found`), before anything a test could print.
   ['command not found', /^\S*sh: (?:line \d+: |\d+: )?(?:command not found: \S+|\S+: command not found|\S+: not found)\s*$|^\S+: command not found\s*$|is not recognized as an internal or external command/im],
+  // Corepack ("This project is configured to use pnpm"), only-allow ("Use \"pnpm install\" for installation in this project").
+  ['wrong package manager', /configured to use (npm|pnpm|yarn|bun)\b|use "(npm|pnpm|yarn|bun) install" for installation|only-allow (npm|pnpm|yarn|bun)/i],
   ['tests failed', /\d+ (failed|failing)|tests? failed|\bFAIL\b|Test Suites?:/],
   ['type error', /error TS\d+|type error|is not assignable/i],
   ['lint failed', /\d+ problems?|lint(ing)? (error|failed)/i],
@@ -696,7 +703,7 @@ const FAILURE_KINDS = [
 // Only failures that say how the project is set up are learned from. A login, network or timeout problem
 // says nothing about it, and a failing test, type check or lint is the code's state, not the command's:
 // learning from those would block `npm test` next time.
-const LEARNABLE = new Set(['missing script', 'command not found', 'module not found', 'missing file', 'database', 'lockfile', 'wrong version', 'permission denied']);
+const LEARNABLE = new Set(['wrong package manager', 'missing script', 'command not found', 'module not found', 'missing file', 'database', 'lockfile', 'wrong version', 'permission denied']);
 
 // `2>&1` moves the error into stdout: read both (the text is only looked at, never kept).
 function errorText(input) {
@@ -918,6 +925,8 @@ const nearName = (a, b) => { const [x, y] = [bareName(a), bareName(b)]; return x
 // program and its near name (`python` -> `python3`). Anything less is left to Claude, and to the two-session count.
 function confirmedFix(root, failed, worked, raw) {
   if (['command not found', 'module not found'].includes(failed.kind) && viaRunner(failed.main, raw)) return true;
+  // `npm install` refused for pnpm -> `pnpm install`: the same job by the package manager the project names.
+  if (failed.kind === 'wrong package manager') return RUNNERS.has(firstWord(worked)) && firstWord(worked) !== firstWord(failed.main) && doesSameJob(failed.main, worked);
   if (failed.kind === 'command not found') return doesSameJob(failed.main, worked) || viaWrapper(failed.main, raw) || scriptRuns(root, failed, worked);
   if (failed.kind !== 'missing script' || firstWord(failed.main) !== firstWord(worked) || !scriptTool(worked)) return false;
   const scripts = packageScripts(root, failed.dir, scriptTool(worked));
@@ -1035,13 +1044,15 @@ export function postTool(input, root) {
     // A fix is a real command from the same tool or script family, in the same package, not `cat build.log`.
     // The latest failure it may fix, not an older one.
     const related = main && !READ_ONLY.test(main) &&
-      [...failures].reverse().find((f) => f.main && f.main !== main && (f.dir || '') === here && (mayFix(f.main, main) || viaRunner(f.main, command)));
+      [...failures].reverse().find((f) => f.main && f.main !== main && (f.dir || '') === here &&
+        (mayFix(f.main, main) || viaRunner(f.main, command) || (f.kind === 'command not found' && (viaWrapper(f.main, command) || scriptRuns(root, f, main)))));
     if (related) {
       const state = loadState(root);
       const f = state.failures[failureKey(root, related.main, related.kind, related.dir)];
       const dir = related.dir || '';
       if (confirmedFix(root, related, main, command)) {
-        const fix = viaRunner(related.main, command) || main;
+        // The wrapper as it was typed (`./mvnw test`), not its bare name.
+        const fix = viaRunner(related.main, command) || (viaWrapper(related.main, command) && String(command).trim().split(/\s+/).slice(0, related.main.split(/\s+/).length).join(' ')) || main;
         const lesson = keepLesson(root, state, {
           main: related.main, kind: related.kind, dir, fix,
           why: `\`${related.main}\` failed (${related.kind}) and \`${fix}\` did the same job`,

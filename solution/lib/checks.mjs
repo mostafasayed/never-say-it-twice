@@ -35,7 +35,7 @@ function tableValue(text, tables, key = 'version') {
 }
 function packageVersion(root) {
   const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
-  try { const v = JSON.parse(read('package.json') || '{}').version; if (v) return v; } catch { /* not JSON */ }
+  for (const f of ['package.json', 'composer.json']) { try { const v = JSON.parse(read(f) || '{}').version; if (v) return v; } catch { /* not JSON */ } }
   for (const [f, tables] of Object.entries(TABLE_VERSION)) { const v = tableValue(read(f), tables); if (v) return v; }
   const gradle = read('gradle.properties').match(/^\s*version\s*=\s*(\d+\.\d+[\w.+-]*)/m)?.[1] ||
     (read('build.gradle') + read('build.gradle.kts')).match(/^\s*version\s*=\s*["'](\d+\.\d+[\w.+-]*)["']/m)?.[1];
@@ -44,6 +44,11 @@ function packageVersion(root) {
   const pom = read('pom.xml').replace(/<parent>[\s\S]*?<\/parent>|<dependencies>[\s\S]*?<\/dependencies>|<build>[\s\S]*?<\/build>/g, '');
   const mvn = pom.match(/<version>\s*(\d+\.\d+[\w.+-]*)\s*<\/version>/)?.[1];
   if (mvn) return mvn;
+  // setup.py `version="1.2.0"`, mix.exs `version: "1.2.0"`, pubspec.yaml `version: 1.2.0+3`.
+  const other = read('setup.py').match(/\bversion\s*=\s*["'](\d+\.\d+[\w.+-]*)["']/)?.[1] ||
+    read('mix.exs').match(/^\s*version:\s*"(\d+\.\d+[\w.+-]*)"/m)?.[1] ||
+    read('pubspec.yaml').match(/^version:\s*["']?(\d+\.\d+[\w.-]*)/m)?.[1];
+  if (other) return other;
   return read('VERSION').trim().match(/^v?(\d+\.\d+[\w.+-]*)$/)?.[1] || null;
 }
 // The version a release tag names: `v2.0.0`, `2.0.0`, `release-2.0`, `release/2.0`, `version-2.0`, `<project>@2.0.0`.
@@ -211,6 +216,13 @@ function makeTargets(root) {
   }
 }
 
+// A justfile's recipes (`deploy:`, `test *args:`, `@build:`), or null without one.
+function justRecipes(root) {
+  const file = ['justfile', 'Justfile', '.justfile'].find((f) => fs.existsSync(path.join(root, f)));
+  if (!file) return null;
+  try { return new Set([...fs.readFileSync(path.join(root, file), 'utf8').matchAll(/^@?([A-Za-z0-9_-]+)(?:\s+[^:=\n]*)?:(?!=)/gm)].map((m) => m[1])); } catch { return null; }
+}
+
 const FILE_NAME = /^[\w.-]+\.(md|json|ya?ml|toml|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|css|scss|html|sh|sql|lock|env|txt|cfg|ini)$/;
 
 // A backticked token that names a file or folder in this repo. Not `@scope/pkg`, `origin/main`,
@@ -324,6 +336,8 @@ export function staleReason(root, token, fileDir, ctx) {
   }
   const make = token.match(/^make\s+([\w.-]+)/);
   if (make && ctx.targets && !ctx.targets.has(make[1])) return `there is no \`${make[1]}\` target in the Makefile`;
+  const just = token.match(/^just\s+([\w-]+)/);
+  if (just && ctx.recipes && !ctx.recipes.has(just[1])) return `there is no \`${just[1]}\` recipe in the justfile`;
   const words = token.split(/\s+/);
   // `cargo xtask ci` in a repo with no Cargo.toml: the tool has nothing to work on.
   const manifest = MANIFEST_OF[words[0]];
@@ -389,7 +403,7 @@ const MAX_INSTRUCTION_LINES = 200; // Claude Code's memory docs suggest staying 
 // Hand-written instruction lines that point at things the code no longer has.
 export function scanInstructions(root) {
   const findings = [];
-  const ctx = { pm: packageManager(root), targets: makeTargets(root), files: trackedFiles(root), deps: projectWords(root) };
+  const ctx = { pm: packageManager(root), targets: makeTargets(root), recipes: justRecipes(root), files: trackedFiles(root), deps: projectWords(root) };
   const seen = [];
   for (const file of instructionFiles(root).filter((f) => !isManagedFile(f))) {
     const lines = fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n').split('\n');
@@ -490,7 +504,7 @@ function scopeGone(root, rule, files) {
 
 // Rules in the store whose anchors (backticked paths, scripts, the paths they apply to) no longer exist.
 export function staleRules(root, store) {
-  const ctx = { pm: packageManager(root), targets: makeTargets(root), files: trackedFiles(root), allFiles: projectFiles(root), deps: projectWords(root), lineMentions: () => true };
+  const ctx = { pm: packageManager(root), targets: makeTargets(root), recipes: justRecipes(root), files: trackedFiles(root), allFiles: projectFiles(root), deps: projectWords(root), lineMentions: () => true };
   const out = [];
   for (const r of active(store)) {
     let reason = null;
@@ -610,15 +624,32 @@ const WRITES_LAST = /^(cp|ln|install|rsync)$/; // `cp src/generated/a.ts /tmp/` 
 const WRITE_REDIRECT = /^(>|>>|>\||&>|&>>|<>)$/;
 // An inline script that writes (`python3 -c "open('f','w')…"`, `node -e "fs.writeFileSync('f')"`, a heredoc script):
 // the paths it names.
-const INLINE_WRITES = /\bopen\([^)]*['"][wax]\+?b?['"]|write(?:File|FileSync|_text|_bytes)|File\.(write|delete|open\([^)]*['"]w)|file_put_contents|unlink|rmSync|rmdir|rename|remove\(|shutil\.|truncate|appendFile|copyFile|fopen\([^)]*['"][wa]/;
+const INLINE_WRITES = /\bopen\([^)]*['"][wax]\+?b?['"]|write(?:File|FileSync|TextFile|TextFileSync|_text|_bytes)|File\.(write|delete|open\([^)]*['"]w)|file_put_contents|unlink|rmSync|rmdir|rename|remove\(|shutil\.|truncate|appendFile|copyFile|fopen\([^)]*['"][wa]/;
 const INTERPRETER = /^(python[\d.]*|node|perl|ruby|deno|bun|php|tsx|ts-node)$/;
-const FORMATTER_WRITES = (pos, flags) => flags.has('--write') || flags.has('--fix') || (flags.has('-w') && /^(prettier|gofmt|goimports|shfmt)$/.test(pos[0])) ||
-  /^(black|isort|autopep8)$/.test(pos[0]) || (pos[0] === 'ruff' && pos[1] === 'format') || (pos[0] === 'cargo' && pos[1] === 'fmt');
+const FORMATTER_WRITES = (pos, flags) => !flags.has('--check') && !flags.has('--diff') && !flags.has('--dry-run') && !flags.has('-l') && (flags.has('--write') || flags.has('--fix') || (flags.has('-w') && /^(prettier|gofmt|goimports|shfmt)$/.test(pos[0])) ||
+  /^(black|isort|autopep8)$/.test(pos[0]) || (pos[0] === 'ruff' && pos[1] === 'format') || (pos[0] === 'cargo' && pos[1] === 'fmt'));
 // The files a patch changes (`+++ b/src/a.ts`, and `--- a/src/a.ts` for one it deletes).
 const patchTargets = (text) => [...String(text || '').matchAll(/^(?:\+\+\+|---) (?:[ab]\/)?(\S+)/gm)].map((m) => m[1]).filter((f) => f !== '/dev/null');
 
 // Files a shell line writes, moves or deletes, from where the line starts. `read(file)` gives a patch file's text.
+// `npm run format` writes what its script writes: the line with each package script it runs added, one level deep,
+// run from that package's folder (`cd web && prettier -w src`).
+const BUILTIN = /^(install|i|ci|add|remove|rm|uninstall|update|up|upgrade|init|create|exec|dlx|x|link|publish|pack|outdated|audit|why|info|view|list|ls|config|cache|login|logout|whoami|version|help)$/;
+function withScripts(command, read) {
+  const bodies = [];
+  for (const u of shellUnits(command)) {
+    const [tool, a, b] = u.words;
+    if (!/^(npm|pnpm|yarn|bun)$/.test(tool) || u.cwd === null) continue;
+    const name = a === 'run' || a === 'run-script' ? b : tool === 'npm' ? (/^(test|start|stop|restart)$/.test(a) ? a : null) : a && !a.startsWith('-') && !BUILTIN.test(a) ? a : null;
+    let body;
+    try { body = name && JSON.parse(read(path.join(u.cwd || '.', 'package.json')) || '{}').scripts?.[name]; } catch { /* not JSON */ }
+    if (typeof body === 'string') bodies.push(u.cwd ? `cd ${JSON.stringify(u.cwd)} && ${body}` : body);
+  }
+  return bodies.length ? `${command}\n${bodies.join('\n')}` : command;
+}
+
 export function bashWriteTargets(command, { read = () => '' } = {}) {
+  command = withScripts(command, read);
   const out = [];
   for (const u of shellUnits(command)) {
     for (const r of u.redirs) if (WRITE_REDIRECT.test(r.op) && !/^&?\d+$/.test(r.target)) out.push(from(u, r.target));
@@ -637,8 +668,12 @@ export function bashWriteTargets(command, { read = () => '' } = {}) {
       add(...(input ? patchTargets(read(from(u, input))) : []), ...(args[0] && args[0] !== input ? [args[0]] : []), ...patchTargets(u.heredoc));
     }
     else if (prog === 'awk' && args[0] === 'inplace') add(...args.slice(2)); // gawk -i inplace '…' f
-    else if (prog === 'find' && u.words.some((w) => /^-(delete|exec|execdir)$/.test(w))) add(args[0] || '.');
+    // `find … -delete`: bashRecursiveTargets (only what it matches).
     else if (prog === 'dd') add(...args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3)));
+    // `vim -c "%s/a/b/g|wq" f`, `ex +wq f`: an editor run with a write command writes its files.
+    else if (/^(vim?|nvim|ex)$/.test(prog) && u.words.some((w, i) => (/^(-c|--cmd)$/.test(u.words[i - 1]) || w.startsWith('+')) && /(^|[|:+])\s*(w|wq|x|wa|wqa|xa|write|update|sav\w*)!?(\s|$|\|)/.test(w))) {
+      add(...u.words.slice(1).filter((w, i) => !w.startsWith('-') && !w.startsWith('+') && !/^(-c|--cmd)$/.test(u.words[i])));
+    }
     else if (prog === 'curl') add(valueOf(u.words, ['-o', '--output']));
     else if (prog === 'wget') add(valueOf(u.words, ['-O', '--output-document']), valueOf(u.words, ['-P', '--directory-prefix']));
     else if (prog === 'tar' && (flags.has('-x') || /^[a-z]*x/.test(args[0] || ''))) add(valueOf(u.words, ['-C', '--directory']) || '.');
@@ -687,7 +722,8 @@ export function bashCopySources(command) {
 // Folders a line works through recursively, so every file under them counts as touched: `rm -r`, `find … -delete`,
 // `git clean`, `git checkout|restore -- dir`, a formatter or fixer on a folder (`prettier -w src`, `black .`,
 // `eslint --fix .`), `chmod -R`, an archive unpacked into one.
-export function bashRecursiveTargets(command) {
+export function bashRecursiveTargets(command, { read = () => '' } = {}) {
+  command = withScripts(command, read);
   const out = [];
   for (const u of shellUnits(command)) {
     const { pos, flags } = wordParts(u.words);
@@ -696,9 +732,25 @@ export function bashRecursiveTargets(command) {
     const add = (...ts) => out.push(...ts.filter(Boolean).map((t) => from(u, t)));
     const recursive = flags.has('-r') || flags.has('-R') || flags.has('--recursive');
     if ((prog === 'rm' && recursive) || prog === 'rmdir' || ((prog === 'chmod' || prog === 'chown' || prog === 'chgrp') && recursive)) add(...args.slice(prog === 'rm' || prog === 'rmdir' ? 0 : 1));
-    else if (prog === 'find' && u.words.some((w) => /^-(delete|exec|execdir|ok|okdir)$/.test(w))) add(args[0] && !args[0].startsWith('-') ? args[0] : '.');
+    else if (prog === 'find' && u.words.some((w) => /^-(delete|exec|execdir|ok|okdir)$/.test(w))) {
+      // `find . -name .DS_Store -delete` touches only what it matches: those files, not the whole tree.
+      const start = args[0] && !args[0].startsWith('-') ? args[0] : '.';
+      const name = valueOf(u.words, ['-name', '-iname']);
+      const where = valueOf(u.words, ['-path', '-wholename', '-ipath']);
+      if (name || where) out.push(from(u, where ? where.replace(/^\.\//, '') : `${start === '.' ? '' : `${start.replace(/\/$/, '')}/`}**/${name}`));
+      else add(start);
+    }
     else if (prog === 'git' && ['checkout', 'restore', 'rm'].includes(args[0]) && (args[0] !== 'rm' || recursive)) add(...args.slice(1).filter((a) => !/^[\w.-]*[~^]\d*$|^HEAD/.test(a)));
     else if (prog === 'git' && args[0] === 'clean' && !flags.has('-n') && !flags.has('--dry-run')) add(...(args.length > 1 ? args.slice(1) : ['.']));
+    // `git reset --hard`: every tracked file goes back to the commit.
+    else if (prog === 'git' && args[0] === 'reset' && ['--hard', '--merge', '--keep'].some((f) => flags.has(f))) add('.');
+    // `go fmt ./...`: the packages under it.
+    else if (prog === 'go' && (args[0] === 'fmt' || (args[0] === 'mod' && args[1] === 'tidy'))) add(...(args[0] === 'fmt' && args.length > 1 ? args.slice(1).map((a) => a.replace(/\/?\.\.\.$/, '') || '.') : ['.']));
+    // Codemods rewrite every file under their paths: `jscodeshift -t t.js src`, `fastmod a b src`, `sd a b f`,
+    // `codemod -d src a b`, `comby a b -i -d src`. Not their dry runs.
+    else if (prog === 'jscodeshift' && !flags.has('-d') && !flags.has('--dry')) add(...args.filter((a) => a !== valueOf(u.words, ['-t', '--transform'])));
+    else if (prog === 'fastmod' || prog === 'sd') add(...(args.length > 2 ? args.slice(2) : prog === 'fastmod' ? ['.'] : []));
+    else if (prog === 'codemod' || (prog === 'comby' && flags.has('-i'))) add(valueOf(u.words, ['-d', '--directory']) || '.');
     else if (FORMATTER_WRITES([prog, ...args], flags) || (prog === 'gofmt' && flags.has('-w')) || (prog === 'eslint' && flags.has('--fix'))) add(...args.filter((a) => !/^(format|fmt|check)$/.test(a)));
   }
   return [...new Set(out)];

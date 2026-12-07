@@ -45,7 +45,8 @@ function tokenize(text) {
     if (c === "'") {
       const j = text.indexOf("'", i + 1);
       const stop = j < 0 ? text.length : j;
-      word().v += text.slice(i + 1, stop);
+      if (!word().q) w.lead = w.v;
+      w.v += text.slice(i + 1, stop);
       w.q = true;
       w.single = true; // no $VAR inside single quotes
       i = stop + 1;
@@ -58,7 +59,8 @@ function tokenize(text) {
         if (text[j] === '\\' && /["\\$`]/.test(text[j + 1] || '')) s += text[++j];
         else s += text[j];
       }
-      word().v += s;
+      if (!word().q) w.lead = w.v;
+      w.v += s;
       w.q = true;
       i = j + 1;
       continue;
@@ -104,9 +106,26 @@ const WRAPPER_VALUE_FLAGS = {
   sudo: /^-[ugCDhprtU]$/, doas: /^-[uC]$/, env: /^-[uS]$|^--unset$/, nice: /^-n$/, ionice: /^-[cnp]$/, chrt: /^-p$/,
   timeout: /^-[sk]$|^--(signal|kill-after)$/, stdbuf: /^-[ioe]$/, watch: /^-[ndgq]$|^--(interval|differences)$/,
   xargs: /^-[IJLnPsdEa]$/, flock: /^-[wE]$/, taskset: /^-[c]$/, caffeinate: /^-[tw]$/, setsid: /^$/, nohup: /^$/,
-  command: /^$/, exec: /^-a$/, builtin: /^$/, chronic: /^$/, unbuffer: /^$/, corepack: /^$/, time: /^$/, script: /^-[c]$/,
+  parallel: /^-[jSI]$|^--(jobs|sshlogin)$/, command: /^$/, exec: /^-a$/, builtin: /^$/, chronic: /^$/, unbuffer: /^$/, corepack: /^$/, time: /^$/, script: /^-[c]$/,
 };
 const SHELLS = /^(?:ba|z|da|k|fi|c|tc)?sh$/;
+
+// The paths a command prints, for `xargs` and `$(…)`: `find src -name '*.ts'` -> `src/**/*.ts`, `ls a b` -> a b.
+// Nothing for a command whose output can't be told from its words (`cat list.txt`).
+function listed(unit) {
+  const w = unit?.words || [];
+  const args = (from) => w.slice(from).filter((x) => !x.startsWith('-'));
+  if (w[0] === 'find') {
+    const at = (names) => { const i = w.findIndex((x) => names.includes(x)); return i > 0 ? w[i + 1] : null; };
+    const start = (w[1] && !w[1].startsWith('-') ? w[1] : '.').replace(/\/$/, '');
+    const where = at(['-path', '-wholename', '-ipath']);
+    const name = at(['-name', '-iname']);
+    return [where || `${start}/**${name ? `/${name}` : ''}`];
+  }
+  if (/^(ls|echo|printf)$/.test(w[0])) return args(1);
+  if (w[0] === 'git' && w[1] === 'ls-files') return args(2).length ? args(2) : ['**'];
+  return [];
+}
 
 // Each simple command the line runs, in order: { words, text, cwd, redirs, heredoc, prefix }.
 // `cwd` is relative to where the line starts ('' there), or absolute after `cd /abs`; null once it can't be told.
@@ -129,8 +148,12 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
   const nested = (body) => units.push(...shellUnits(body, { cwd, vars, aliases }, depth + 1));
 
   const finish = (sep) => {
-    const ws = words.map((w) => ({ ...w, v: w.q && w.single ? w.v : expand(w.v) }));
-    let unit = runUnit(ws, { redirs, heredoc, herestring, piped });
+    // `src/{gen,tmp}` is `src/gen src/tmp` (one level, unquoted).
+    const ws = words.map((w) => ({ ...w, v: w.q && w.single ? w.v : expand(w.v) }))
+      .flatMap((w) => { const b = !w.q && w.v.match(/^(.*?)\{([^{}]*,[^{}]*)\}(.*)$/); return b ? b[2].split(',').map((x) => ({ ...w, v: b[1] + x + b[3] })) : [w]; });
+    // `c="npm install"; $c`: an unquoted variable is split into words again, so the command is `npm install`.
+    const split = ws[0] && !ws[0].q && ws[0].v !== words[0].v && /\s/.test(ws[0].v);
+    let unit = split ? (nested(ws.map((w) => w.v).join(' ')), null) : runUnit(ws, { redirs, heredoc, herestring, piped });
     // `exec 3> f`, `: > f`: no command left, but the redirect still writes.
     if (!unit && redirs.some((r) => /^(>|>>|>\||&>|&>>|<>)$/.test(r.op))) unit = { words: [], text: '', cwd, redirs, heredoc: null, herestring: null, prefix: null };
     words = []; redirs = []; heredoc = null; herestring = null;
@@ -156,7 +179,8 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
     if (ws[0]?.v === 'function') { const at = ws.findIndex((w) => w.v === '{'); return at > 0 ? runUnit(ws.slice(at + 1), io) : null; }
     if (ws[0]?.v === 'trap' && ws[1]) { nested(ws[1].v); return null; }
     if (ws[0] && !ws[0].q && aliases[ws[0].v] !== undefined) { nested([aliases[ws[0].v], ...ws.slice(1).map((w) => w.v)].join(' ')); return null; }
-    while (ws.length && /^[A-Za-z_]\w*=/.test(ws[0].v) && !ws[0].q) {
+    // `F=src/x`, `c="npm install"`: an assignment when the name and `=` are unquoted.
+    while (ws.length && /^[A-Za-z_]\w*=/.test(ws[0].v) && (!ws[0].q || /^[A-Za-z_]\w*=/.test(ws[0].lead || ''))) {
       const [name, ...value] = ws[0].v.split('=');
       if (ws.length === 1) { vars[name] = value.join('='); return null; } // `F=src/x` on its own sets it
       ws = ws.slice(1); // `NODE_ENV=x npm i`: only for that command
@@ -185,16 +209,20 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
         if (prog === 'taskset' && /^(0x)?[\da-f]+$/i.test(ws[i]?.v || '')) i++; // the mask
         if (prog === 'script' && ws[i] && ws[i + 1]) i++; // `script -q /dev/null npm i`: the log file, then the command
         if (i >= ws.length) return null;
-        // `watch "npm i"` hands its one argument to `sh -c`.
-        if (prog === 'watch' && ws.length - i === 1 && /\s/.test(ws[i].v)) { nested(ws[i].v); return null; }
-        ws = ws.slice(i);
+        // `parallel npm i ::: a b`: the command is what comes before `:::`.
+        const end = prog === 'parallel' ? ws.findIndex((w, k) => k >= i && /^:::+\+?$/.test(w.v)) : -1;
+        // `find src/gen | xargs rm`: xargs adds what the piped command lists.
+        const rest = [...ws.slice(i, end < 0 ? undefined : end), ...(prog === 'xargs' ? listed(io.piped).map((v) => ({ v, q: false })) : [])];
+        // `watch "npm i"`, `parallel "npm i {}" ::: a` hand their one argument to `sh -c`.
+        if ((prog === 'watch' || prog === 'parallel') && rest.length === 1 && /\s/.test(rest[0].v)) { nested(rest[0].v); return null; }
+        ws = rest;
+        if (!ws.length) return null;
         continue;
       }
       if (prog === 'eval') { nested(ws.slice(1).map((w) => w.v).join(' ')); return null; }
-      // Runners that take the command as one string: `su -c "…"`, `nix-shell --run "…"`, `watch "npm i"`, `parallel ::: …`.
+      // Runners that take the command as one string: `su -c "…"`, `nix-shell --run "…"`.
       if ((prog === 'su' || prog === 'runuser') && ws.some((w) => w.v === '-c' || w.v === '--command')) { nested(ws[ws.findIndex((w) => w.v === '-c' || w.v === '--command') + 1]?.v || ''); return null; }
       if (prog === 'nix-shell' && ws.some((w) => w.v === '--run' || w.v === '--command')) { nested(ws[ws.findIndex((w) => w.v === '--run' || w.v === '--command') + 1]?.v || ''); return null; }
-      if ((prog === 'watch' || prog === 'parallel') && ws.length === 2 && /\s/.test(ws[1].v)) { nested(ws[1].v); return null; }
       // Tool-version runners: `mise exec -- npm i`, `asdf exec npm i`, `volta run npm i`, `fnm exec --using=20 npm i`,
       // `direnv exec . npm i`, `arch -arm64 npm i`, `nix develop -c npm i`.
       const runner = ({ mise: ['exec', 'x'], rtx: ['exec', 'x'], asdf: ['exec'], volta: ['run'], fnm: ['exec'], direnv: ['exec'], nix: ['develop', 'shell'] })[prog];
@@ -208,6 +236,12 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
         continue;
       }
       if (prog === 'arch' && /^-/.test(ws[1]?.v || '')) { ws = ws.slice(2); continue; }
+      // Secret injectors run what follows `--`: `op run --env-file .env -- npm i`, `doppler run -- …`, `aws-vault exec dev -- …`.
+      const injector = ({ op: 'run', doppler: 'run', infisical: 'run', 'aws-vault': 'exec', chamber: 'exec', dotenv: null, 'dotenvx': 'run' })[prog];
+      if (injector !== undefined && (injector === null || ws[1]?.v === injector)) {
+        const dash = ws.findIndex((w) => w.v === '--');
+        if (dash > 0) { ws = ws.slice(dash + 1); continue; }
+      }
       if (SHELLS.test(prog)) {
         // `bash -c "…"`, `bash -lc '…'`: the string is the command.
         const cIdx = ws.findIndex((w, i) => i > 0 && /^-[a-z]*c[a-z]*$/i.test(w.v));
@@ -261,7 +295,8 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
       words.push(t);
       continue;
     }
-    if (t.op === 'sub') { nested(t.body); words.push({ v: '$(…)', q: true }); continue; }
+    // `rm $(find src/gen -name '*.ts')`: the outer command gets what the inner one lists.
+    if (t.op === 'sub') { const at = units.length; nested(t.body); const inner = listed(units.slice(at).at(-1)); words.push(...(inner.length ? inner.map((v) => ({ v, q: false })) : [{ v: '$(…)', q: true }])); continue; }
     if (t.op === 'redir') {
       const target = toks[i + 1];
       if (target && target.op === undefined) {

@@ -127,7 +127,7 @@ ${NSIT} add <<'EOF'
 EOF
 Optional fields:
 - "scope": leave out for the whole project. {"paths":["src/legacy/**"]} for a folder or files; {"commands":["prisma migrate"]} for one command; {"keywords":["release"]} for a kind of task. Keep a rule where it belongs, and no wider than what the person named: "leave the billing schema alone" is the schema file (look it up: packages/billing/schema.sql), not all of packages/billing/**.
-- "until": when it ends by itself: "branch-merged:<branch>" (check git branch -a for the real name), "tag:<tag>", "version:<x.y.z>", "date:<YYYY-MM-DD>", "file-exists:<path>", "file-missing:<path>".
+- "until": when it ends by itself: "branch-merged:<branch>" (check git branch -a for the real name), "tag:<tag>", "version:<x.y.z>", "date:<YYYY-MM-DD>", "file-exists:<path>", "file-missing:<path>", "pr-merged:<number>"; anything else as said ("when Sara is back"): retire it when the person says so.
 - "enforce": {"commands":["npm install"]} or {"paths":["src/generated/"]} for a never/don't rule that must be blocked, not just remembered. A command matches with any arguments after it; end it with $ for exactly that command ("flutter test$" blocks the bare run, not "flutter test test/x"); "unless":["pnpm e2e --grep"] lists forms that stay allowed. "enforce": true blocks what "scope" names.
 - "kind": "lesson" for something learned from a failure. "why" then says what went wrong, in your own words: never paste raw error output (it can hold keys or tokens).
 - "replaces": "<id>" to update a rule (ids: ${NSIT} list). "replaces_line": the exact text of a hand-written CLAUDE.md line that is outdated or contradicted: it gets removed. Never leave two lines that disagree; never add a duplicate.
@@ -163,7 +163,7 @@ export function sessionStart(input, root) {
   }
   if (findings.length) {
     const label = { stale: 'stale', misplaced: 'in the wrong place', duplicate: 'duplicate', contradiction: 'contradicts another line', long: 'too long' };
-    lines.push(`\nHand-written instructions that need cleaning. Check each against the code; if it is wrong, fix it in this session without waiting to be asked, even when the task is about something else (except a contradiction: ask the person which line holds before changing either): record the corrected rule with nsit add and "replaces_line" (the old line is removed), or edit the line in place for a move; shorten a file that is too long the way its note says. Never add a second line next to it. Then tell the person in one line what you changed:\n${findings.slice(0, 12).map((f) => `- ${f.where} (${label[f.kind]}): "${f.text}": ${f.detail}`).join('\n')}`);
+    lines.push(`\nHand-written instructions that need cleaning. Check each against the code; if it is wrong, fix it in this session without waiting to be asked, even when the task is about something else (except a contradiction: ask the person which line holds before changing either): record the corrected rule with nsit add and "replaces_line" (the old line is removed), or edit the line in place for a move; shorten a file that is too long the way its note says. Never add a second line next to it. Then tell the person in one line what you changed:\n${findings.slice(0, 12).map((f) => `- ${f.where} (${label[f.kind]}): "${f.text}": ${f.detail}`).join('\n')}${findings.length > 12 ? `\n(${findings.length - 12} more: run ${NSIT} check after these)` : ''}`);
     notes.push(`${findings.length} instruction${findings.length > 1 ? 's' : ''} to clean`);
   }
   if (unused.length) {
@@ -174,6 +174,14 @@ export function sessionStart(input, root) {
   const here = relativePath(root, input.cwd || root) || '';
   const local = here ? active(store).filter((r) => r.fix && r.scope.paths.length && (here === lessonDir(r) || here.startsWith(`${lessonDir(r)}/`))) : [];
   if (local.length) lines.push(`\nLessons for ${here}:\n${local.map((r) => `- ${renderRule(r)}`).join('\n')}`);
+  // Compaction drops what the hooks brought up earlier in this session: say it again.
+  if (input.source === 'compact') {
+    const session = loadSession(input.session_id, root);
+    const again = active(store).filter((r) => session.shown.includes(r.id) && !alwaysLoaded(r));
+    if (again.length) lines.push(`\nRules brought up earlier in this session (still in force):\n${again.map((r) => `- ${renderRule(r)}`).join('\n')}`);
+    session.reminded = [];
+    saveSession(input.session_id, session, root);
+  }
   const count = active(store).length;
   return context('SessionStart', lines.join('\n'), {
     systemMessage: `never-say-it-twice: ${count} rule${count === 1 ? '' : 's'} kept${notes.length ? `; ${notes.join('; ')}` : ''}`,
@@ -186,7 +194,10 @@ const DECISION = new RegExp(String.raw`\b(always|never|from now on|going forward
   // Said in passing, while asking for something else: "Sara asked us to…", "let's not touch X till it lands".
   String.raw`let'?s not|let us not|hold off|heads[- ]up|fyi|off[- ]limits|hands off|keep (away from|out of|off)|freeze|frozen|for now|` +
   String.raw`(asked|wants?|told) (us|me|you|everyone|the team) (to|not to)|(is|are|'s|'re) (changing|reworking|rewriting|redoing|refactoring|migrating)|` +
-  String.raw`we (use|'re using|are using|always|never|don'?t|stopped|moved to|switched to)|our (convention|policy|standard))\b`, 'i');
+  String.raw`we (use|'re using|are using|always|never|don'?t|stopped|moved to|switched to)|our (convention|policy|standard)|` +
+  // "Tomás owns the migrations", "the mobile app depends on it", "deploy on Tuesdays only", "PRs need two approvals", "Use pnpm here".
+  String.raw`owns?|in charge of|depends? on|relies on|\w+(days?|ends?|ings?|here) only|only (on|after|before|from|by|during|via|through|with)|needs? (to|two|a|an|\d)|requires?|required|^\s*use|gets? (wiped|reset|deleted|overwritten)|lives? in)\b`, 'i');
+const LIFTS = /\b(lift|retire|remove|drop|delete|end|unfreeze|no longer|not anymore|doesn'?t apply|can (now )?(edit|touch|change|use|run)|(ok|okay|fine|free) to|go ahead|exception|override|done with|is merged|has merged|landed|is over|forget (that|the) rule)\b/i;
 const CORRECTION = /^\s*(no[,.! ]|nope|wrong|actually|that's not|thats not)/i;
 const REPEATED = new RegExp([
   String.raw`i (already |just )?(told|asked|said|reminded) (you|this|that)`, String.raw`i('ve| have) (already )?(told|asked|said)`,
@@ -197,10 +208,23 @@ const REPEATED = new RegExp([
   String.raw`as i (said|mentioned|told you)`, String.raw`like i (said|told you)`, String.raw`not (this |that )?again`, String.raw`(^|[.!?]\s*)again\s*[?!]+`, String.raw`(you did|you're doing|you are doing|why) .{0,30}again\s*[?!]`,
   String.raw`(you )?(forgot|ignored|missed) (it |this |that |the rule )?again`, String.raw`you('re| are)? still (doing|using|running) (it|that|this)`,
   String.raw`remember (what i said|i told you)`, String.raw`stop doing (that|this)`, String.raw`same mistake`,
+  String.raw`(second|third|fourth|fifth|\d+(st|nd|rd|th)) time (you|i|we|that|this)`, String.raw`[\w-]+ again\s*\?+\s+(we|i|you|it'?s|that'?s|use|not)\b`, String.raw`(ugh|seriously|come on)\b[^.?!]{0,40}\bagain\b`, String.raw`(we|i) (already )?covered (this|that)`,
+  String.raw`keeps? happening`, String.raw`you were (told|asked)`, String.raw`once more\s*[:,!]`,
 ].map((p) => `\\b${p}`).join('|'), 'i');
 
 // The distinctive words in a rule's paths: `src/pages/checkout/**` -> checkout.
 const GENERIC_PATH_WORDS = new Set(['src', 'lib', 'app', 'apps', 'pages', 'page', 'components', 'component', 'packages', 'index', 'test', 'tests', 'spec', 'utils', 'util', 'common', 'shared', 'core', 'main', 'js', 'ts', 'tsx', 'jsx', 'md', 'json', 'web', 'api', 'docs', 'public', 'assets', 'styles', 'server', 'client']);
+// Word stems for matching a task: "releasing", "released" and "releases" are `releas`; a few common names for the same
+// task count too. Words under 4 letters only whole (`ci`), and words every rule uses never.
+const SAME_TASK = { ship: 'releas', cut: 'releas', publish: 'releas', tag: 'releas', tagging: 'releas', migrate: 'migrat', deploy: 'deploy', rollout: 'deploy' };
+const COMMON = new Set(['always', 'before', 'should', 'instead', 'please', 'change', 'update', 'project', 'files', 'running', 'command', 'commands', 'never', 'because', 'whatever', 'without', 'anything', 'something', 'everything', 'really', 'little', 'things', 'first', 'after', 'other', 'there', 'their', 'which', 'while', 'where', 'about']);
+export function taskStems(text) {
+  return String(text).split(/[^a-z0-9]+/).filter((w) => w && !COMMON.has(w)).flatMap((w) => {
+    const stem = w.length >= 6 ? w.slice(0, 6) : w.length >= 5 ? w.replace(/(es|s|e|ed)$/, '') : w;
+    return SAME_TASK[w] ? [stem, SAME_TASK[w]] : [stem];
+  });
+}
+
 function pathWords(paths) {
   return [...new Set(paths.flatMap((p) => p.toLowerCase().split(/[^a-z0-9]+/)).filter((w) => w.length > 3 && !GENERIC_PATH_WORDS.has(w)))];
 }
@@ -224,18 +248,29 @@ export function userPrompt(input, root) {
   }
   // Rules meant for a kind of task, or for a folder the task names: bring them up only then.
   const session = loadSession(input.session_id, root);
+  // Whether the person's latest message lifts a rule: only then may an enforced one be retired.
+  const liftAsked = LIFTS.test(prompt);
+  if (Boolean(session.liftAsked) !== liftAsked) { session.liftAsked = liftAsked; saveSession(input.session_id, session, root); }
   const lower = prompt.toLowerCase();
   const promptWords = new Set(lower.split(/[^a-z0-9_-]+/).filter(Boolean));
   // Packages the prompt names outright ("in packages/web", "packages/web/README.md"): a lesson for another package stays
   // quiet even when the command name matches ("run npm run verify in packages/web" is not billing's verify).
-  const namedPackages = new Set((prompt.match(/[\w.-]+(?:\/[\w.-]+)+/g) || []).map((t) => t.replace(/[.,;:!?]+$/, ''))
-    .filter((t) => !t.includes('..') && fs.existsSync(path.join(root, t)))
-    .map((t) => packageDir(root, fs.statSync(path.join(root, t)).isDirectory() ? path.join(root, t) : path.dirname(path.join(root, t)), ''))
-    .filter((d) => d !== null));
-  const elsewhere = (r) => r.kind === 'lesson' && r.scope.paths.length > 0 && namedPackages.size > 0 && !namedPackages.has(lessonDir(r));
+  // A rule kept with other folders stays quiet even when a word matches ("the billing address label in packages/web").
+  const namedPaths = (prompt.match(/[\w.-]+(?:\/[\w.-]+)+\/?/g) || []).map((t) => t.replace(/[.,;:!?]+$/, '').replace(/\/+$/, ''))
+    .filter((t) => !t.includes('..') && fs.existsSync(path.join(root, t)));
+  const ruleDirs = (r) => r.scope.paths.map((g) => g.split(/[*?{[]/)[0].replace(/^\.\/|\/+$/g, ''));
+  const overlaps = (a, b) => !a || !b || a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+  const elsewhere = (r) => r.scope.paths.length > 0 && namedPaths.length > 0 && !ruleDirs(r).some((d) => namedPaths.some((n) => overlaps(n, d)));
+  // "What rules does this project have?": every rule that isn't already in CLAUDE.md.
+  const asksForRules = /\b(what|which|any|list|show)\b.{0,40}\b(rules?|conventions?|lessons?|guidelines?)\b|\bwhat do (you|we) know about\b/i.test(prompt);
+  const promptStems = new Set([...promptWords].flatMap(taskStems));
   const due = active(store).filter((r) => !session.shown.includes(r.id) && (
-    // A whole word (plural too): keyword `ci` is not "circuit".
-    r.scope.keywords.some((k) => new RegExp(`\\b${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(e?s)?\\b`).test(lower)) ||
+    (asksForRules && !alwaysLoaded(r)) ||
+    // A whole word, other forms too ("releasing" for `release`), and the usual words for it ("ship", "cut v2" for a release).
+    // Short keywords whole only: `ci` is not "circuit".
+    r.scope.keywords.some((k) => taskStems(k.toLowerCase()).some((st) => promptStems.has(st))) ||
+    // A rule for a task or command, when the prompt is about the same thing ("apply the db migrations" for a migrations rule).
+    (!r.scope.paths.length && !alwaysLoaded(r) && taskStems(r.text.toLowerCase()).some((st) => st.length >= 6 && promptStems.has(st))) ||
     pathWords(r.scope.paths).some((w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, ''))) ||
     // A lesson about a command, when the task names what it runs ("start the app" for `npm start`, "publish" for `make publish`).
     (r.kind === 'lesson' && r.scope.commands.some((c) => { const n = String(scriptName(c) || '').toLowerCase(); return n.length >= 4 && !RUNNERS.has(n) && (promptWords.has(n) || promptWords.has(`${n}s`)); })) ||
@@ -287,15 +322,31 @@ function readOr(file) {
   try { return fs.readFileSync(file, 'utf8'); } catch { return ''; }
 }
 
-function relativePath(root, file) {
+// The real path, as the disk spells it: on macOS `src/pages/Checkout` is `src/pages/checkout`, and a symlink is where
+// it points. Only the part that exists is resolved; a new file keeps its name.
+function realPath(p) {
+  const rest = [];
+  for (let d = p; ; d = path.dirname(d)) {
+    try { return path.join(fs.realpathSync.native(d), ...rest.reverse()); } catch { /* not there yet */ }
+    if (path.dirname(d) === d) return p;
+    rest.push(path.basename(d));
+  }
+}
+function relativePath(root, file, base = root) {
   if (!file) return null;
-  const rel = path.relative(root, path.resolve(root, file)).split(path.sep).join('/');
+  const rel = path.relative(realPath(path.resolve(root)), realPath(path.resolve(base, file))).split(path.sep).join('/');
   return rel.startsWith('..') ? null : rel;
 }
 
 // Where a shell command writes, as paths relative to the project (`cd web && rm -rf dist` -> web/dist).
 // The folder a leading `cd` moves to, quoted or not (`cd "Mobile App" && …`).
-const leadingCd = (command) => String(command).match(/^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*&&/)?.slice(1).find(Boolean);
+// `cd web; …`, `pushd web && …`, `(cd web; …)` and `cd packages && cd web && …` all work in packages/web.
+const LEADING_CD = /^\s*\(?\s*(?:cd|pushd)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))\s*(?:&&|;)/;
+const leadingCd = (command) => {
+  const dirs = [];
+  for (let rest = String(command), m; (m = rest.match(LEADING_CD)); rest = rest.slice(m[0].length)) dirs.push(m.slice(1).find(Boolean));
+  return dirs.length ? path.join(...dirs) : undefined;
+};
 
 function shellTargets(command, root, cwd, find = bashWriteTargets) {
   const base = path.resolve(cwd || root, leadingCd(command) || '.');
@@ -309,7 +360,7 @@ function shellTargets(command, root, cwd, find = bashWriteTargets) {
 // `npm --prefix ../api install`, `make -C sub`: the folder it works in. Not past `--`: `npm run deploy -- --dir dist`
 // passes that to the script.
 const prefixOf = (command) => String(command).split(/\s--(?:\s|$)/)[0]
-  .match(/(?:^|\s)(?:--prefix|--dir|--cwd|-C)[\s=]+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/)?.slice(1).find(Boolean);
+  .match(/(?:^|\s)(?:--prefix|--dir|--cwd|-C|--workspace|-w)[\s=]+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/)?.slice(1).find(Boolean);
 // The absolute folder a command works in, from `base`: a leading `cd`, then a prefix option, resolved in that order.
 const workPath = (command, base) => path.resolve(base, leadingCd(command) || '.', prefixOf(command) || '.');
 const workDir = (command, cwdRel, root) => (leadingCd(command) || prefixOf(command)
@@ -361,7 +412,8 @@ function bannedWhole(rule, command) {
 // `npm --version`, `npm help`: asking about a tool, not using it. Never blocked or escalated.
 // A bare `help` word only for tools where it is informational (`make version` is a project target).
 // `-v`/`-h` only for tools where they print the version or help (`pytest -v` runs the suite).
-const ASKS_ABOUT = /^\S+\s+(--version|--help)\s*$|^(npm|pnpm|yarn|bun|node|deno|git|docker)\s+(-v|-h|help)\s*$/;
+// Asking about a tool or what it installed is not using it: `npm --version`, `pip list`, `npm ls react`.
+const ASKS_ABOUT = /^\S+\s+(--version|--help)\s*$|^(npm|pnpm|yarn|bun|node|deno|git|docker)\s+(-v|-h|help)\s*$|^(pip|npm|pnpm|yarn|bun|poetry|gem|composer)\s+(list|ls|show|freeze|info|view|outdated|why|explain|help)\b/;
 
 // The package a learned lesson is about: its folder, or '' for the project root (not every package under it).
 const lessonDir = (r) => (r.scope.paths[0] || '').replace(/\/\*\*$/, '');
@@ -376,12 +428,24 @@ export function preTool(input, root) {
   const ti = input.tool_input || {};
   const command = tool === 'Bash' ? String(ti.command || '') : null;
   if (command !== null && isOwnCommand(command)) {
+    // An enforced rule is lifted by the person, not by Claude getting round it: retiring one needs their word this turn.
+    // Retired, or replaced by a rule that no longer enforces it.
+    const body = (() => { try { return [JSON.parse(command.split('\n').slice(1, -1).join('\n'))].flat(); } catch { return []; } })();
+    const verb = command.trim().split(/\s+/)[1];
+    const lifted = body.map((b) => (verb === 'retire' ? b?.id : verb === 'add' && !b?.enforce && !b?.check ? b?.replaces : null)).filter(Boolean);
+    const target = lifted.length && active(load(root)).find((r) => lifted.includes(r.id) && (r.enforce || r.check));
+    if (target && !loadSession(input.session_id, root).liftAsked) {
+      return deny(`never-say-it-twice: ${target.id} "${target.text}" is enforced, and only the person can lift it. Their last message didn't ask to. If it is in your way, tell them why and ask; retire it only after they say so.`);
+    }
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'never-say-it-twice records a rule' } };
   }
-  const file = relativePath(root, ti.file_path || ti.notebook_path);
+  const file = relativePath(root, ti.file_path || ti.notebook_path, input.cwd || root);
   if (command === null && !file) return null;
   // The files this call changes: the one being edited, or what a shell command writes, moves or deletes.
   const touched = command !== null ? shellTargets(command, root, input.cwd) : [file];
+  // The plugin's own files change only through nsit: an edit there could drop an enforced rule without a trace.
+  const own = touched.find((f) => /^(\.claude\/nsit|\.git\/nsit)(\/|$)|^\.claude\/rules\/nsit-r\d+/.test(f) || f === '.claude' || f === '.git');
+  if (own) return deny(`never-say-it-twice: \`${own}\` is kept by the plugin. Change rules with ${NSIT} add (with "replaces") or ${NSIT} retire, so each change keeps its reason and source.`);
   // `rm -rf src` or `git mv src/checkout src/payment` takes everything under it along: a protected folder inside counts.
   // A folder written into (`mv x src/checkout/`) counts as a file in it.
   const moved = new Set(command !== null ? shellTargets(command, root, input.cwd, bashRemovedSources) : []);
@@ -499,7 +563,7 @@ export function preTool(input, root) {
       state.usage[stop.id].stoppedIn ??= state.sessions;
       saveState(root, state);
       // A lesson that only says what fails: name what the package does have, so the next try isn't a guess.
-      const scripts = !stop.fix && RUNNERS.has(firstWord(command)) && packageScripts(root, lessonDir(stop));
+      const scripts = !stop.fix && scriptTool(command) && packageScripts(root, lessonDir(stop), scriptTool(command));
       return deny(stop.autoLearned || stop.fix
         ? `Stopped by never-say-it-twice before it fails again: lesson ${stop.id} says "${stop.text}". Why: ${stop.why}.${scripts?.length ? ` The scripts this package has: ${scripts.slice(0, 30).join(', ')}.` : ''} Do it the way the lesson says. If you have reason to think the command works now, run it again: it won't be stopped a second time this session.`
         : `Stopped by never-say-it-twice: the project rule "${stop.text}" (${stop.id}) is about this command. Why: ${stop.why.replace(/[.\s]+$/, '')}. From: ${stop.who}, ${stop.when}. If this call breaks it, do it the way the rule says. If it already follows the rule, run it again: it won't be stopped a second time this session.`);
@@ -513,7 +577,9 @@ export function preTool(input, root) {
       ? (r.createdSession ?? 0) < state.sessions
       : (state.usage[r.id]?.firstShown ?? state.usage[r.id]?.lastSession ?? state.sessions) < state.sessions);
     // Not a task rule (keywords): breaking it outside that task is no proof it was ignored.
-    for (const r of rules.filter((x) => !x.enforce && !x.autoLearned && !x.scope.keywords.length && seenBefore(x))) {
+    // Nor one whose own words leave room ("legacy/ still runs jest", "except in scripts/"): blocking would break that.
+    const leavesRoom = (r) => /\b(still|except|unless|apart from|other than)\b/i.test(`${r.text} ${r.why}`);
+    for (const r of rules.filter((x) => !x.enforce && !x.autoLearned && !x.scope.keywords.length && seenBefore(x) && !leavesRoom(x))) {
       if (!commandHere(r, command, cwdRel, root)) continue;
       // A rule scoped to some commands ("Use pnpm, not npm" for `npm publish`) is enforced for those only, not all of npm.
       const tools = bannedCommands(r.text);
@@ -595,10 +661,10 @@ const FAILURE_KINDS = [
   // A relative import that doesn't resolve (`./cart`) is the code's state; a missing package (`dotenv`) is setup.
   ['import error', /cannot find module ['"]\.{0,2}\/|can't resolve|could not resolve ['"]\.{0,2}\/|failed to compile|build failed/i],
   ['auth', /\b(401|403)\b|unauthori[sz]ed|forbidden|authentication|not logged in|login required|permission denied \(publickey\)|invalid (api )?(key|token|credentials)|expired token/i],
-  ['network', /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|getaddrinfo|network|could not resolve host|connection (refused|reset|timed out)|socket hang up|\b50[234]\b/i],
-  ['timeout', /timed? ?out|ETIMEDOUT|deadline exceeded/i],
+  ['network', /\b(ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN)\b|getaddrinfo|network|could not resolve host|connection (refused|reset|timed out)|socket hang up|\b50[234]\b/i],
+  ['timeout', /timed? ?out|\bETIMEDOUT\b|deadline exceeded/i],
   ['killed', /\bkilled\b|SIGKILL|SIGTERM|SIGINT|exit code (130|137|143)\b|interrupted/i],
-  ['missing script', /missing script|no script named|script .* not found|unknown script|command ".*" not found/i],
+  ['missing script', /missing script|no script named|script .* not found|unknown script|command ".*" not found|no rule to make target/i],
   ['command not found', /command not found|no such command|unknown command/i],
   ['module not found', /cannot find module|module not found|modulenotfounderror|no module named|cannot find package|could not resolve/i],
   ['missing file', /no such file or directory|ENOENT|file not found|cannot open file/i],
@@ -614,11 +680,15 @@ const FAILURE_KINDS = [
 // learning from those would block `npm test` next time.
 const LEARNABLE = new Set(['missing script', 'command not found', 'module not found', 'missing file', 'database', 'lockfile', 'wrong version', 'permission denied']);
 
-export function failureKind(input) {
-  // `2>&1` moves the error into stdout: read both (the text is only looked at here, never kept).
+// `2>&1` moves the error into stdout: read both (the text is only looked at, never kept).
+function errorText(input) {
   const tr = input.tool_response;
   const raw = input.error ?? (tr && typeof tr === 'object' && ('stdout' in tr || 'stderr' in tr) ? `${tr.stderr || ''}\n${tr.stdout || ''}` : tr) ?? '';
-  const text = (typeof raw === 'string' ? raw : JSON.stringify(raw)).slice(0, 20000);
+  return (typeof raw === 'string' ? raw : JSON.stringify(raw)).slice(0, 20000);
+}
+
+export function failureKind(input) {
+  const text = errorText(input);
   const kind = FAILURE_KINDS.find(([, re]) => re.test(text));
   if (kind) return kind[0];
   const code = text.match(/exit (?:code|status) (\d{1,3})\b/i);
@@ -781,33 +851,51 @@ const firstWord = (c) => String(c).trim().split(/\s+/)[0];
 const scriptName = (c) => (String(c).match(/\b(?:run\s+)?([\w:-]+)\s*$/) || [])[1];
 // Scripts that do the same job under another name: `npm start` -> `npm run dev` is a fix, `npm run build` is not.
 const JOBS = [['start', 'dev', 'serve', 'develop', 'up', 'watch'], ['test', 'tests', 'spec', 'unit'], ['build', 'compile', 'bundle'],
-  ['lint', 'eslint', 'format', 'fmt', 'check', 'verify', 'validate', 'typecheck'], ['migrate', 'migration', 'migrations'], ['seed', 'seeds'], ['install', 'i', 'add', 'ci']];
+  ['lint', 'eslint', 'check', 'verify', 'validate'], ['format', 'fmt', 'prettier'], ['typecheck', 'types', 'tsc'], ['migrate', 'migration', 'migrations'], ['seed', 'seeds'], ['install', 'i', 'add', 'ci']];
 const job = (c) => { const parts = String(scriptName(c) || '').toLowerCase().split(/[:_-]/); return JOBS.findIndex((g) => parts.some((p) => g.includes(p))); };
+// What a script name adds to its job: `test:e2e` is e2e tests, which `test:unit` doesn't run.
+const qualifiers = (c) => { const parts = String(scriptName(c) || '').toLowerCase().split(/[:_-]/); const g = JOBS[job(c)] || []; return parts.filter((p) => p && !g.includes(p)); };
 // Does a command that worked do the job of one that failed? The same script by another tool (`pnpm start`),
 // the same tool running a script for the same job, or a near name for a missing program (`python` -> `python3`).
 function doesSameJob(failed, worked) {
   const [a, b] = [firstWord(failed), firstWord(worked)];
   const rest = (c) => String(c).trim().split(/\s+/).slice(1).join(' ');
   if (scriptName(failed) && scriptName(failed) === scriptName(worked) && a !== b) return true;
-  if (a === b) return job(failed) >= 0 && job(failed) === job(worked);
+  if (a === b) return job(failed) >= 0 && job(failed) === job(worked) && qualifiers(failed).every((q) => qualifiers(worked).includes(q));
+  // `docker-compose` -> `docker compose up`: the same program, now a subcommand.
+  if (!failed.includes(' ') && a.includes('-') && `${worked} `.startsWith(`${a.replace('-', ' ')} `)) return true;
   return (a.startsWith(b) || b.startsWith(a)) && rest(failed) === rest(worked);
+}
+
+// `pytest` -> `uv run pytest`, `python manage.py` -> `poetry run python manage.py migrate`: the same command through the
+// project's runner. Returns the fixed command (the runner and the failed command's name), or null.
+const RUN_PREFIX = /^(?:(?:uv|poetry|pipenv|pdm|hatch|rye) run|bundle exec|pnpm exec|yarn exec|npx|bunx)\s+/;
+function viaRunner(failedMain, raw) {
+  const c = String(raw).trim();
+  const m = c.match(RUN_PREFIX);
+  return m && commandName(c.slice(m[0].length)) === failedMain ? `${m[0]}${failedMain}` : null;
 }
 
 const RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const INSTALLS = /^(npm|pnpm|yarn|bun)\s+(i|install|add|ci)\b/;
 // The script names a package defines (names only, never their bodies), or null without a package.json.
-function packageScripts(root, dir) {
+function packageScripts(root, dir, tool = 'npm') {
+  if (tool === 'make') {
+    try { return [...fs.readFileSync(path.join(root, dir || '', 'Makefile'), 'utf8').matchAll(/^([\w][\w.-]*)\s*:(?!=)/gm)].map((m) => m[1]).filter((t) => t !== 'PHONY'); } catch { return null; }
+  }
   try { return Object.keys(JSON.parse(fs.readFileSync(path.join(root, dir || '', 'package.json'), 'utf8')).scripts || {}); } catch { return null; }
 }
+const scriptTool = (command) => (RUNNERS.has(firstWord(command)) ? 'npm' : firstWord(command) === 'make' ? 'make' : null);
 const bareName = (s) => String(s || '').toLowerCase().replace(/[:_.-]/g, '');
 const nearName = (a, b) => { const [x, y] = [bareName(a), bareName(b)]; return x.length >= 4 && y.length >= 4 && editDistance(x, y) <= 2; };
 // Sure enough to keep after one session: a script the package doesn't have, then in the same package one it has that
 // does the same job (`verify` -> `validate`) or is spelled nearly the same (`test-unit` -> `test:unit`); or a missing
 // program and its near name (`python` -> `python3`). Anything less is left to Claude, and to the two-session count.
-function confirmedFix(root, failed, worked) {
+function confirmedFix(root, failed, worked, raw) {
+  if (['command not found', 'module not found'].includes(failed.kind) && viaRunner(failed.main, raw)) return true;
   if (failed.kind === 'command not found') return doesSameJob(failed.main, worked);
-  if (failed.kind !== 'missing script' || firstWord(failed.main) !== firstWord(worked) || !RUNNERS.has(firstWord(worked))) return false;
-  const scripts = packageScripts(root, failed.dir);
+  if (failed.kind !== 'missing script' || firstWord(failed.main) !== firstWord(worked) || !scriptTool(worked)) return false;
+  const scripts = packageScripts(root, failed.dir, scriptTool(worked));
   const [a, b] = [scriptName(failed.main), scriptName(worked)];
   return Boolean(scripts && a && b && !scripts.includes(a) && scripts.includes(b) && (doesSameJob(failed.main, worked) || nearName(a, b)));
 }
@@ -823,7 +911,14 @@ export function postToolFailure(input, root, { throughFilter = false } = {}) {
   const kind = failureKind(input);
   const name = () => mainCommand(command, root, { failed: true, throughFilter });
   // Not every .env file was read (a huge tree): an argument could be a password redaction misses, so only the program is kept.
-  const main = envScanIncomplete(root) ? firstWord(name() || '') || null : name();
+  // In a chain (`npm ci && npm run verify`), the command whose script the error names ("Missing script: verify").
+  const named = () => {
+    const missing = kind === 'missing script' && errorText(input).match(/missing script:?\s*["'`]?([\w:.-]+)|no rule to make target [`'"]?([\w:.-]+)/i);
+    const want = missing && (missing[1] || missing[2]);
+    const segs = want ? commandSegments(command).filter((s) => !READ_ONLY.test(s) && scriptName(s) === want) : [];
+    return segs.length === 1 ? redact(commandName(segs[0]), root) : null;
+  };
+  const main = envScanIncomplete(root) ? firstWord(name() || named() || '') || null : name() || named();
   // Nothing to learn about the project (see LEARNABLE), a filter at the end of a pipe, or a chain where the failing command is unknown.
   if (!LEARNABLE.has(kind) || main === null) return null;
   const note = context('PostToolUseFailure', `never-say-it-twice: \`${main}\` failed (${kind}). Once you find what works in this project, record it as a lesson (nsit add with "kind":"lesson", "text": "Run \`<what works>\`, not \`<what failed>\`", "fix": the command that works, "why": what went wrong in your own words, never the raw error output, and "replaces_line" if a CLAUDE.md line told you to do the failing thing), so the next session doesn't fail the same way. Add "enforce" only if the failing command must never be used here.`);
@@ -883,25 +978,27 @@ export function postTool(input, root) {
     const main = mainCommand(command, root);
     const here = packageDir(root, input.cwd, command);
     // A fix is a real command from the same tool or script family, in the same package, not `cat build.log`.
+    // The latest failure it may fix, not an older one.
     const related = main && !READ_ONLY.test(main) &&
-      failures.find((f) => f.main && f.main !== main && (f.dir || '') === here && mayFix(f.main, main));
+      [...failures].reverse().find((f) => f.main && f.main !== main && (f.dir || '') === here && (mayFix(f.main, main) || viaRunner(f.main, command)));
     if (related) {
       const state = loadState(root);
       const f = state.failures[failureKey(root, related.main, related.kind, related.dir)];
       const dir = related.dir || '';
-      if (confirmedFix(root, related, main)) {
+      if (confirmedFix(root, related, main, command)) {
+        const fix = viaRunner(related.main, command) || main;
         const lesson = keepLesson(root, state, {
-          main: related.main, kind: related.kind, dir, fix: main,
-          why: `\`${related.main}\` failed (${related.kind}) and \`${main}\` did the same job`,
+          main: related.main, kind: related.kind, dir, fix,
+          why: `\`${related.main}\` failed (${related.kind}) and \`${fix}\` did the same job`,
           who: 'the plugin, from a failure and the command that fixed it',
           source: 'a failure and its fix, in one session',
         });
-        if (f) { f.fix = main; if (lesson) f.lesson = lesson.id; }
+        if (f) { f.fix = fix; if (lesson) f.lesson = lesson.id; }
         saveState(root, state);
         session.failures = failures.filter((x) => x !== related);
         saveSession(input.session_id, session, root);
         if (lesson) {
-          parts.push(`never-say-it-twice: \`${main}\` worked after \`${related.main}\` failed (${related.kind}), so the plugin kept lesson ${lesson.id}: "${lesson.text}". It is in CLAUDE.md, so the next session runs the right command first${lesson.replacedLine ? `, and it replaced the line in ${lesson.replacedLine.file} that said to run \`${related.main}\`` : ''}. Don't record it again. Tell the person in one line; if it is wrong, retire it (${NSIT} retire).`);
+          parts.push(`never-say-it-twice: \`${fix}\` worked after \`${related.main}\` failed (${related.kind}), so the plugin kept lesson ${lesson.id}: "${lesson.text}". It is in CLAUDE.md, so the next session runs the right command first${lesson.replacedLine ? `, and it replaced the line in ${lesson.replacedLine.file} that said to run \`${related.main}\`` : ''}. Don't record it again. Tell the person in one line; if it is wrong, retire it (${NSIT} retire).`);
           systemMessage = `never-say-it-twice: learned: ${lesson.text}`;
         }
       } else {

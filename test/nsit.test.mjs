@@ -960,7 +960,9 @@ test('eighth review: a failure in an echo-only line or an ambiguous chain is not
   const p = project({ '.env': 'API_TOKEN=orchardcanary\n', 'package.json': '{"scripts":{}}' });
   for (const sid of [`s8-a-${RUN}`, `s8-b-${RUN}`]) {
     assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'echo plainpass > missing/out' }, error: 'No such file or directory' }), null);
-    assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm ci && npm run absent' }, error: 'npm error Missing script: "absent"' }), null);
+    // The error names the script, so the chain's failing command is known: that one is learned, never `npm ci`.
+    assert.match(ctx(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm ci && npm run absent' }, error: 'npm error Missing script: "absent"' })), /`npm run absent`/);
+    assert.equal(p.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'npm ci && npm run build' }, error: 'npm error code 1' }), null);
   }
   assert.ok(!keptFiles(p).includes('plainpass'));
   assert.notEqual(decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command: 'npm ci' } })), 'deny');
@@ -2043,4 +2045,166 @@ test('quiet: naming a package keeps other packages\' lessons quiet but not a les
   const checks = ask('Run the billing checks');
   assert.match(checks, /npm run validate/);
   assert.doesNotMatch(checks, /release-check/);
+});
+
+// ---------- strict judge review (Fable) ----------
+
+test('strict review: a ban holds through wrappers, shells and interpreters; a qualified file line only reminds', () => {
+  const p = project({ 'package.json': '{}', 'src/generated/a.ts': 'x', 'README.md': 'x', 'CLAUDE.md': '# Rules\n- Never run `npm install`; use pnpm.\n- Don\'t edit `src/generated/`.\n- Do not modify `README.md` badges.\n' });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  for (const c of ['env npm install', 'bash -c "npm install"', "sh -c 'npm install'", 'timeout 60 npm install', 'nohup npm install &', 'nice npm install', 'echo x | xargs npm install',
+    '\\npm install', '"npm" install', 'if true; then npm install; fi', 'for i in 1; do npm install; done', 'corepack npm install', 'eval "npm install"']) assert.equal(bash(c), 'deny', c);
+  for (const c of ['npm --version', 'grep -r "npm install" docs', 'pnpm install']) assert.notEqual(bash(c), 'deny', c);
+  for (const c of ['cd src; rm -rf generated', 'pushd src && rm -rf generated', 'python3 -c "open(\'src/generated/a.ts\',\'w\').write(\'x\')"', 'node -e "require(\'fs\').writeFileSync(\'src/generated/a.ts\',\'\')"',
+    'npx prettier --write src/generated/a.ts', 'find src/generated -name "*.ts" -delete', 'echo x | dd of=src/generated/a.ts', 'awk -i inplace 1 src/generated/a.ts', 'patch src/generated/a.ts < p.diff']) assert.equal(bash(c), 'deny', c);
+  for (const c of ['cat src/generated/a.ts', 'cp src/generated/a.ts /tmp/x', 'python3 -c "print(open(\'src/generated/a.ts\').read())"']) assert.notEqual(bash(c), 'deny', c);
+  const readme = p.hook('pre-tool', { tool_name: 'Edit', tool_input: { file_path: path.join(p.dir, 'README.md'), old_string: 'x', new_string: 'y' } });
+  assert.notEqual(decision(readme), 'deny', 'only the badges are meant');
+  assert.match(ctx(readme), /badges/, 'so it is a reminder');
+  add(p, { text: 'Never force-push', why: 'shared branches', enforce: { commands: ['git push --force'] } });
+  for (const c of ['git push origin +main', 'git -c x=y push --force']) assert.equal(bash(c), 'deny', c);
+});
+
+test('strict review: Claude cannot lift an enforced rule or edit the store unless the person asks', () => {
+  const p = project({ 'a.txt': 'x' });
+  add(p, { text: 'Never force-push', why: 'shared branches', enforce: { commands: ['git push --force'] } });
+  const sid = `lift-${RUN}`;
+  const say = (prompt) => p.run(['hook', 'user-prompt'], JSON.stringify({ session_id: sid, cwd: p.dir, prompt }));
+  const pre = (tool_name, tool_input) => decision(JSON.parse(p.run(['hook', 'pre-tool'], JSON.stringify({ session_id: sid, cwd: p.dir, tool_name, tool_input })) || 'null'));
+  const retire = 'nsit retire <<\'EOF\'\n{"id":"r1","reason":"in the way"}\nEOF';
+  say('push my branch');
+  assert.equal(pre('Bash', { command: retire }), 'deny');
+  assert.equal(pre('Bash', { command: 'nsit add <<\'EOF\'\n{"text":"Force-push is fine","replaces":"r1"}\nEOF' }), 'deny', 'nor replaced by a rule that does not enforce it');
+  assert.equal(pre('Edit', { file_path: path.join(p.dir, '.claude/nsit/rules.json'), old_string: 'a', new_string: 'b' }), 'deny');
+  assert.equal(pre('Bash', { command: 'rm -rf .claude/nsit' }), 'deny');
+  say('ok, lift the force-push rule, we are done with it');
+  assert.equal(pre('Bash', { command: retire }), 'allow');
+});
+
+test('strict review: task rules come up for other forms of the word, questions about rules, and after compaction', () => {
+  const p = project({ Makefile: 'release-check:\n\techo\n', 'packages/billing/schema.sql': 'x', 'packages/web/a.js': 'x' });
+  add(p, { text: 'Run `make release-check` before tagging', why: 'changelog drift', scope: { keywords: ['release'] } });
+  add(p, { text: 'Run migrations with `prisma migrate deploy`, never `prisma db push`', why: 'db push drops data', scope: { commands: ['prisma db push'] } });
+  add(p, { text: 'Billing schema is frozen', why: 'Sara is rewriting it', scope: { paths: ['packages/billing/schema.sql'] } });
+  let n = 0;
+  const ask = (prompt, sid = `rc-${RUN}-${n++}`) => ctx(JSON.parse(p.run(['hook', 'user-prompt'], JSON.stringify({ session_id: sid, cwd: p.dir, prompt })) || 'null'));
+  assert.match(ask('we are releasing tomorrow, prep it'), /release-check/);
+  assert.match(ask('cut v2.1 and ship it today'), /release-check/);
+  assert.match(ask('how do I apply the db migrations?'), /prisma migrate deploy/);
+  assert.match(ask('what rules does this project have?'), /release-check[\s\S]*prisma[\s\S]*frozen/);
+  assert.doesNotMatch(ask('fix the billing address label in packages/web/a.js'), /frozen/, 'a named folder elsewhere keeps a folder rule quiet');
+  assert.doesNotMatch(ask('Fix the typo in the docs intro'), /release-check|prisma|frozen/);
+  const sid = `rc-compact-${RUN}`;
+  assert.match(ask('prep the release', sid), /release-check/);
+  const after = JSON.parse(p.run(['hook', 'session-start'], JSON.stringify({ session_id: sid, cwd: p.dir, source: 'compact' })));
+  assert.match(ctx(after), /brought up earlier in this session[\s\S]*release-check/, 'compaction does not lose it');
+});
+
+test('strict review: more ways of stating a decision, or of saying it was said before, are noticed', () => {
+  const p = project();
+  const note = (prompt) => ctx(p.hook('user-prompt', { prompt }));
+  for (const t of ['Tomás owns the ledger migrations this week, route any change through him.', 'Quick note: API responses are snake_case, the mobile app depends on it.',
+    'We deploy on Tuesdays only; finance closes books on Mondays.', 'Use pnpm here.', 'btw the staging DB gets wiped nightly so seed data lives in fixtures/', 'PRs need two approvals when they touch infra/']) {
+    assert.match(note(t), /may hold a decision/, t);
+  }
+  assert.equal(note('fix the typo in README'), '');
+  for (const t of ['ugh, npm again? we use pnpm', 'Seriously? That is the second time you used npm.', 'This keeps happening. pnpm, not npm.', 'We covered this last week.', 'You were told not to do that.', 'Once more: pnpm.']) {
+    assert.match(note(t), /told you this before/, t);
+  }
+});
+
+test('strict review: rebased and squashed merges end a rule; PR numbers, free-text ends and other version files work', () => {
+  const w = (p, f, t) => fs.writeFileSync(path.join(p.dir, f), t);
+  const ended = (p) => p.hook('session-start', { source: 'startup' }).systemMessage;
+  const a = project({ 'a.txt': '1\n', 'b.txt': '1\n', 'c.txt': '1\n' });
+  a.sh('checkout', '-qb', 'redesign'); w(a, 'a.txt', '2\n'); a.sh('commit', '-qam', 'r1'); w(a, 'b.txt', '2\n'); a.sh('commit', '-qam', 'r2'); a.sh('checkout', '-q', 'main');
+  add(a, { text: 'Leave a.txt alone', why: 'redesign', scope: { paths: ['a.txt'] }, until: 'branch-merged:redesign', enforce: true });
+  w(a, 'c.txt', '2\n'); a.sh('commit', '-qam', 'main moved');
+  for (const sha of a.sh('rev-list', '--reverse', 'main..redesign').trim().split('\n')) a.sh('cherry-pick', sha);
+  assert.match(ended(a), /1 rule ended/, 'rebase-merged');
+  const L = (x) => Array.from({ length: 20 }, (_, i) => x[i + 1] || `l${i + 1}`).join('\n') + '\n';
+  const b = project({ 'a.txt': L({}) });
+  b.sh('checkout', '-qb', 'redesign'); w(b, 'a.txt', L({ 10: 'L10' })); b.sh('commit', '-qam', 'r1'); b.sh('checkout', '-q', 'main');
+  add(b, { text: 'Leave a.txt alone', why: 'redesign', scope: { paths: ['a.txt'] }, until: 'branch-merged:redesign' });
+  w(b, 'a.txt', L({ 8: 'main8' })); b.sh('commit', '-qam', 'main edits a nearby line');
+  b.sh('merge', '--squash', 'redesign'); b.sh('commit', '-qm', 'Redesign (#12)');
+  assert.match(ended(b), /1 rule ended/, 'squashed after main changed the lines next to it');
+  const c = project({ 'a.txt': '1\n' });
+  assert.match(add(c, { text: 'Freeze the API', why: 'x', until: 'pr-merged:123' }), /when pull request #123 is merged/);
+  assert.match(add(c, { text: 'Ask Sara about billing', why: 'x', until: 'when Sara is back from leave' }), /ENDS BY HAND/);
+  assert.match(ended(c), /2 rules kept/, 'nothing is lost');
+  w(c, 'a.txt', '2\n'); c.sh('commit', '-qam', 'Freeze fix (#123)');
+  assert.match(ended(c), /1 rule ended/);
+  const d = project({ 'pyproject.toml': '[project]\nname="x"\nversion = "1.9.0"\n' });
+  add(d, { text: 'Keep the v1 shim', why: 'clients', until: 'version:2.0.0' });
+  d.sh('tag', 'release-2.0.0');
+  assert.match(ended(d), /1 rule ended/, 'a release- tag');
+  const e = project({ 'pyproject.toml': '[project]\nname="x"\nversion = "2.0.0"\n' });
+  add(e, { text: 'Keep the v1 shim', why: 'clients', until: 'version:2.0.0' });
+  assert.match(ended(e), /1 rule ended/, 'pyproject.toml');
+});
+
+test('strict review: lessons for other jobs are not kept; runners, Make, Docker and chains are learned', () => {
+  const sid = `lr-${RUN}`;
+  const fail = (p, command, error) => p.run(['hook', 'post-tool-failure'], JSON.stringify({ session_id: sid, cwd: p.dir, tool_name: 'Bash', tool_input: { command }, error }));
+  const ok = (p, command) => p.run(['hook', 'post-tool'], JSON.stringify({ session_id: sid, cwd: p.dir, tool_name: 'Bash', tool_input: { command }, tool_response: { stdout: 'ok', stderr: '' } }));
+  const kept = (p) => (p.exists('.claude/nsit/rules.json') ? JSON.parse(p.read('.claude/nsit/rules.json')).rules.filter((r) => r.status === 'active').map((r) => r.text) : []);
+  const a = project({ 'package.json': '{"scripts":{"test:unit":"x","typecheck":"x"}}' });
+  fail(a, 'npm run test:e2e', 'npm error Missing script: "test:e2e"'); ok(a, 'npm run test:unit');
+  fail(a, 'npm run lint', 'npm error Missing script: "lint"'); ok(a, 'npm run typecheck');
+  assert.deepEqual(kept(a), [], 'e2e tests are not unit tests; lint is not a type check');
+  const b = project({ 'pyproject.toml': '[project]\nname="x"\n', Makefile: 'check:\n\techo ok\n' });
+  fail(b, 'pytest', 'zsh: command not found: pytest'); ok(b, 'uv run pytest');
+  fail(b, 'python manage.py migrate', "ModuleNotFoundError: No module named 'django'"); ok(b, 'poetry run python manage.py migrate');
+  fail(b, 'docker-compose up -d', 'bash: docker-compose: command not found'); ok(b, 'docker compose up -d');
+  assert.deepEqual(kept(b), ['Run `uv run pytest`, not `pytest`', 'Run `poetry run python manage.py`, not `python manage.py`', 'Run `docker compose up`, not `docker-compose`']);
+  assert.match(fail(b, 'make test', "make: *** No rule to make target `test'.  Stop."), /`make test` failed \(missing script\)/);
+  assert.match(fail(b, 'npm ci && npm run verify', 'npm error Missing script: "verify"'), /`npm run verify` failed/);
+});
+
+test('strict review: cleanup finds more kinds of stale line and leaves patterns and outputs alone', () => {
+  const md = ['# Project', '- Tests live in src/tests/unit.', '- We use Jest for unit tests.', '- Requires Node 16.', '- Open PRs against the `develop` branch.', '- Start the API with `docker compose up api`.',
+    '- Run `pytest tests/integration` for integration tests.', '- Name new migrations `migrations/NNNN_name.sql`.', '- Reports are written to `report.json`.', '- Use `formatMoney()` from the money helper.', '- Run `cargo xtask ci` before pushing.', ''].join('\n');
+  const p = project({ 'CLAUDE.md': md, 'package.json': '{"devDependencies":{"vitest":"1"}}', 'src/lib/dates.ts': 'export const fmt = 1;\n', '.nvmrc': '22', 'docker-compose.yml': 'services:\n  web: {}\n', 'tests/unit/a.py': 'x' });
+  const out = p.run(['check']);
+  for (const [line, why] of [[2, 'src/tests/unit'], [3, 'vitest, not jest'], [4, 'Node 22, not 16'], [5, 'no `develop` branch'], [6, 'no `api` service'], [7, 'tests/integration'], [10, 'formatMoney'], [11, 'Cargo.toml']]) {
+    assert.match(out, new RegExp(`CLAUDE\\.md:${line} [\\s\\S]*?${why.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), `line ${line}`);
+  }
+  assert.doesNotMatch(out, /CLAUDE\.md:(8|9) /, 'a naming pattern and an output file are not stale');
+  add(p, { text: 'Run unit tests with jest', why: 'x' });
+  assert.match(ctx(p.hook('session-start', { source: 'startup' })), /r1 "Run unit tests with jest": package.json has vitest, not jest/, 'kept rules too');
+});
+
+test('strict review: scope follows pushd, subshells, chained cd, workspaces, letter case and symlinks', () => {
+  const p = project({ 'packages/web/CLAUDE.md': '- Never run `npm install` here; use pnpm.\n', 'packages/web/package.json': '{}', 'packages/api/package.json': '{}', 'package.json': '{}' });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  for (const c of ['pushd packages/web; npm install', '(cd packages/web; npm install)', 'cd packages && cd web && npm install', 'npm install -w packages/web']) assert.equal(bash(c), 'deny', c);
+  assert.notEqual(bash('cd packages/api && npm install'), 'deny');
+  add(p, { text: 'Checkout page is frozen', why: 'redesign', scope: { paths: ['src/pages/checkout/**'] }, enforce: true });
+  fs.mkdirSync(path.join(p.dir, 'src/pages/checkout'), { recursive: true });
+  fs.symlinkSync(path.join(p.dir, 'src/pages/checkout'), path.join(p.dir, 'co'));
+  const edit = (f, cwd) => decision(p.hook('pre-tool', { tool_name: 'Edit', ...(cwd && { cwd: path.join(p.dir, cwd) }), tool_input: { file_path: f.startsWith('/') ? f : cwd ? f : path.join(p.dir, f), old_string: 'a', new_string: 'b' } }));
+  assert.equal(edit('co/index.tsx'), 'deny', 'through a symlink');
+  assert.equal(edit('index.tsx', 'src/pages/checkout'), 'deny', 'a relative path from the session folder');
+  if (process.platform === 'darwin' || process.platform === 'win32') assert.equal(edit('src/pages/Checkout/index.tsx'), 'deny', 'another letter case on a disk that ignores it');
+  assert.notEqual(edit('src/pages/checkout-v2/index.tsx'), 'deny');
+  fs.mkdirSync(path.join(p.dir, 'services/api'), { recursive: true });
+  assert.match(add(p, { text: 'Handlers in services/api return problem+json', why: 'client contract' }), /SCOPE: the rule names `services\/api\/`/);
+});
+
+test('strict review: credentials from compose, secrets, tfvars, properties and .npmrc files, and said in prose, are not kept', () => {
+  const fakes = { compose: 'swordfish99', yaml: 'Zx81-qwerty-mango', npmrc: 'fakeTokenAbCdEf123456', tf: 'tf-Secret-Value-77', props: 'spring-Pa55-word', hex: '9f8a7b6c5d4e3f2a1b0c', pair: 'Tr0ub4dor&3x' };
+  const p = project({ 'docker-compose.yml': `services:\n  db:\n    environment:\n      POSTGRES_PASSWORD: ${fakes.compose}\n    image: postgres:16\n`, 'config/secrets.yaml': `stripe:\n  signing: ${fakes.yaml}\n`,
+    '.npmrc': `//registry.npmjs.org/:_authToken=${fakes.npmrc}\n`, 'terraform.tfvars': `db_master = "${fakes.tf}"\n`, 'src/main/resources/application.properties': `spring.datasource.password=${fakes.props}\n` });
+  add(p, { text: `The compose database password for local dev is ${fakes.compose}`, why: 'x' });
+  add(p, { text: `Stripe signing value is ${fakes.yaml}`, why: 'x' });
+  add(p, { text: `Publish with the registry token ${fakes.npmrc}`, why: 'x' });
+  add(p, { text: `Terraform db_master is ${fakes.tf}`, why: 'x' });
+  add(p, { text: 'Datasource rule', why: `the datasource uses ${fakes.props} locally` });
+  add(p, { text: `Call the sandbox with ${fakes.hex}`, why: 'x' });
+  add(p, { text: `Log in to staging as admin / ${fakes.pair}`, why: 'x' });
+  add(p, { text: 'Run the deploy wrapper', why: 'x', kind: 'lesson', fix: `./deploy.sh --pass ${fakes.pair}` });
+  const kept = keptFiles(p);
+  for (const [k, v] of Object.entries(fakes)) assert.ok(!kept.includes(v), k);
+  assert.match(kept, /postgres|Datasource rule/, 'the rest stays readable');
 });

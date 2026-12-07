@@ -20,9 +20,18 @@ export function versionAtLeast(have, want) {
   return a.pre.localeCompare(b.pre, undefined, { numeric: true }) >= 0;
 }
 
+// The project's version: package.json, pyproject.toml, Cargo.toml, setup.cfg, or a VERSION file.
 function packageVersion(root) {
-  try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version || null; } catch { return null; }
+  const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
+  try { const v = JSON.parse(read('package.json') || '{}').version; if (v) return v; } catch { /* not JSON */ }
+  for (const f of ['pyproject.toml', 'Cargo.toml', 'setup.cfg']) {
+    const v = read(f).match(/^\s*version\s*[=:]\s*["']?(\d+\.\d+[\w.+-]*)/m)?.[1];
+    if (v) return v;
+  }
+  return read('VERSION').trim().match(/^v?(\d+\.\d+[\w.+-]*)$/)?.[1] || null;
 }
+// `v2.0.0`, `2.0.0`, `release-2.0.0`, `api@2.0.0`: the version a tag names.
+const tagVersion = (t) => t.match(/(?:^|[^\w.])v?(\d+\.\d+(?:\.\d+)?(?:-[\w.]+)?)$/)?.[1] || null;
 
 // Did the branch's work land on the default branch after the rule was made? A merge commit naming it,
 // the branch (or its tip when the rule was made, if the branch was deleted since) now in the default
@@ -69,6 +78,17 @@ function mergedInto(root, branch, base, { baseAtCreation, tipAtCreation, lastTip
 function squashMerged(root, base, tip, baseAtCreation) {
   const fork = git(['merge-base', base, tip], root);
   if (!fork || fork === git(['rev-parse', tip], root)) return false;
+  // Merging the branch would change nothing: its work is in the default branch already, however it got there
+  // (squashed, rebased, cherry-picked, or squashed after main changed the lines next to it). Needs git 2.38+.
+  const absorbed = (ref) => {
+    const merged = (git(['merge-tree', '--write-tree', ref, tip], root) || '').split('\n')[0];
+    return Boolean(merged) && merged === git(['rev-parse', `${ref}^{tree}`], root);
+  };
+  if (absorbed(base) && !(baseAtCreation && absorbed(baseAtCreation))) return true;
+  // Rebased: every commit of the branch has an equal one upstream.
+  const marks = (ref) => (git(['cherry', ref, tip], root) || '').split('\n').filter(Boolean);
+  const allUpstream = (ref) => { const m = marks(ref); return m.length > 0 && m.every((l) => l.startsWith('-')); };
+  if (allUpstream(base) && !(baseAtCreation && allUpstream(baseAtCreation))) return true;
   const tree = git(['rev-parse', `${tip}^{tree}`], root);
   if (!tree || git(['diff', '--quiet', fork, tip], root) !== null) return false; // no change to look for
   const whole = git(['commit-tree', tree, '-p', fork, '-m', 'nsit squash check'], root);
@@ -89,10 +109,10 @@ export function untilMet(root, until) {
       return tags.includes(v) || tags.includes(`v${v.replace(/^v/, '')}`) ? `tag \`${v}\` was created` : null;
     }
     case 'version': {
-      const tags = (git(['tag', '--list'], root) || '').split('\n').filter((t) => /^v?\d+\.\d+/.test(t));
+      const tags = (git(['tag', '--list'], root) || '').split('\n').filter(tagVersion);
       const have = packageVersion(root);
       if (have && versionAtLeast(have, v)) return `the version is now ${have}`;
-      const tag = tags.find((t) => versionAtLeast(t, v));
+      const tag = tags.find((t) => versionAtLeast(tagVersion(t), v));
       return tag ? `release tag \`${tag}\` exists` : null;
     }
     case 'branch-merged': {
@@ -103,7 +123,17 @@ export function untilMet(root, until) {
       const merged = until.pending ? Boolean(named()) : branchMerged(root, v, until);
       return merged ? `branch \`${v}\` was merged` : null;
     }
-    default: return null;
+    case 'pr-merged': {
+      // "Merge pull request #123", "Add login (#123)", "!123" (GitLab): a commit on the default branch since the rule.
+      const base = defaultBranch(root);
+      const n = v.replace(/^#|^!/, '');
+      const range = (ref, from) => (from ? `${from}..${ref}` : ref);
+      const refs = [[base, until.baseAtCreation], ...(until.upstreamAtCreation ? [[`origin/${base}`, until.upstreamAtCreation]] : [])];
+      const landed = base && refs.some(([ref, from]) => (git(['log', range(ref, from), '--format=%s', '-n', '1000'], root) || '')
+        .split('\n').some((subject) => new RegExp(`(#|!)${n}(?!\\d)`).test(subject)));
+      return landed ? `pull request #${n} was merged` : null;
+    }
+    default: return null; // "when Sara is back": checked by the person, not by git
   }
 }
 
@@ -177,6 +207,55 @@ function packageDirsNamed(root, line) {
     .filter((t) => !t.startsWith('.') && fs.existsSync(path.join(root, t, 'package.json')));
 }
 
+const MANIFEST_OF = { cargo: /^Cargo\.toml$/, go: /^go\.mod$/, poetry: /^pyproject\.toml$/, bundle: /^Gemfile$/, composer: /^composer\.json$/, mvn: /^pom\.xml$/, gradle: /^build\.gradle(\.kts)?$/ };
+const CODE_FILE = /\.(m?[jt]sx?|cjs|py|rb|go|rs|java|kt|php|cs|swift|dart|vue|svelte)$/;
+function composeServices(root) {
+  const file = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'].find((f) => fs.existsSync(path.join(root, f)));
+  if (!file) return null;
+  const text = fs.readFileSync(path.join(root, file), 'utf8');
+  const block = text.match(/^services:[ \t]*\n((?:[ \t]+.*\n?|\s*\n)*)/m)?.[1] || '';
+  const indent = block.match(/^([ \t]+)\S/m)?.[1];
+  const names = indent ? [...block.matchAll(new RegExp(`^${indent}([\\w.-]+):`, 'gm'))].map((m) => m[1]) : [];
+  return names.length ? names : null;
+}
+// Local and fetched branch names; null when a remote is set up but nothing was fetched (its branches are unknown).
+function branchList(root) {
+  const out = git(['branch', '-a', '--format=%(refname:short)'], root);
+  if (out === null) return null;
+  const names = out.split('\n').filter(Boolean).map((b) => b.replace(/^origin\//, '')).filter((b) => b !== 'HEAD' && b !== 'origin');
+  if (git(['remote'], root) && !out.includes('origin/')) return null;
+  return names.length ? new Set(names) : null;
+}
+
+// Plain-text claims a line makes about the setup: "Requires Node 16" when .nvmrc says 22, "We use Jest" when
+// package.json has vitest and no jest.
+const ALTERNATIVES = [['jest', 'vitest', 'mocha', 'ava', 'jasmine'], ['webpack', 'vite', 'rollup', 'parcel', 'esbuild', 'rspack'], ['eslint', 'biome', 'oxlint'], ['prettier', 'biome', 'dprint'], ['moment', 'dayjs', 'date-fns', 'luxon'], ['express', 'fastify', 'koa', 'hono']];
+export function lineStale(root, line, ctx) {
+  const node = line.match(/\bnode(?:\.js)?\s*(?:v|version\s*)?(\d{1,2})(?:\.\d+)*(?!\d|\.\d|\s*\+)/i);
+  const pinned = node && nodePin(root);
+  if (pinned && pinned !== node[1] && !/\b(at least|or (newer|later|above)|>=?)\b/i.test(line)) return `the project pins Node ${pinned}, not ${node[1]}`;
+  // "Tests live in src/tests/unit": a path written without backticks, in a folder that exists, that is gone.
+  for (const m of line.replace(/`[^`]*`/g, ' ').matchAll(/(?:^|[\s(])((?:[\w-]+\/)+[\w.-]+)\/?(?=[\s).,;:]|$)/g)) {
+    const p = m[1];
+    if (/^https?$|\.\.|[*?{}<>]/.test(p) || /\b(writ(es|ten)|generat\w*|outputs?|creat(e|es|ed)|will be|e\.g\.|for example)\b/i.test(line)) continue;
+    const top = path.join(root, p.split('/')[0]);
+    if (fs.existsSync(top) && fs.statSync(top).isDirectory() && !fs.existsSync(path.join(root, p)) && !ignored(root, p)) return `\`${p}\` no longer exists`;
+  }
+  if (ctx.deps?.size && !FORBIDS.test(line)) {
+    for (const group of ALTERNATIVES) {
+      const named = group.find((t) => new RegExp(`\\b${t}\\b`, 'i').test(line));
+      const used = group.filter((t) => ctx.deps.has(t));
+      if (named && !ctx.deps.has(named) && used.length && !used.some((t) => new RegExp(`\\b${t}\\b`, 'i').test(line))) return `package.json has ${used.join(', ')}, not ${named}`;
+    }
+  }
+  return null;
+}
+function nodePin(root) {
+  const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
+  const v = read('.nvmrc').trim() || read('.node-version').trim() || (read('.tool-versions').match(/^nodejs\s+(\S+)/m) || [])[1] || '';
+  return v.replace(/^v/, '').match(/^(\d+)/)?.[1] || null;
+}
+
 // Check one backticked token; return a reason it is stale, or null.
 export function staleReason(root, token, fileDir, ctx) {
   const run = token.match(/^(npm run|npm|pnpm run|pnpm|yarn run|yarn|bun run|bun)\s+([\w:.-]+)/);
@@ -199,7 +278,39 @@ export function staleReason(root, token, fileDir, ctx) {
   }
   const make = token.match(/^make\s+([\w.-]+)/);
   if (make && ctx.targets && !ctx.targets.has(make[1])) return `there is no \`${make[1]}\` target in the Makefile`;
+  const words = token.split(/\s+/);
+  // `cargo xtask ci` in a repo with no Cargo.toml: the tool has nothing to work on.
+  const manifest = MANIFEST_OF[words[0]];
+  if (manifest && words.length > 1 && ctx.files && !ctx.files.some((f) => manifest.test(path.basename(f)))) return `there is no ${manifest.source.replace(/\\|\^|\$/g, '').split('|')[0]} in the repo for \`${words[0]}\``;
+  // `docker compose up api` when the compose file has no `api` service.
+  const compose = token.match(/^docker[ -]compose\s+(?:up|run|start|restart|logs|exec|build)\s+(?:-\S+\s+)*([\w.-]+)/);
+  const services = compose && composeServices(root);
+  if (services && !services.includes(compose[1])) return `the compose file has no \`${compose[1]}\` service (it has ${services.map((x) => `\`${x}\``).join(', ')})`;
+  // A path given to a command (`pytest tests/integration`) that is gone.
+  if (words.length > 1 && !/^(git|cd|echo|grep|rg|find|ls|curl|wget|ssh|scp|docker|kubectl)$/.test(words[0])) {
+    for (const arg of words.slice(1).filter((w) => !w.startsWith('-') && w.includes('/') && !/\.\.\.|[*?{}$<>]/.test(w))) {
+      const clean = arg.replace(/^\.\//, '').replace(/\/$/, '').replace(/:\d+$/, '');
+      if (looksLikePath(clean, root) && fs.existsSync(path.join(root, clean.split('/')[0])) && !fs.existsSync(path.join(root, clean)) && !fs.existsSync(path.join(fileDir, clean)) && !ignored(root, clean)) {
+        return `\`${clean}\` (in \`${token}\`) no longer exists`;
+      }
+    }
+  }
+  // "Open PRs against the `develop` branch" when there is no such branch.
+  if (/^[\w./-]+$/.test(token) && !token.includes('.') && /\bbranch\b|\bPRs?\s+(against|into|to|off)\b|\bmerge (in)?to\b|\brebase on(to)?\b/i.test(ctx.line || '')) {
+    const branches = branchList(root);
+    // `origin/main` is a remote's copy: checked only where that remote has been fetched.
+    const remote = token.match(/^(origin|upstream)\//);
+    if (branches && !(remote && !git(['remote'], root)) && !branches.has(token.replace(/^(origin|upstream)\//, '')) && !looksLikePath(token, root)) return `there is no \`${token}\` branch (the branches are ${[...branches].slice(0, 5).map((b) => `\`${b}\``).join(', ')})`;
+  }
+  // `formatMoney()` that no code defines or calls any more.
+  const fn = token.match(/^([A-Za-z_$][\w$]*)\(\)$/);
+  if (fn && fn[1].length >= 4 && ctx.files?.some((f) => CODE_FILE.test(f)) && git(['grep', '-q', '-w', '-F', fn[1], '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root) === null) {
+    return `\`${fn[1]}\` isn't in the code any more`;
+  }
   if (looksLikePath(token, root)) {
+    // `migrations/NNNN_name.sql` is a pattern to follow, and "reports are written to `report.json`" names an output.
+    if (/(^|[\/_.-])(N{3,}|X{3,}|YYYY|<[^>]*>|\{[^}]*\})(?=[\/_.-]|$)|(^|[\/_-])(name|example|your[\w-]*)\.\w+$/.test(token)) return null;
+    if (/\b(writ(es|ten|ing)|generat\w*|outputs?|creat(e|es|ed)|produc\w*|emit\w*|saved?|will be|placeholder|e\.g\.|for example|such as)\b/i.test(ctx.line || '')) return null;
     const clean = token.replace(/^\.\//, '').replace(/\/$/, '').replace(/:\d+$/, '');
     if (fs.existsSync(path.join(fileDir, clean)) || fs.existsSync(path.join(root, clean))) return null;
     if (ignored(root, clean)) return null; // `dist/`, `.env`: made by a build or kept out of git, not gone
@@ -258,6 +369,10 @@ export function scanInstructions(root) {
         if (other && !other[1].startsWith(ctx.pm) && !lineCtx.lineMentions(ctx.pm) && !/\b(not|never|don'?t|instead)\b/i.test(line)) {
           findings.push({ kind: 'stale', where, text: line.trim(), detail: `the repo uses ${ctx.pm} (lockfile), not ${other[1].split(' ')[0]}` });
         }
+      }
+      if (!saysGone && !findings.some((f) => f.where === where)) {
+        const claim = lineStale(root, line, ctx);
+        if (claim) findings.push({ kind: 'stale', where, text: line.trim(), detail: claim });
       }
       if (findings.some((f) => f.where === where)) return; // one finding per line is enough
       // A root rule about one folder only: it belongs next to that folder. Not a table row or heading:
@@ -336,7 +451,7 @@ export function staleRules(root, store) {
       reason = staleReason(root, token, dir, { ...ctx, line: r.text, dirs: packageDirsNamed(root, r.text), lineMentions: (pm) => r.text.includes(pm) });
       if (reason) break;
     }
-    reason ||= scopeGone(root, r, ctx.allFiles);
+    reason ||= lineStale(root, r.text, ctx) || scopeGone(root, r, ctx.allFiles);
     if (reason !== (r.stale || null)) out.push({ rule: r, reason });
   }
   return out;
@@ -351,16 +466,29 @@ const ALIASES = [
   [/^npm i(\s|$)/, 'npm install$1'],
   [/^npm (add|isntall)(\s|$)/, 'npm install$2'],
   [/^npm t(\s|$)/, 'npm test$1'],
-  [/^git -C \S+ /, 'git '], // `git -C . push` is `git push`
+  [/^git (?:-[Cc] \S+ )+/, 'git '], // `git -C . push` and `git -c x=y push` are `git push`
   [/^(npm|pnpm|yarn) (?:--prefix|--dir|-C|--cwd)(?: |=)\S+ /, '$1 '], // `npm --prefix web install` (or `--prefix=web`) is `npm install`
+];
+
+// Programs that run the command after them: `env npm install`, `timeout 60 npm install`, `nohup npm i &`.
+const WRAPPERS = [
+  /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, // env prefixes
+  /^(?:sudo|command|exec|time|nohup|builtin|corepack)\s+(?:-\S+\s+)*/,
+  /^env\s+(?:-\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*/,
+  /^nice\s+(?:-n\s*-?\d+\s+|-\d+\s+)?/,
+  /^timeout\s+(?:-\S+\s+)*\d+[smhd]?\s+/,
+  /^xargs\s+(?:-[0IJLnPs]\s*\S+\s+|-\S+\s+)*/,
+  /^(?:if|then|else|elif|do|while|until|!)\s+/, // `if true; then npm install; fi`
+  /^\\(?=\w)/, // `\npm` skips aliases, not the program
 ];
 
 export function normalizeCommand(cmd) {
   let c = cmd.trim().replace(/\s+/g, ' ');
-  c = c.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, ''); // env prefixes
-  c = c.replace(/^(?:sudo|command|exec|time)\s+/, '');
+  for (let before = ''; before !== c;) { before = c; for (const re of WRAPPERS) c = c.replace(re, ''); }
   c = c.replace(/^(?:npx|bunx|pnpm (?:exec|dlx)|yarn dlx)\s+(?:--?\S+\s+)*/, ''); // runners: `npx prisma` -> `prisma`
   c = c.replace(/^\S*\/(?=[\w.-]+(\s|$))/, ''); // /usr/bin/npm -> npm
+  c = c.replace(/^python[\d.]*\s+-m\s+(?=pip\d*(\s|$))/, ''); // `python3 -m pip` is pip
+  c = c.replace(/^(pip|python)[\d.]+(?=\s|$)/, '$1'); // pip3 is pip
   for (const [re, to] of ALIASES) c = c.replace(re, to);
   return c;
 }
@@ -369,8 +497,13 @@ const stripHeredocs = (command) => String(command).replace(/<<-?\s*(['"]?)(\w+)\
 
 // Heredoc bodies and quoted strings are data, not commands: `git commit -m "npm install"` runs git.
 // A quoted flag value is still the value: `--env="prod"` is `--env=prod`.
+// `bash -c "npm install"` and `eval "npm install"` run what is quoted: it is a command, not data.
+const unwrapShells = (command) => command.replace(/(?:^|[\s;&|(])(?:(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-c|eval)\s+(["'])((?:(?!\1)[^\\]|\\.)*)\1/g, ' ; $2 ; ');
+// A quoted program is still that program: `"npm" install`.
+const unquoteProgram = (command) => command.replace(/(^|[;&|(]\s*|\n\s*)(["'])([\w.\/-]+)\2(?=\s)/g, '$1$3');
+
 function stripData(command) {
-  return stripHeredocs(command)
+  return unquoteProgram(unwrapShells(stripHeredocs(command)))
     .replace(/(\s--?[\w-]+=)(["'])([^"'\s;&|`$]*)\2/g, '$1$3')
     .replace(/'[^']*'/g, "''")
     .replace(/"(?:[^"\\]|\\.)*"/g, '""');
@@ -379,7 +512,7 @@ function stripData(command) {
 // Split a shell line into the simple commands it runs.
 export function commandSegments(command) {
   return stripData(command)
-    .split(/\n|&&|\|\||;|\||\$\(|`/)
+    .split(/\n|&&|\|\||;|\||\$\(|`|(?<![>&])&(?![>&])/)
     .map((s) => s.replace(/^[\s({]+|[\s)}]+$/g, ''))
     .filter(Boolean)
     .map(normalizeCommand);
@@ -410,7 +543,7 @@ function parts(segment) {
   }
   // `git push -f` and `--force-with-lease` are force pushes to a rule about `git push --force`; a rule naming the flag
   // alone ("use `--force-with-lease`, never `--force`") sees only the flags as written.
-  if (pos[0] === 'git' && pos[1] === 'push' && flags.has('-f')) flags.add('--force'); // the same flag, short
+  if (pos[0] === 'git' && pos[1] === 'push' && (flags.has('-f') || pos.some((w) => w.startsWith('+')))) flags.add('--force'); // `-f`, or `+main`
   const rawFlags = new Set(flags);
   if (pos[0] === 'git' && pos[1] === 'push' && flags.has('--force-with-lease')) flags.add('--force');
   return { pos, flags, rawFlags };
@@ -441,9 +574,14 @@ function markQuoted(command) {
   return { marked, unquote: (t) => t.replace(/\u0001(\d+)\u0001/g, (_, i) => quoted[i]) };
 }
 
+// An inline script that writes (`python3 -c "open('f','w')…"`, `node -e "fs.writeFileSync('f')"`): the paths it names.
+const INLINE_WRITES = /\bopen\([^)]*['"][wax]\+?['"]|write(?:File|_text|_bytes)|unlink|rmSync|rmdir|rename|remove\(|shutil\.|truncate|appendFile|copyFile/;
+const FORMATTER_WRITES = (pos, flags) => flags.has('--write') || flags.has('--fix') || (flags.has('-w') && /^(prettier|gofmt|goimports|shfmt)$/.test(pos[0])) ||
+  /^(black|isort|autopep8)$/.test(pos[0]) || (pos[0] === 'ruff' && pos[1] === 'format') || (pos[0] === 'cargo' && pos[1] === 'fmt');
+
 export function bashWriteTargets(command) {
   const out = [];
-  const { marked, unquote } = markQuoted(command);
+  const { marked, unquote } = markQuoted(unwrapShells(stripHeredocs(command)));
   for (const m of marked.replace(/'[^']*'|"[^"]*"/g, "''").matchAll(/(?:^|[^<>&\d-])(?:\d?>{1,2}|&>)\s*([^\s;&|()<>]+)/g)) out.push(m[1]);
   for (const seg of commandSegments(marked)) {
     const { pos, flags } = parts(seg);
@@ -453,6 +591,17 @@ export function bashWriteTargets(command) {
     // The first argument is the script (`sed -i 's/a/b/' f`, `sed -i '' 's/a/b/' f`, `perl -pi -e '…' f`), the rest are files.
     else if ((pos[0] === 'sed' || pos[0] === 'perl') && [...flags].some((f) => f.startsWith('-i') || f === '--in-place' || (pos[0] === 'perl' && /^-[a-z]*i/.test(f)))) out.push(...args.slice(1));
     else if (pos[0] === 'git' && ['rm', 'mv', 'checkout', 'restore'].includes(pos[1])) out.push(...args.slice(1));
+    else if (pos[0] === 'awk' && pos[1] === 'inplace') out.push(...args.slice(2)); // gawk -i inplace '…' f
+    else if (pos[0] === 'patch' && args[0]) out.push(args[0]);
+    else if (pos[0] === 'find' && /\s-(?:delete|exec|execdir)(?:\s|$)/.test(seg)) out.push(...args.filter((a) => !a.startsWith('\u0001')).slice(0, 1));
+    else if (pos[0] === 'dd') out.push(...args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3)));
+    else if (FORMATTER_WRITES(pos, flags)) out.push(...args);
+    else if (/^(python[\d.]*|node|perl|ruby|deno|bun)$/.test(pos[0] || '') && ['-c', '-e', '--eval', '-p'].some((f) => flags.has(f))) {
+      for (const a of args) {
+        const script = unquote(a);
+        if (INLINE_WRITES.test(script)) out.push(...[...script.matchAll(/['"]([\w.\/-]+\/[\w.\/-]*|[\w-]+\.\w+)['"]/g)].map((m) => m[1]));
+      }
+    }
   }
   return [...new Set(out.map(unquote).filter((t) => t && !/^\/dev\//.test(t) && !/^[$&]/.test(t)))];
 }
@@ -498,6 +647,9 @@ const BACKTICKED = '`([^`\\n]+)`';
 const FORBIDS_COMMAND = new RegExp(String.raw`\b${NEG}\s+${COMMAND_VERB}` + BACKTICKED, 'gi');
 const FORBIDS_PATH = new RegExp(String.raw`\b${NEG}\s+${EDIT_VERB}` + BACKTICKED, 'gi');
 export const CONDITIONAL = /\b(unless|without|except|only if|only when|before|after|first|until|forget|skip|ignore|fails?)\b/i;
+// "Do not modify `README.md` badges", "never change the `config/default.json` port value": only part of the file is
+// meant, so editing it is only reminded. "Don't edit `dist/` or `build/`", "`gen/` files", "`gen/` directly" mean all of it.
+const PART_OF_PATH = /^\s*(?!(?:or|and|nor|files?|folders?|director(?:y|ies)|dirs?|directly|ever|again|anymore|yourself|either|itself|contents?|at all|manually|unless)\b)[a-z]/i;
 const QUALIFIED = /^\s*(in|with|when|while|on|for|inside|during|against|outside|from|to|if|via|through|under|at|as|outside of)\b/i;
 
 // `paths:` in a rule file's frontmatter: a block list, an inline list (`["a/**", "b/**"]`) or one value.
@@ -573,7 +725,7 @@ export function writtenProhibitions(root) {
             onlyPaths,
             // "Don't run `pnpm test` in watch mode": only some uses are banned, so it is a reminder.
             // "In production, never run `npm install`": a condition before it counts too.
-            conditional: CONDITIONAL.test(ruleText) || QUALIFIED.test(after) ||
+            conditional: CONDITIONAL.test(ruleText) || QUALIFIED.test(after) || (kind === 'path' && PART_OF_PATH.test(after)) ||
               QUALIFIED.test(`${ruleText.slice(0, Math.max(0, ruleText.indexOf(clause)))}${clause.slice(0, m.index)}`.replace(WHOLE_PROJECT, ' ').replace(/^[\s\-*+>#\d.,:;]+/, '')),
             // A rule kept by the plugin ends with its id: its end condition is checked before it blocks.
             ruleId: /\*From:\*/.test(line) ? (line.match(/`(r\d+)`\s*$/) || [])[1] : undefined,

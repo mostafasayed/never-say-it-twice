@@ -77,8 +77,10 @@ const SECRET_PATTERNS = [
   /\bBasic [A-Za-z0-9+/=]{12,}/g,
   /(?<=\s-u\s?)[^\s:]*:\S+/g, // curl -u user:pass (or `-u :token`)
   /(?<=--user[= ]["']?)[^\s"':]*:[^\s"']+/g, // curl --user user:pass
-  /(?<=--(?:token|password|secret|api-key|apikey)[= ])\S+/gi,
+  /(?<=--(?:[\w-]*-)?(?:token|password|passwd|pass|pwd|pw|secret|api-key|apikey|key|auth|credentials?)[= ])\S+/gi,
   /(?<=\bmysql\b.*\s-p)\S{4,}/g,
+  /(?<=\blog(?:\s?in)?\b[^.\n]{0,40}?\bas\s+[\w.@-]+\s*[/:]\s*)\S+/gi, // "log in to staging as admin / Tr0ub…"
+  /(?<=\b(?:credentials?|login|user(?:name)?\/password)\s*(?:are|is|:)?\s*[\w.@-]+\s*\/\s*)\S{4,}/gi, // "credentials: admin / …"
 ];
 // A secret-sounding key name: one whole part of a snake, kebab or camel name (`DB_PASS`, `x-api-key`, `apiKey`),
 // so `keyboard` or `passport` are not taken for one.
@@ -120,7 +122,7 @@ function envFiles(root) {
     // A folder that can't be read may hold a .env: the scan is not complete (`nsit add` then saves nothing).
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { found.incomplete = true; return; }
     for (const e of entries) {
-      if ((e.isFile() || e.isSymbolicLink()) && isEnvFile(e.name)) found.push(path.join(dir, e.name));
+      if ((e.isFile() || e.isSymbolicLink()) && (isEnvFile(e.name) || configMode(e.name))) found.push(path.join(dir, e.name));
       else if (e.isDirectory() && !e.isSymbolicLink() && !SKIP_DIRS.has(e.name)) {
         if (--budget <= 0) { found.incomplete = true; return; }
         walk(path.join(dir, e.name));
@@ -144,6 +146,11 @@ export function repoTop(dir) {
     if (path.dirname(d) === d) return null;
   }
 }
+// Other files that hold credentials. 'all': every value is one (`secrets.yaml`, `terraform.tfvars`, `.npmrc`);
+// 'keys': only values under a secret-sounding key (`POSTGRES_PASSWORD` in docker-compose.yml, `*.password` in a .properties).
+const configMode = (name) => (isEnvFile(name) || /(example|sample|template)/i.test(name) ? null
+  : /secret|credential|\.tfvars$|^\.npmrc$|^\.pypirc$|^\.netrc$|^\.pgpass$/i.test(name) ? 'all'
+    : /^(docker-)?compose[\w.-]*\.ya?ml$|\.properties$|^application[\w.-]*\.ya?ml$|^appsettings[\w.-]*\.json$|^config\.(ya?ml|json|toml)$|^settings\.(ya?ml|json|toml)$|^values[\w.-]*\.ya?ml$/i.test(name) ? 'keys' : null);
 const isEnvFile = (name) => /^\.env(\..+)?$|^\.envrc$|.\.env$/.test(name) && !/(example|sample|template|dist|defaults)(\.env)?$/.test(name);
 
 const ENV_SCAN_FOLDERS = 20000;
@@ -161,7 +168,9 @@ function envValues(root) {
   for (const file of files) {
     let text = '';
     try { text = fs.readFileSync(file, 'utf8'); } catch { envIncomplete.add(root); continue; } // found but unreadable: the scan is not complete
-    const lines = text.split(/\r?\n/); // a .env saved on Windows ends its lines with \r\n
+    const mode = configMode(path.basename(file));
+    // YAML list items (`- KEY=value`), JSON keys (`"password": "…"`), `.npmrc` keys (`//registry/:_authToken=…`).
+    const lines = text.split(/\r?\n/).map((l) => (mode ? l.replace(/^\s*-\s+/, '').replace(/^\s*"([^"]+)"\s*:/, '$1:').replace(/^\s*\/\/[^:]*:/, '').replace(/,\s*$/, '') : l));
     for (const [i, line] of lines.entries()) {
       const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[=:]\s*(.*)$/);
       if (!m) continue;
@@ -183,7 +192,8 @@ function envValues(root) {
       }
       // Quoted strings inside a value (`CFG={"key":"…"}`) can be said on their own.
       for (const v of [...candidates]) for (const q of v.matchAll(/"([^"]{6,})"|'([^']{6,})'/g)) candidates.push(q[1] ?? q[2]);
-      const secretKey = SECRET_NAME.test(m[1]);
+      const secretKey = SECRET_NAME.test(m[1].split('.').pop()) || SECRET_NAME.test(m[1]);
+      if (mode === 'keys' && !secretKey) continue; // a compose file's image names and ports are not secrets
       // The password inside a connection string (user, colon, password, @ host) can be said on its own.
       const fromUrl = new Set();
       for (const url of candidates) {
@@ -226,6 +236,7 @@ function entropy(s) {
 const RANDOMISH = /[A-Za-z0-9+/_=-]{20,}/g;
 function looksRandom(token) {
   if (/^[a-f0-9]{32,}$/i.test(token)) return true; // hex keys (a full git SHA goes too: safe side)
+  if (/^[a-f0-9]{20,}$/i.test(token) && /\d/.test(token) && /[a-f]/i.test(token)) return true; // shorter hex tokens
   const bare = token.replace(/^[-/]+|[-/=]+$/g, '');
   if (bare.length < 20 || /\/[a-z]+\//.test(bare)) return false; // `src/pages/checkout/...` is a path
   return /[a-z]/.test(bare) && /[A-Z]/.test(bare) && /\d/.test(bare) && entropy(bare) >= 3.5;
@@ -463,13 +474,17 @@ export function withLock(root, fn, { waitMs = 5000, required = false } = {}) {
 
 // ---------- rule shape ----------
 
-const UNTIL_TYPES = ['branch-merged', 'tag', 'version', 'date', 'file-exists', 'file-missing'];
+const UNTIL_TYPES = ['branch-merged', 'pr-merged', 'tag', 'version', 'date', 'file-exists', 'file-missing'];
 
+// An end git can't check ("when Sara is back from leave") is kept as said, and shown so someone can end it by hand.
 export function parseUntil(until) {
   if (!until) return null;
   const m = typeof until === 'object' ? [null, until.type, until.value] : String(until).match(/^([a-z-]+):(.+)$/);
+  if (m && m[1] === 'said' && String(m[2] ?? '').trim()) return { type: 'said', value: String(m[2]).trim() };
   if (!m || !UNTIL_TYPES.includes(m[1]) || !String(m[2] ?? '').trim()) {
-    throw new Error(`until must be one of ${UNTIL_TYPES.map((t) => `${t}:<value>`).join(', ')}`);
+    const text = typeof until === 'object' ? [until.type, until.value].filter(Boolean).join(': ') : String(until);
+    if (!text.trim()) throw new Error(`until must be one of ${UNTIL_TYPES.map((t) => `${t}:<value>`).join(', ')}`);
+    return { type: 'said', value: text.trim() };
   }
   const value = String(m[2]).trim();
   if (m[1] === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error('until date must be YYYY-MM-DD');
@@ -539,11 +554,15 @@ export function globToRegExp(glob) {
   return new RegExp(`^${re}$`);
 }
 
+// macOS and Windows disks ignore case: `src/Checkout/x.ts` is a file in `src/checkout/`.
+const FOLD_CASE = process.platform === 'darwin' || process.platform === 'win32';
 export function pathMatches(relPath, patterns) {
+  const fold = (t) => (FOLD_CASE ? t.toLowerCase() : t);
   return patterns.some((p) => {
-    const clean = p.replace(/^\.\//, '');
-    if (!/[*?{]/.test(clean)) return relPath === clean.replace(/\/$/, '') || relPath.startsWith(`${clean.replace(/\/$/, '')}/`);
-    return globToRegExp(clean).test(relPath);
+    const clean = fold(p.replace(/^\.\//, ''));
+    const rel = fold(relPath);
+    if (!/[*?{]/.test(clean)) return rel === clean.replace(/\/$/, '') || rel.startsWith(`${clean.replace(/\/$/, '')}/`);
+    return globToRegExp(clean).test(rel);
   });
 }
 
@@ -798,6 +817,12 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   const clean = (v) => (typeof v === 'string' ? redact(v.trim(), root, said) : v == null ? v : redact(String(v), root, said));
   const scope = normalizeScope(input.scope);
   const until = parseUntil(input.until);
+  if (until?.type === 'pr-merged') {
+    const base = defaultBranch(root);
+    until.baseAtCreation = base ? (git(['rev-parse', '--verify', '--quiet', base], root) || '').slice(0, 12) || null : null;
+    const upstream = base && git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], root);
+    if (upstream) until.upstreamAtCreation = upstream.slice(0, 12);
+  }
   if (until?.type === 'branch-merged') {
     const branch = until.value;
     const tip = git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], root) ||
@@ -847,6 +872,11 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   // folder: otherwise it lands in the root CLAUDE.md and every session, web-only ones too, reads billing's lesson.
   const folders = rule.kind === 'lesson' && isProjectWide(rule) ? namedFolders(root, `${rule.text} ${rule.fix || ''}`) : [];
   if (folders.length === 1) rule.scope.paths = [`${folders[0]}/**`];
+  // Any other rule naming one folder and kept for the whole project: Claude decides, the note asks.
+  const oneFolder = rule.kind !== 'lesson' && isProjectWide(rule) ? namedFolders(root, rule.text) : [];
+  const scopeNote = oneFolder.length === 1
+    ? `SCOPE: the rule names \`${oneFolder[0]}/\` and is kept for the whole project. If it is only about that folder, add it again with "replaces":"${rule.id}" and "scope":{"paths":["${oneFolder[0]}/**"]}, so other folders don't read it`
+    : null;
   // Paths that match files now: only those are flagged later if they stop matching. A folder for work
   // not started yet (`src/features/payments/**`) is not stale.
   const files = (git(['ls-files', '--cached', '--others', '--exclude-standard'], root) || '').split('\n').filter(Boolean);
@@ -859,6 +889,9 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   for (const n of narrowerFiles(rule, files)) {
     notes.push(`NARROW: the rule names "${n.word}", and in ${n.folder}/ only ${n.matches.map((f) => `\`${f}\``).join(', ')} ${n.matches.length > 1 ? 'are' : 'is'} that. If it is about ${n.matches.length > 1 ? 'those files' : 'that file'}, not the whole folder, add again with "replaces":"${rule.id}" and those paths in scope (and enforce), so the rest of ${n.folder}/ stays free`);
   }
+  if (scopeNote) notes.push(scopeNote);
+  if (!clean(input.why)) notes.push('NO WHY: no reason was recorded. If the person gave one (or it is plain from what they said), add the rule again with "why" and "replaces":"' + rule.id + '"; a rule without its reason is hard to judge later');
+  if (rule.until?.type === 'said') notes.push(`ENDS BY HAND: git can't tell when "${rule.until.value}" happens; it is shown with the rule, and is retired when the person says it has`);
   if (rule.until?.pending) notes.push(`branch \`${rule.until.value}\` doesn't exist yet: the rule ends once it is created and then merged (check the name with git branch -a)`);
   const replaced = findReplaced(store, input, scope);
   if (input.replaces && !replaced) notes.push(`no active rule ${input.replaces} to replace`);
@@ -986,6 +1019,8 @@ export function describeUntil(until) {
     date: `on ${until.value}`,
     'file-exists': `when ${v} exists`,
     'file-missing': `when ${v} is gone`,
+    'pr-merged': `when pull request #${String(until.value).replace(/^[#!]/, '')} is merged`,
+    said: `${until.value.replace(/[.\s]+$/, '')} (the person says when)`,
   }[until.type];
 }
 
@@ -1059,7 +1094,7 @@ export function renderViews(root, store) {
         MARK_START,
         '## Project memory',
         '',
-        'Kept by the never-say-it-twice plugin (change them with `nsit`, not by hand).',
+        'Kept by the never-say-it-twice plugin (change them with `nsit`, not by hand). Each applies to the whole project; *Why* is the reason given, *From* who said it and when.',
         '',
         ...project.map((r) => `- ${renderRule(r)}`),
         MARK_END,

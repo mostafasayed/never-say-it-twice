@@ -105,6 +105,8 @@ const PROSE_SECRET = /(\b(?:password|passwd|passphrase|secret|token|api[ _-]?key
 // "use the key 4Kz9-…". Only a value that looks like one (a digit, or 12+ characters): "the key insight" stays.
 const PROSE_SECRET_BARE = /\b(?:pw|pwd|password|passwd|passphrase|passcode|pin|otp(?:\s+seed)?|totp(?:\s+seed)?|seed|secret|token|api[ _-]?key|key|credentials?)\s+(?:is\s+|of\s+|=\s*|:\s*)?[`"']?([^\s`"',;()]{4,})/gi;
 // "sign in as admin with Mango…", "log in as qa using …", "basic auth (qa / …)".
+// "The door PIN for the test device lab is 493817": the secret word, a few words, then "is" and the value.
+const PROSE_SECRET_FAR = /\b(?:pin|passcode|password|passwd|pw|pwd|passphrase|secret|token|api[ _-]?key)\b[^.\n]{1,40}?\b(?:is|are|=)\s+[`"']?([^\s`"',;()]{4,})/gi;
 const PROSE_LOGIN = /\b(?:(?:sign|log)\s?(?:in|on)\s+(?:to\s+\S+\s+)?as\s+[\w.@-]+\s+(?:with|using|and)\s+(?:password\s+)?|basic[ -]auth\W+[\w.@-]+\s*[/:]\s*)[`"']?([^\s`"',;()]{4,})/gi;
 const URL_PASSWORD = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:)[^/\s@]+@/gi; // `redis://:pw@host` has no user
 const URL_SECRET_PARAM = /([?&][\w.-]*(?:key|token|secret|sig|signature|password|passwd|pass|auth|code|credential|session)[\w.-]*=)[^&\s#"']+/gi;
@@ -293,6 +295,14 @@ function looksRandom(token) {
   return /[a-z]/.test(bare) && /[A-Z]/.test(bare) && /\d/.test(bare) && entropy(bare) >= 3.5;
 }
 
+// Not a secret, though under a secret-sounding name: a plain word ("password: required", "auth: optional") or, under a
+// bare `key`/`pin`/`auth`, a readable id ("flag key: checkout-redesign-2026").
+function plainSetting(key, value) {
+  const v = String(value).replace(/^(["'`])(.*)\1$/, '$2').replace(/[.,;:)]+$/, '');
+  if (/^(required|optional|hashed|bcrypt|argon2i?d?|scrypt|hidden|masked|enabled|disabled|encrypted|rotated|rotating|reset|expired|empty|unset|changed|invalid|valid|sensitive|secret|string|text|none|null|redacted|configurable|mandatory|missing|set)$/i.test(v) && !/^["'`]/.test(value)) return true;
+  return /^["'`]?(key|pin|auth|sig|seed|flag[ _-]?key)["'`]?$/i.test(key.trim()) && /^[a-z]+([-_][a-z0-9]+)+$/.test(v) && (v.match(/[a-z]{3,}/g) || []).length >= 2;
+}
+
 // Values a text names as a secret ("the password is `…`"): redacted wherever else they appear too.
 export function secretsSaid(text) {
   const out = [];
@@ -305,9 +315,14 @@ export function secretsSaid(text) {
     const v = m[1].replace(/[.)]+$/, '');
     if (v.length >= 4 && (/\d/.test(v) || v.length >= 12) && !/^(the|this|that|from|with|for|and|file|value|rotation|redacted)$/i.test(v) && !v.includes('[redacted]') && !v.includes('/')) out.push(v);
   }
+  for (const m of String(text ?? '').matchAll(PROSE_SECRET_FAR)) {
+    const v = m[1].replace(/[.)]+$/, '');
+    if (/\d/.test(v) && !/^v?\d+(\.\d+)+$/.test(v) && !v.includes('[redacted]') && !v.includes('/')) out.push(v); // not a version (`is 2.0.1`)
+  }
   for (const m of String(text ?? '').matchAll(PROSE_LOGIN)) { const v = m[1].replace(/[.)]+$/, ''); if (!v.includes('[redacted]')) out.push(v); }
   // `REDIS_PASSWORD=…`, `api_key: …`: the value of a secret-named key too.
   for (const m of String(text ?? '').matchAll(KEY_VALUE)) {
+    if (plainSetting(m[1], m[3])) continue;
     const v = m[3].replace(/^(["'`])(.*)\1$/, '$2').replace(/[`'".,;:)\]]+$/, '').replace(/^[`'"(\[]+/, ''); // not the Markdown around it: `KEY=value`, KEY: `value`.
     if (v.length >= 4 && !v.includes('[redacted]')) out.push(v);
   }
@@ -330,8 +345,9 @@ export function redact(text, root, said = secretsSaid(text)) {
   out = out.replace(COOKIE_HEADER, (_, head, pairs) => `${head}${pairs.replace(/=[^;\s]+/g, '=[redacted]')}`);
   out = out.replace(URL_PASSWORD, '$1[redacted]@');
   out = out.replace(URL_SECRET_PARAM, '$1[redacted]');
-  out = out.replace(KEY_VALUE, (_, key, sep) => `${key}${sep}[redacted]`);
-  out = out.replace(RANDOMISH, (t) => (looksRandom(t) ? '[redacted]' : t));
+  out = out.replace(KEY_VALUE, (m, key, sep, value) => (plainSetting(key, value) ? m : `${key}${sep}[redacted]`));
+  // A digest (`sha256:…`) or a commit SHA named as one ("commit 3f2a…", 40 hex) is an id, not a key.
+  out = out.replace(RANDOMISH, (t, at, all) => (looksRandom(t) && !/(sha\d*[:@-]|commit|rev(ision)?|sha|digest)\s*$/i.test(all.slice(Math.max(0, at - 12), at)) && !/^[a-f0-9]{40}$/.test(t) ? '[redacted]' : t));
   return out;
 }
 
@@ -496,14 +512,40 @@ export function saveState(root, state) {
   writeAtomic(stateFile(root), `${JSON.stringify(state, null, 2)}\n`);
 }
 
-// An enforced rule is lifted by the person, never by Claude on its own: the hook notes which ones the person's latest
-// message lifts (`state.lift`), and retiring or loosening one under Claude Code needs that note, from the last 2 hours.
-// A person running nsit in their own terminal (no CLAUDECODE) is not asked.
-export function assertLiftable(root, rule) {
-  if (!rule || !(rule.enforce || rule.check) || !process.env.CLAUDECODE) return;
-  const { lift } = loadState(root);
-  if (lift?.ids?.includes(rule.id) && Date.now() - lift.at < 2 * 3600 * 1000) return;
-  throw new Error(`${rule.id} "${rule.text}" is enforced, and only the person can lift it: their latest message doesn't ask to. If it is in your way, tell them why and ask; retire it only after they name it. Nothing was changed`);
+// An enforced rule is lifted by the person, never by Claude on its own. No word list decides what "lifts" means: to retire
+// or loosen one, Claude quotes the person's words ("said"), and nsit checks they are in the person's latest message
+// (kept, redacted, in the OS temp folder for 2 hours; never in the repo). The quote goes into the history and is shown
+// to the person on screen, so a stretched reading ("add a health endpoint" as a lift) is seen and undone at once.
+const promptFile = (root) => path.join(os.tmpdir(), 'nsit-sessions', `prompt-${crypto.createHash('sha1').update((() => { try { return fs.realpathSync(root); } catch { return path.resolve(root); } })()).digest('hex').slice(0, 8)}.json`);
+const squash = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}#]+/gu, ' ').trim();
+export function saveLatestPrompt(root, text) {
+  try { writeAtomic(promptFile(root), JSON.stringify({ text: squash(redact(text, root)), at: Date.now() })); } catch { /* fail open */ }
+}
+// Does the new rule keep everything the old one blocked? Same or more commands and paths, no new exceptions, no
+// narrower scope, no end the old one didn't have. Anything less is a loosening.
+export function loosens(old, input) {
+  if (!(old.enforce || old.check)) return false;
+  const norm = (xs) => list(xs).map((x) => x.trim().replace(/\s+/g, ' '));
+  const covers = (a, b) => norm(b).every((x) => norm(a).includes(x));
+  const e = input.enforce === true ? { commands: old.enforce?.commands, paths: old.enforce?.paths } : input.enforce;
+  if (old.enforce && (!e || !covers(e.commands, old.enforce.commands) || !covers(e.paths, old.enforce.paths) || !covers(old.enforce.unless, e.unless))) return true;
+  if (old.check && (!input.check || !covers(input.check.forbid, old.check.forbid))) return true;
+  const scope = normalizeScope(input.scope || {});
+  if (old.scope.paths.length ? !covers(scope.paths, old.scope.paths) && scope.paths.length : scope.paths.length) return true;
+  if (input.until && JSON.stringify(parseUntil(input.until)) !== JSON.stringify(old.until ? { type: old.until.type, value: old.until.value } : null)) return true;
+  return false;
+}
+export function assertLiftable(root, rule, said) {
+  if (!rule || !(rule.enforce || rule.check)) return null;
+  let latest = null;
+  try { latest = JSON.parse(fs.readFileSync(promptFile(root), 'utf8')); } catch { /* none */ }
+  const quote = squash(said);
+  const fresh = latest && Date.now() - latest.at < 2 * 3600 * 1000;
+  // Recorded since the person's latest message: Claude is still setting down what they just said (a NARROW or SCOPE note).
+  if (fresh && rule.createdAt && rule.createdAt >= latest.at) return null;
+  if (!latest && rule.createdAt && Date.now() - rule.createdAt < 10 * 60 * 1000) return null; // no prompt seen (nsit run by hand)
+  if (quote.split(' ').length >= 2 && fresh && ` ${latest.text} `.includes(` ${quote} `)) return String(said).trim();
+  throw new Error(`${rule.id} "${rule.text}" is enforced: only the person lifts it. Add "said": their exact words from their latest message that end or loosen it (they are shown back to them). ${said ? 'Those words are not in their latest message. ' : ''}If they didn't say so, don't: tell them why the rule is in your way and ask. Nothing was changed`);
 }
 
 // One writer at a time per repo: sessions running side by side must not lose each other's rules.
@@ -548,20 +590,35 @@ const UNTIL_ALIASES = { branch: 'branch-merged', merged: 'branch-merged', branch
 const MONTHS = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');
 function untilFromText(text) {
   const t = text.trim();
-  const iso = t.match(/\b(\d{4}-\d{2}-\d{2})(?:[T ][\d:.]+Z?)?\b/);
-  if (iso) return { type: 'date', value: iso[1] };
+  const pad = (n) => String(n).padStart(2, '0');
+  const iso = t.match(/\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ][\d:.]+Z?)?\b/);
+  if (iso) return { type: 'date', value: `${iso[1]}-${pad(iso[2])}-${pad(iso[3])}` };
+  const dmy = t.match(/\b(\d{1,2})[./](\d{1,2})[./](\d{4})\b/); // 15.01.2027: day first (US 01/15 is caught by the 13+ check)
+  if (dmy) { const [d, m] = Number(dmy[1]) > 12 || dmy[0].includes('.') ? [dmy[1], dmy[2]] : [dmy[2], dmy[1]]; return { type: 'date', value: `${dmy[3]}-${pad(m)}-${pad(d)}` }; }
+  // "in 2 weeks", "tomorrow", "next Friday": a date from today.
+  const rel = t.match(/\bin\s+(\d+|a|one|two|three)\s+(day|week|month)s?\b/i);
+  const day = (offset) => { const d = new Date(); d.setDate(d.getDate() + offset); return d.toLocaleDateString('sv'); };
+  if (rel) { const n = { a: 1, one: 1, two: 2, three: 3 }[rel[1].toLowerCase()] ?? Number(rel[1]); return { type: 'date', value: day(n * { day: 1, week: 7, month: 30 }[rel[2].toLowerCase()]) }; }
+  if (/\btomorrow\b/i.test(t)) return { type: 'date', value: day(1) };
+  const wd = t.match(/\b(?:next|on|this)\s+(sun|mon|tue|wed|thu|fri|sat)[a-z]*\b/i);
+  if (wd) { const target = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(wd[1].toLowerCase()); const diff = ((target - new Date().getDay() + 7) % 7) || 7; return { type: 'date', value: day(diff) }; }
   // "Jan 15 2027", "15 January 2027"
   const named = t.match(/\b(?:(\d{1,2})\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(?:(\d{1,2})(?:st|nd|rd|th)?,?\s+)?(\d{4})\b/i);
   if (named && (named[1] || named[3])) {
     const pad = (n) => String(n).padStart(2, '0');
     return { type: 'date', value: `${named[4]}-${pad(MONTHS.indexOf(named[2].toLowerCase()) + 1)}-${pad(named[1] || named[3])}` };
   }
-  const pr = t.match(/\b(?:pr|pull request|merge request|mr)\s*[#!]?\s*(\d+)\b|^[#!](\d+)$/i);
-  if (pr) return { type: 'pr-merged', value: pr[1] || pr[2] };
-  const branch = t.match(/^(?:the\s+)?`?([\w./-]+?)`?\s+(?:branch\s+)?(?:is|gets|has been)?\s*merged\b/i) || t.match(/\bbranch\s+`?([\w./-]+)`?/i);
-  if (branch && !/^(the|a|this|that|it)$/i.test(branch[1])) return { type: 'branch-merged', value: branch[1] };
+  const pr = t.match(/\b(?:pr|pull request|merge request|mr)\s*[#!]?\s*(\d+)\b|^[#!](\d+)$|\/(?:pull|merge_requests)\/(\d+)\b|^pull\/(\d+)$/i);
+  if (pr) return { type: 'pr-merged', value: pr[1] || pr[2] || pr[3] || pr[4] };
+  // "the redesign branch is merged / lands", "after redesign is merged", "branch feature/x".
+  const VERB = '(?:is|gets|has been|lands|land|landed|merges|merged|ships|goes in)';
+  const branch = t.match(new RegExp(`(?:^|\\b(?:when|after|until|once|till)\\s+)(?:the\\s+)?\x60?([\\w./-]+?)\x60?\\s+branch\\b`, 'i')) ||
+    t.match(new RegExp(`(?:^|\\b(?:when|after|until|once|till)\\s+)(?:the\\s+)?\x60?([\\w./-]+?)\x60?\\s+(?:${VERB}\\s+)?merged\\b`, 'i')) ||
+    t.match(new RegExp(`\\bbranch\\s+\x60?(?!${VERB}\\b)([\\w./-]+)\x60?`, 'i'));
+  if (branch && !/^(the|a|this|that|it|my|our|its)$/i.test(branch[1])) return { type: 'branch-merged', value: branch[1] };
+  // `v2`, `v2.1`, "version 2.0 ships", "release 3": any release at or past it (a tag v2.0.0 or the manifest's version).
   const version = t.match(/^(?:version|release|v)\s*`?(\d+(?:\.\d+){0,2})`?(?:\s+(?:ships|is out|is released|lands))?$/i);
-  if (version) return /^v\d/i.test(t) ? { type: 'tag', value: `v${version[1]}` } : { type: 'version', value: version[1] };
+  if (version) return { type: 'version', value: version[1] };
   return null;
 }
 
@@ -571,6 +628,7 @@ export function parseUntil(until) {
   if (m && UNTIL_ALIASES[String(m[1]).toLowerCase()]) m = [null, UNTIL_ALIASES[String(m[1]).toLowerCase()], m[2]];
   if (m && m[1] === 'pr-merged') m = [null, m[1], String(m[2]).replace(/^\s*(?:pr\s*)?[#!]?/i, '')];
   if (m && m[1] === 'date') { const d = untilFromText(String(m[2] ?? '')); if (d?.type === 'date') m = [null, 'date', d.value]; }
+  if (m && m[1] === 'version') m = [null, 'version', String(m[2]).replace(/^\s*(>=|=>|>|=|\^|~|v)\s*/i, '')]; // `>=2.0.0` means 2.0.0 or later
   if (!m || !UNTIL_TYPES.includes(m[1])) {
     const text = typeof until === 'object' ? [until.type, until.value].filter(Boolean).join(': ') : String(until);
     const known = untilFromText(m && m[1] === 'said' ? String(m[2]) : text);
@@ -963,10 +1021,16 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
     check: checkOf(input.check, scope, clean),
     status: 'active',
     createdSession: sessions,
+    createdAt: Date.now(), // a rule recorded this turn may be refined (narrowed) without the person's quote
   };
   // A lesson written with no scope but naming one folder ("…in packages/billing, not `npm run verify`") belongs to that
   // folder: otherwise it lands in the root CLAUDE.md and every session, web-only ones too, reads billing's lesson.
-  const folders = rule.kind === 'lesson' && isProjectWide(rule) ? namedFolders(root, `${rule.text} ${rule.fix || ''}`) : [];
+  // So does any rule that says where it applies: "Run the checks with `pnpm run inspect` in packages/billing", "for apps/web".
+  // Not one that only mentions a folder ("never import from packages/legacy" is about every importer).
+  const placed = (f) => new RegExp(`\\b(in|inside|under|within|for)\\s+(the\\s+)?\x60?${f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\/?\x60?(?![\\w/-])`, 'i').test(rule.text);
+  const named = isProjectWide(rule) ? namedFolders(root, `${rule.text} ${rule.fix || ''}`) : [];
+  const folders = named.length === 1 && (rule.kind === 'lesson' || placed(named[0])) ? named : [];
+  const autoScoped = folders.length === 1 && rule.kind !== 'lesson';
   if (folders.length === 1) rule.scope.paths = [`${folders[0]}/**`];
   // Any other rule naming one folder and kept for the whole project: Claude decides, the note asks.
   const oneFolder = rule.kind !== 'lesson' && isProjectWide(rule) ? namedFolders(root, rule.text) : [];
@@ -986,6 +1050,10 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
     notes.push(`NARROW: the rule names "${n.word}", and in ${n.folder}/ only ${n.matches.map((f) => `\`${f}\``).join(', ')} ${n.matches.length > 1 ? 'are' : 'is'} that. If it is about ${n.matches.length > 1 ? 'those files' : 'that file'}, not the whole folder, add again with "replaces":"${rule.id}" and those paths in scope (and enforce), so the rest of ${n.folder}/ stays free`);
   }
   if (scopeNote) notes.push(scopeNote);
+  if (autoScoped) notes.push(`SCOPED to \x60${folders[0]}/**\x60, the folder the rule says it applies in. If it is for the whole project, add it again with "replaces":"${rule.id}" and "scope":{}`);
+  if (rule.until?.type === 'said' && /\d|\b(branch|merge[sd]?|pr|pull|release|tag|version|ships?|lands?|deploy\w*|week|month|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\b/i.test(rule.until.value)) {
+    notes.push(`UNTIL NOT CHECKED: "${rule.until.value}" is kept as said, so nothing ends the rule by itself. If it is a date, a branch, a PR or a release, add it again with "replaces":"${rule.id}" and "until" as date:YYYY-MM-DD, branch-merged:<name> (git branch -a for the real name), pr-merged:<number>, tag:<tag> or version:<x.y.z>`);
+  }
   if (rule.scope.keywords.length && rule.scope.keywords.length < 3) notes.push(`KEYWORDS: the rule comes up only when the person says ${rule.scope.keywords.map((k) => `"${k}"`).join(' or ')}. Add the other ways people ask for this task (4–8 in all: "ship", "cut a release"…) with "replaces":"${rule.id}"`);
   if (!clean(input.why)) notes.push('NO WHY: no reason was recorded. If the person gave one (or it is plain from what they said), add the rule again with "why" and "replaces":"' + rule.id + '"; a rule without its reason is hard to judge later');
   if (rule.until?.type === 'said') notes.push(`ENDS BY HAND: git can't tell when "${rule.until.value}" happens; it is shown with the rule, and is retired when the person says it has`);
@@ -1040,7 +1108,7 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   return { rule, notes };
 }
 
-export function retireRule(root, store, id, reason, status = 'retired') {
+export function retireRule(root, store, id, reason, status = 'retired', said = null) {
   // Text only, checked before anything changes: anything else could carry a value past redaction into the files.
   if (typeof id !== 'string') throw new Error('"id" must be a rule id such as "r3"');
   if (reason != null && typeof reason !== 'string') throw new Error('"reason" must be text');
@@ -1050,7 +1118,8 @@ export function retireRule(root, store, id, reason, status = 'retired') {
   rule.endedOn = today();
   // Not every .env file was read (a huge tree): a reason could hold a password redaction misses, so it is not kept.
   rule.endedBecause = envScanIncomplete(root) ? 'not kept: too many folders to check it for secrets' : redact(reason || 'no reason given', root);
-  appendHistory(root, { action: status, id, text: rule.text, reason: rule.endedBecause });
+  if (said) rule.liftedBy = redact(said, root);
+  appendHistory(root, { action: status, id, text: rule.text, reason: rule.endedBecause, ...(said ? { said: rule.liftedBy } : {}) });
   return rule;
 }
 

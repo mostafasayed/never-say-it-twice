@@ -92,21 +92,12 @@ function mergedInto(root, branch, base, { baseAtCreation, tipAtCreation, lastTip
       if (newSince(tip)) return true;
       continue;
     }
-    // Same changes upstream without a merge (squashed, rebased, cherry-picked): only once the branch is done with,
-    // deleted here or on the remote, or with a squash-merge commit ("Add login (#12)") since the rule. A hotfix
-    // cherry-picked from a branch still in use doesn't end it.
-    if (squashMerged(root, base, tip, baseAtCreation) && (branchGone(root, branch) || squashCommit(root, base, baseAtCreation))) return true;
+    // The branch's whole change upstream without a merge commit (squashed, rebased, cherry-picked): merged. A partial
+    // pick (one hotfix commit of several) is not the whole change, so it doesn't count.
+    if (squashMerged(root, base, tip, baseAtCreation)) return true;
   }
   return false;
 }
-// Gone: in neither place, or deleted on the remote after its merge while a local copy lingers.
-function branchGone(root, branch) {
-  const local = git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], root);
-  const remote = git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], root);
-  return (!local && !remote) || (Boolean(local) && !remote && Boolean(git(['remote'], root)));
-}
-const squashCommit = (root, base, from) => (git(['log', from ? `${from}..${base}` : base, '--format=%s', '-n', '500'], root) || '')
-  .split('\n').some((s) => /\((#|!)\d+\)\s*$/.test(s));
 
 // `git cherry` marks a commit `-` when an equal change is already upstream. One commit with the
 // branch's whole change, compared with the default branch since the rule was made.
@@ -130,6 +121,17 @@ function squashMerged(root, base, tip, baseAtCreation) {
   if (!whole) return false;
   const upstreamHas = (ref) => (git(['cherry', ref, whole], root) || '').startsWith('-');
   return upstreamHas(base) && !(baseAtCreation && upstreamHas(baseAtCreation)); // there now, not when the rule was made
+}
+
+// A commit on the default branch since the rule that reverts the merge ("Revert \"Merge branch 'x'\"", "This reverts commit …"
+// of that merge), and no later merge of it again.
+function reverted(root, base, from, mergeSubject) {
+  const log = (git(['log', from ? `${from}..${base}` : base, '--format=%H%x01%B%x00', '-n', '1000'], root) || '').split('\0').map((e) => e.trim()).filter(Boolean)
+    .map((e) => { const [sha, body] = e.split('\x01'); return { sha, body: body || '' }; });
+  const merges = log.filter((c) => !/^Revert\b/.test(c.body) && mergeSubject.test(c.body.split('\n')[0]));
+  if (!merges.length) return false;
+  const last = log.indexOf(merges[0]); // newest first
+  return log.slice(0, last).some((c) => /^Revert\b/.test(c.body) && (mergeSubject.test(c.body) || merges.some((m) => c.body.includes(m.sha.slice(0, 7)))));
 }
 
 export function untilMet(root, until) {
@@ -157,6 +159,8 @@ export function untilMet(root, until) {
       const named = () => (base && namedMerge(root, v, base, until.baseAtCreation)) ||
         (until.upstreamAtCreation && git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], root) && namedMerge(root, v, `origin/${base}`, until.upstreamAtCreation));
       const merged = until.pending ? Boolean(named()) : branchMerged(root, v, until);
+      // Merged, then the merge reverted (`git revert -m 1`): the work is not on the default branch.
+      if (merged && reverted(root, base, until.baseAtCreation, new RegExp(`Merge (branch '?|pull request #\\d+ from [^\\s]*/)${v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`))) return null;
       return merged ? `branch \`${v}\` was merged` : null;
     }
     case 'pr-merged': {
@@ -170,6 +174,7 @@ export function untilMet(root, until) {
       const merged = new RegExp(`^Merge pull request #${n}\\b|\\(#${n}\\)\\s*$|See merge request [\\w./-]*!${n}\\b`, 'm');
       const landed = base && refs.some(([ref, from]) => (git(['log', range(ref, from), '--format=%B%x00', '-n', '1000'], root) || '')
         .split('\0').some((msg) => !/^\s*Revert\b/.test(msg) && merged.test(msg)));
+      if (landed && reverted(root, base, until.baseAtCreation, new RegExp(`Merge pull request #${n}\\b|\\(#${n}\\)`))) return null;
       return landed ? `pull request #${n} was merged` : null;
     }
     default: return null; // "when Sara is back": checked by the person, not by git
@@ -558,8 +563,21 @@ export function commandMatches(command, patterns) {
 
 // ---------- files a shell line writes ----------
 
+// A runner in front (`npx prettier`, `pnpm exec eslint`, `uv run black`, `python -m black`) runs the tool itself.
+const RUNNER_WORDS = /^(npx|bunx|pnpx)$/;
+function stripRunner(words) {
+  let w = words;
+  for (let guard = 0; guard < 3; guard++) {
+    if (RUNNER_WORDS.test(w[0])) { w = w.slice(1); while (w[0]?.startsWith('-')) w = w.slice(1); continue; }
+    if ((/^(pnpm|yarn|npm|bun)$/.test(w[0]) && /^(exec|dlx|x)$/.test(w[1])) || (/^(uv|poetry|pipenv|pdm|hatch|rye)$/.test(w[0]) && w[1] === 'run') || (w[0] === 'bundle' && w[1] === 'exec')) { w = w.slice(2); if (w[0] === '--') w = w.slice(1); continue; }
+    if (/^python[\d.]*$/.test(w[0]) && w[1] === '-m') { w = w.slice(2); continue; }
+    break;
+  }
+  return w;
+}
 // Options and operands of one command, from its words (a quoted path with spaces stays one word).
-function wordParts(words) {
+function wordParts(rawWords) {
+  const words = stripRunner(rawWords);
   const pos = [];
   const flags = new Set();
   let options = true;
@@ -664,6 +682,26 @@ export function bashCopySources(command) {
     }
   }
   return out;
+}
+
+// Folders a line works through recursively, so every file under them counts as touched: `rm -r`, `find … -delete`,
+// `git clean`, `git checkout|restore -- dir`, a formatter or fixer on a folder (`prettier -w src`, `black .`,
+// `eslint --fix .`), `chmod -R`, an archive unpacked into one.
+export function bashRecursiveTargets(command) {
+  const out = [];
+  for (const u of shellUnits(command)) {
+    const { pos, flags } = wordParts(u.words);
+    const prog = (pos[0] || '').replace(/^.*\//, '');
+    const args = pos.slice(1).filter(Boolean);
+    const add = (...ts) => out.push(...ts.filter(Boolean).map((t) => from(u, t)));
+    const recursive = flags.has('-r') || flags.has('-R') || flags.has('--recursive');
+    if ((prog === 'rm' && recursive) || prog === 'rmdir' || ((prog === 'chmod' || prog === 'chown' || prog === 'chgrp') && recursive)) add(...args.slice(prog === 'rm' || prog === 'rmdir' ? 0 : 1));
+    else if (prog === 'find' && u.words.some((w) => /^-(delete|exec|execdir|ok|okdir)$/.test(w))) add(args[0] && !args[0].startsWith('-') ? args[0] : '.');
+    else if (prog === 'git' && ['checkout', 'restore', 'rm'].includes(args[0]) && (args[0] !== 'rm' || recursive)) add(...args.slice(1).filter((a) => !/^[\w.-]*[~^]\d*$|^HEAD/.test(a)));
+    else if (prog === 'git' && args[0] === 'clean' && !flags.has('-n') && !flags.has('--dry-run')) add(...(args.length > 1 ? args.slice(1) : ['.']));
+    else if (FORMATTER_WRITES([prog, ...args], flags) || (prog === 'gofmt' && flags.has('-w')) || (prog === 'eslint' && flags.has('--fix'))) add(...args.filter((a) => !/^(format|fmt|check)$/.test(a)));
+  }
+  return [...new Set(out)];
 }
 
 // Folders whose untracked files a line throws away: `git clean` (its paths, or all of it) and `git stash -u`.

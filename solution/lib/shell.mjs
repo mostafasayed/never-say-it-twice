@@ -117,6 +117,7 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
   const units = [];
   let cwd = start.cwd;
   const vars = { ...start.vars };
+  const aliases = { ...(start.aliases || {}) };
   const subshells = [];
   const dirStack = [];
   let words = [];
@@ -125,11 +126,13 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
   let herestring = null;
   let piped = null; // the unit whose output this one reads
   const expand = (v) => v.replace(/\$\{?([A-Za-z_]\w*)\}?/g, (m, name) => (name === 'PWD' ? '.' : vars[name] ?? m));
-  const nested = (body) => units.push(...shellUnits(body, { cwd, vars }, depth + 1));
+  const nested = (body) => units.push(...shellUnits(body, { cwd, vars, aliases }, depth + 1));
 
   const finish = (sep) => {
     const ws = words.map((w) => ({ ...w, v: w.q && w.single ? w.v : expand(w.v) }));
-    const unit = runUnit(ws, { redirs, heredoc, herestring, piped });
+    let unit = runUnit(ws, { redirs, heredoc, herestring, piped });
+    // `exec 3> f`, `: > f`: no command left, but the redirect still writes.
+    if (!unit && redirs.some((r) => /^(>|>>|>\||&>|&>>|<>)$/.test(r.op))) unit = { words: [], text: '', cwd, redirs, heredoc: null, herestring: null, prefix: null };
     words = []; redirs = []; heredoc = null; herestring = null;
     if (unit) units.push(unit);
     piped = sep === '|' || sep === '|&' ? unit : null;
@@ -137,6 +140,22 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
 
   // One simple command: assignments, `cd`, wrappers and shells are worked out here.
   const runUnit = (ws, io) => {
+    // `export DIR=src/gen`, `declare -x X=…`, `local X=…`: they set variables like a bare assignment.
+    if (/^(export|declare|typeset|local|readonly)$/.test(ws[0]?.v) && ws.length > 1) {
+      for (const w of ws.slice(1)) { const m = w.v.match(/^([A-Za-z_]\w*)=(.*)$/); if (m) vars[m[1]] = m[2]; }
+      return null;
+    }
+    // `alias ni="npm install"`: later `ni` runs that.
+    if (ws[0]?.v === 'alias') {
+      for (const w of ws.slice(1)) { const m = w.v.match(/^([\w.-]+)=(.*)$/); if (m) aliases[m[1]] = m[2]; }
+      return null;
+    }
+    // `for f in src/gen/*.ts; do …`: the loop variable stands for what it walks over (a glob is matched later).
+    if (ws[0]?.v === 'for' && ws[2]?.v === 'in' && ws[3]) { vars[ws[1].v] = ws[3].v; return null; }
+    // `function f { npm i; }`: the body runs (when f is called); `trap "npm i" EXIT` runs its command.
+    if (ws[0]?.v === 'function') { const at = ws.findIndex((w) => w.v === '{'); return at > 0 ? runUnit(ws.slice(at + 1), io) : null; }
+    if (ws[0]?.v === 'trap' && ws[1]) { nested(ws[1].v); return null; }
+    if (ws[0] && !ws[0].q && aliases[ws[0].v] !== undefined) { nested([aliases[ws[0].v], ...ws.slice(1).map((w) => w.v)].join(' ')); return null; }
     while (ws.length && /^[A-Za-z_]\w*=/.test(ws[0].v) && !ws[0].q) {
       const [name, ...value] = ws[0].v.split('=');
       if (ws.length === 1) { vars[name] = value.join('='); return null; } // `F=src/x` on its own sets it
@@ -166,10 +185,29 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
         if (prog === 'taskset' && /^(0x)?[\da-f]+$/i.test(ws[i]?.v || '')) i++; // the mask
         if (prog === 'script' && ws[i] && ws[i + 1]) i++; // `script -q /dev/null npm i`: the log file, then the command
         if (i >= ws.length) return null;
+        // `watch "npm i"` hands its one argument to `sh -c`.
+        if (prog === 'watch' && ws.length - i === 1 && /\s/.test(ws[i].v)) { nested(ws[i].v); return null; }
         ws = ws.slice(i);
         continue;
       }
       if (prog === 'eval') { nested(ws.slice(1).map((w) => w.v).join(' ')); return null; }
+      // Runners that take the command as one string: `su -c "…"`, `nix-shell --run "…"`, `watch "npm i"`, `parallel ::: …`.
+      if ((prog === 'su' || prog === 'runuser') && ws.some((w) => w.v === '-c' || w.v === '--command')) { nested(ws[ws.findIndex((w) => w.v === '-c' || w.v === '--command') + 1]?.v || ''); return null; }
+      if (prog === 'nix-shell' && ws.some((w) => w.v === '--run' || w.v === '--command')) { nested(ws[ws.findIndex((w) => w.v === '--run' || w.v === '--command') + 1]?.v || ''); return null; }
+      if ((prog === 'watch' || prog === 'parallel') && ws.length === 2 && /\s/.test(ws[1].v)) { nested(ws[1].v); return null; }
+      // Tool-version runners: `mise exec -- npm i`, `asdf exec npm i`, `volta run npm i`, `fnm exec --using=20 npm i`,
+      // `direnv exec . npm i`, `arch -arm64 npm i`, `nix develop -c npm i`.
+      const runner = ({ mise: ['exec', 'x'], rtx: ['exec', 'x'], asdf: ['exec'], volta: ['run'], fnm: ['exec'], direnv: ['exec'], nix: ['develop', 'shell'] })[prog];
+      if (runner && runner.includes(ws[1]?.v)) {
+        let i = 2;
+        if (prog === 'direnv') i = 3; // the folder
+        for (; i < ws.length && ws[i].v.startsWith('-'); i++) if (ws[i].v === '--' || ws[i].v === '-c' || ws[i].v === '--command') { i++; break; }
+        if (prog === 'mise' || prog === 'rtx') while (i < ws.length && /@/.test(ws[i].v) && ws[i].v !== '--') i++; // `mise exec node@20 -- …`
+        if (ws[i]?.v === '--') i++;
+        ws = ws.slice(i);
+        continue;
+      }
+      if (prog === 'arch' && /^-/.test(ws[1]?.v || '')) { ws = ws.slice(2); continue; }
       if (SHELLS.test(prog)) {
         // `bash -c "…"`, `bash -lc '…'`: the string is the command.
         const cIdx = ws.findIndex((w, i) => i > 0 && /^-[a-z]*c[a-z]*$/i.test(w.v));
@@ -177,7 +215,9 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
         // `bash <<'EOF'`, `bash <<< "…"`, `echo "npm i" | sh`: what it reads is the command.
         const script = ws.slice(1).find((w) => !w.v.startsWith('-'));
         if (!script || script.v === '-' || script.v === '-s') {
-          const input = io.heredoc ?? io.herestring ?? (io.piped && /^(echo|printf)$/.test(io.piped.words[0]) ? io.piped.words.slice(1).filter((x) => !x.startsWith('-')).join(' ') : null);
+          const fromPipe = io.piped && (/^(echo|printf)$/.test(io.piped.words[0]) ? io.piped.words.slice(1).filter((x) => !x.startsWith('-')).join(' ').replace(/\\n/g, '\n')
+            : io.piped.words[0] === 'cat' ? io.piped.heredoc ?? io.piped.herestring : null);
+          const input = io.heredoc ?? io.herestring ?? fromPipe ?? null;
           if (input != null) { nested(input); return null; }
         }
       }

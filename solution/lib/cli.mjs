@@ -41,6 +41,7 @@ async function main() {
     }
     case 'add': {
       const input = parseJson(readStdin(), 'add');
+      const lifted = [];
       const results = store.withLock(root, () => {
         const s = store.load(root);
         if (s.corrupt) throw new Error(`${s.corrupt} cannot be read (broken JSON or a git conflict). Fix it first, keeping every rule, then add again: nothing was saved, so no rule was lost.`);
@@ -48,7 +49,10 @@ async function main() {
         const { sessions } = store.loadState(root);
         const batch = Array.isArray(input) ? input : [input];
         // Replacing an enforced rule with one that no longer enforces it is lifting it.
-        for (const i of batch) if (i && i.replaces && !i.enforce && !i.check) store.assertLiftable(root, store.active(s).find((x) => x.id === i.replaces));
+        for (const i of batch) {
+          const old = i && i.replaces && store.active(s).find((x) => x.id === i.replaces);
+          if (old && store.loosens(old, i)) lifted.push(`${old.id} loosened, quoting the person: "${store.assertLiftable(root, old, i.said)}"`);
+        }
         // Check the whole batch first, on a copy: one bad rule must not leave half of it done (a line removed, its rule missing).
         const copy = structuredClone(s);
         batch.forEach((i, n) => {
@@ -61,6 +65,7 @@ async function main() {
         store.renderViews(root, s);
         return out;
       }, { waitMs: 10000, required: true });
+      for (const l of lifted) console.log(`LIFTED: ${l}. Tell them in one line.`);
       for (const { rule, notes } of results) {
         const where = rule.scope.paths.length && !store.alwaysLoaded(rule) ? `.claude/rules/nsit-${rule.id}-*.md` : store.alwaysLoaded(rule) ? 'CLAUDE.md' : '.claude/nsit/rules.json (brought up at the moment it applies)';
         console.log(`kept ${rule.id}: "${rule.text}" — applies to ${store.describeScope(rule)}${rule.until ? `, ends ${store.describeUntil(rule.until)}` : ''}${rule.enforce ? ', enforced' : ''}. Written to ${where}.`);
@@ -76,13 +81,13 @@ async function main() {
       const input = parseJson(readStdin(), 'retire');
       const rule = store.withLock(root, () => {
         const s = store.load(root);
-        store.assertLiftable(root, store.active(s).find((x) => x.id === input.id));
-        const r = store.retireRule(root, s, input.id, input.reason);
+        const said = store.assertLiftable(root, store.active(s).find((x) => x.id === input.id), input.said);
+        const r = store.retireRule(root, s, input.id, input.reason, 'retired', said);
         store.save(root, s);
         store.renderViews(root, s);
         return r;
       }, { waitMs: 10000, required: true });
-      console.log(`retired ${rule.id}: "${rule.text}" (${rule.endedBecause})`);
+      console.log(`retired ${rule.id}: "${rule.text}" (${rule.endedBecause})${rule.liftedBy ? `. LIFTED, quoting the person: "${rule.liftedBy}". Tell them in one line.` : ''}`);
       return;
     }
     case 'list': {

@@ -40,8 +40,9 @@ EOF
 
 ```bash
 nsit retire <<'EOF'
-{"id": "r3", "reason": "the person said the freeze is over"}
+{"id": "r3", "reason": "the person said the freeze is over", "said": "the checkout freeze is over"}
 EOF
+# An enforced rule needs "said": the person's exact words from their latest message (shown back to them).
 nsit list     # rules with ids, scope and end conditions
 nsit check    # end conditions, stale and duplicated instructions
 ```

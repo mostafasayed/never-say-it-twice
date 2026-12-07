@@ -2070,23 +2070,29 @@ test('strict review: a ban holds through wrappers, shells and interpreters; a qu
 test('strict review: Claude cannot lift an enforced rule or edit the store unless the person asks', () => {
   const p = project({ 'a.txt': 'x' });
   add(p, { text: 'Never force-push', why: 'shared branches', enforce: { commands: ['git push --force'] } });
-  add(p, { text: 'Never edit `infra/` by hand', why: 'Terraform owns it', enforce: { paths: ['infra/**'] } });
+  add(p, { text: 'Leave `src/checkout/` alone', why: 'Sara is rewriting it', scope: { paths: ['src/checkout/**'] }, enforce: { paths: ['src/checkout/**'] } });
   const sid = `lift-${RUN}`;
   const say = (prompt) => p.run(['hook', 'user-prompt'], JSON.stringify({ session_id: sid, cwd: p.dir, prompt }));
   const pre = (tool_name, tool_input) => decision(JSON.parse(p.run(['hook', 'pre-tool'], JSON.stringify({ session_id: sid, cwd: p.dir, tool_name, tool_input })) || 'null'));
-  // Claude runs nsit itself: however the line is written (chained, piped), nsit checks the person's word.
-  const asClaude = (verb, body) => { try { p.run([verb], JSON.stringify(body), { CLAUDECODE: '1' }); return 'done'; } catch { return 'refused'; } };
-  say('push my branch, and remove the old helper too');
-  assert.equal(asClaude('retire', { id: 'r1', reason: 'in the way' }), 'refused', 'unrelated words lift nothing');
-  assert.equal(asClaude('add', { text: 'Force-push is fine', replaces: 'r1' }), 'refused', 'nor replaced by a rule that does not enforce it');
+  // No word list: lifting needs the person's own words, quoted from their latest message, shown back to them.
+  const nsit = (verb, body) => { try { return p.run([verb], JSON.stringify(body)); } catch { return 'refused'; } };
+  say('push my branch, and override the default timeout in the checkout tests config');
+  assert.equal(nsit('retire', { id: 'r1', reason: 'in the way' }), 'refused', 'no quote');
+  assert.equal(nsit('retire', { id: 'r1', reason: 'x', said: 'the force-push ban is over' }), 'refused', 'words the person did not say');
+  for (const loosen of [{ text: 'Force-push is fine', replaces: 'r1' }, { text: 'Never force-push', replaces: 'r1', enforce: { commands: ['zzz-never'] } },
+    { text: 'Leave checkout alone', replaces: 'r2', scope: { paths: ['src/checkout/none/**'] }, enforce: { paths: ['src/checkout/none/**'] } },
+    { text: 'Leave checkout alone', replaces: 'r2', enforce: { paths: ['src/checkout/**'], unless: ['src/**'] } }, { text: 'Leave checkout alone', replaces: 'r2', enforce: true, until: 'date:2020-01-01' }]) {
+    assert.equal(nsit('add', loosen), 'refused', JSON.stringify(loosen));
+  }
+  assert.match(nsit('add', { text: 'Never force-push to any branch', why: 'shared branches', replaces: 'r1', enforce: { commands: ['git push --force', 'git push -f'] } }), /kept r3/, 'tightening needs no quote');
   assert.equal(pre('Edit', { file_path: path.join(p.dir, '.claude/nsit/rules.json'), old_string: 'a', new_string: 'b' }), 'deny');
   assert.equal(pre('Bash', { command: 'rm -rf .claude/nsit' }), 'deny');
-  assert.equal(pre('Bash', { command: 'env -u CLAUDECODE nsit retire < r.json' }), 'deny');
-  say('ok, lift the force-push rule, we are done with it');
-  assert.equal(asClaude('retire', { id: 'r2', reason: 'x' }), 'refused', 'only the rule the person named');
-  assert.equal(asClaude('retire', { id: 'r1', reason: 'the person lifted it' }), 'done');
-  say('infra no longer needs the ban, Terraform is gone');
-  assert.equal(asClaude('retire', { id: 'r2', reason: 'Terraform removed' }), 'done', 'named by its folder');
+  say('Sara is back from leave, so checkout is yours again');
+  const out = nsit('retire', { id: 'r2', reason: 'Sara is back', said: 'Sara is back from leave' });
+  assert.match(out, /LIFTED, quoting the person: "Sara is back from leave"/);
+  const shown = p.hook('post-tool', { tool_name: 'Bash', tool_input: { command: 'nsit retire' }, tool_response: { stdout: out } });
+  assert.match(shown.systemMessage, /r2 was lifted, because you said "Sara is back from leave"/, 'the person sees it');
+  assert.match(p.read('.claude/nsit/history.jsonl'), /"said":"Sara is back from leave"/);
 });
 
 test('strict review: task rules come up for other forms of the word, questions about rules, and after compaction', () => {
@@ -2130,9 +2136,7 @@ test('strict review: rebased and squashed merges end a rule; PR numbers, free-te
   add(a, { text: 'Leave a.txt alone', why: 'redesign', scope: { paths: ['a.txt'] }, until: 'branch-merged:redesign', enforce: true });
   w(a, 'c.txt', '2\n'); a.sh('commit', '-qam', 'main moved');
   for (const sha of a.sh('rev-list', '--reverse', 'main..redesign').trim().split('\n')) a.sh('cherry-pick', sha);
-  assert.match(ended(a), /1 rule kept/, 'its commits picked over while the branch lives on: maybe a hotfix, not the merge');
-  a.sh('branch', '-D', 'redesign');
-  assert.match(ended(a), /1 rule ended/, 'rebase-merged, then the branch deleted');
+  assert.match(ended(a), /1 rule ended/, 'rebase-merged: every commit is upstream, the branch kept');
   const L = (x) => Array.from({ length: 20 }, (_, i) => x[i + 1] || `l${i + 1}`).join('\n') + '\n';
   const b = project({ 'a.txt': L({}) });
   b.sh('checkout', '-qb', 'redesign'); w(b, 'a.txt', L({ 10: 'L10' })); b.sh('commit', '-qam', 'r1'); b.sh('checkout', '-q', 'main');
@@ -2202,7 +2206,8 @@ test('strict review: scope follows pushd, subshells, chained cd, workspaces, let
   if (process.platform === 'darwin' || process.platform === 'win32') assert.equal(edit('src/pages/Checkout/index.tsx'), 'deny', 'another letter case on a disk that ignores it');
   assert.notEqual(edit('src/pages/checkout-v2/index.tsx'), 'deny');
   fs.mkdirSync(path.join(p.dir, 'services/api'), { recursive: true });
-  assert.match(add(p, { text: 'Handlers in services/api return problem+json', why: 'client contract' }), /SCOPE: the rule names `services\/api\/`/);
+  assert.match(add(p, { text: 'Handlers in services/api return problem+json', why: 'client contract' }), /SCOPED to `services\/api\/\*\*`/, 'it says where it applies');
+  assert.match(add(p, { text: 'Never import from services/api in the web app', why: 'boundaries' }), /SCOPE: the rule names `services\/api\/`/, 'naming a folder is not applying in it');
 });
 
 test('strict review: credentials from compose, secrets, tfvars, properties and .npmrc files, and said in prose, are not kept', () => {
@@ -2229,9 +2234,13 @@ test('root cause: one shell parser, until forms, PR evidence, part-of-file bans 
   const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
   for (const c of ['cd packages/web\nnpm install', 'bash -lc "cd packages/web && npm ins"', 'cd packages/web; echo "npm install" | sh -s', 'npm -w @shop/web install', 'env -C packages/web npx -y npm@10 install',
     "cat <<'EOF' > src/generated/a.ts\nx\nEOF", "python3 - <<'EOF'\nopen('src/generated/a.ts','w').write('x')\nEOF", 'rm src/generated/*.ts', 'cd src && rm -rf generated']) assert.equal(bash(c), 'deny', c);
-  for (const c of ['cd packages/web && ls; cd ../api && npm install', 'git commit -m "npm install in packages/web"', 'cat src/generated/a.ts']) assert.notEqual(bash(c), 'deny', c);
+  for (const c of ['cd packages/web; function f { npm install; }; f', 'cd packages/web; alias ni="npm install"; ni', 'cd packages/web && printf "npm install\\n" | bash', 'cd packages/web && mise exec -- npm install',
+    'cd packages/web && su -c "npm install"', 'cd packages/web && watch "npm install"', 'cd packages/web && trap "npm install" EXIT',
+    'rm -rf src/*', 'find src -delete', 'git checkout HEAD~1 -- src', 'npx prettier -w src', 'black .', 'export DIR=src/generated; rm -rf $DIR', 'for f in src/generated/*.ts; do sed -i s/a/b/ $f; done', 'exec 3> src/generated/a.ts']) assert.equal(bash(c), 'deny', c);
+  for (const c of ['cd packages/web && ls; cd ../api && npm install', 'git commit -m "npm install in packages/web"', 'cat src/generated/a.ts', 'rm -rf src/*.tmp']) assert.notEqual(bash(c), 'deny', c);
   const until = (u) => JSON.parse(p.run(['add'], JSON.stringify({ text: `Rule ${u}`, why: 'x', until: u })).match(/ends (.*?)[.,]/) ? '1' : '0');
-  for (const u of ['2027-01-15', 'Jan 15, 2027', 'PR #42', 'branch:feature/x']) assert.equal(until(u), 1, u);
+  for (const u of ['2027-01-15', 'Jan 15, 2027', 'PR #42', 'branch:feature/x', '15.01.2027', 'in 2 weeks', 'https://github.com/a/b/pull/9']) assert.equal(until(u), 1, u);
+  assert.match(p.run(['add'], JSON.stringify({ text: 'Hold the API', why: 'x', until: 'once the ops review ships' })), /UNTIL NOT CHECKED/);
   const q = project({ 'a.txt': '1\n' });
   add(q, { text: 'Freeze the API', why: 'x', until: 'PR #7' });
   const ended = () => q.hook('session-start', { source: 'startup' }).systemMessage;
@@ -2239,6 +2248,11 @@ test('root cause: one shell parser, until forms, PR evidence, part-of-file bans 
   assert.match(ended(), /1 rule kept/, 'a mention or a revert is not the merge');
   q.sh('commit', '-q', '--allow-empty', '-m', 'Merge pull request #7 from x/api');
   assert.match(ended(), /1 rule ended/);
+  const m = project({ 'a.txt': '1\n' });
+  m.sh('checkout', '-qb', 'redesign'); fs.writeFileSync(path.join(m.dir, 'a.txt'), '2\n'); m.sh('commit', '-qam', 'r'); m.sh('checkout', '-q', 'main');
+  add(m, { text: 'Leave a.txt alone', why: 'redesign', until: 'branch-merged:redesign' });
+  m.sh('merge', '-q', '--no-ff', '-m', "Merge branch 'redesign'", 'redesign'); m.sh('revert', '--no-edit', '-m', '1', 'HEAD');
+  assert.match(m.hook('session-start', { source: 'startup' }).systemMessage, /1 rule kept/, 'merged, then reverted: not on main');
   const r = project({ 'README.md': '# x\n', 'CLAUDE.md': '- Never edit `README.md` badges.\n- Never edit `docs/api.md` because CI writes it.\n', 'docs/api.md': 'x', 'config/database.yml': 'production:\n  password: Rails-db-Pa55\n', 'Dockerfile': 'ENV API_TOKEN=Dock3rEnvVal\n' });
   const edit = (f) => decision(r.hook('pre-tool', { tool_name: 'Edit', tool_input: { file_path: path.join(r.dir, f), old_string: 'x', new_string: 'y' } }));
   assert.notEqual(edit('README.md'), 'deny', 'a part of the file');
@@ -2246,4 +2260,8 @@ test('root cause: one shell parser, until forms, PR evidence, part-of-file bans 
   add(r, { text: 'Prod DB uses Rails-db-Pa55 and the image bakes in Dock3rEnvVal; the admin pw is Winter2026!x', why: 'sign in as admin with Mango#Tree88' });
   const kept = ['CLAUDE.md', '.claude/nsit/rules.json'].map((f) => r.read(f)).join('\n');
   for (const v of ['Rails-db-Pa55', 'Dock3rEnvVal', 'Winter2026!x', 'Mango#Tree88']) assert.ok(!kept.includes(v), v);
+  add(r, { text: 'The door PIN for the test lab is 493817; set password: required on admin forms; flag key: checkout-redesign-2026; base image sha256:' + 'ab'.repeat(32), why: 'x' });
+  const kept2 = r.read('.claude/nsit/rules.json');
+  assert.ok(!kept2.includes('493817'), 'the PIN');
+  for (const v of ['password: required', 'checkout-redesign-2026', 'ab'.repeat(32)]) assert.ok(kept2.includes(v), `${v} is not a secret`);
 });

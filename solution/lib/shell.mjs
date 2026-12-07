@@ -250,6 +250,10 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
       // `screen -dm npm i`, `git bisect run npm i`: what follows runs; `hyperfine "npm i"` runs each string.
       if (prog === 'screen' && ws.some((w) => /^-[a-zA-Z]*[dD][a-zA-Z]*m|^-[a-zA-Z]*m/.test(w.v))) { let i = 1; while (i < ws.length && ws[i].v.startsWith('-')) i += /^-[SL]$/.test(ws[i].v) ? 2 : 1; ws = ws.slice(i); continue; }
       if (prog === 'git' && ws[1]?.v === 'bisect' && ws[2]?.v === 'run') { ws = ws.slice(3); continue; }
+      // `entr -r npm i`: the command after its flags; `at now <<< "npm i"`: what it reads; `sops exec-env s.yaml "npm i"`.
+      if (prog === 'entr') { let i = 1; while (i < ws.length && ws[i].v.startsWith('-')) i++; ws = ws.slice(i); continue; }
+      if ((prog === 'at' || prog === 'batch') && (io.heredoc ?? io.herestring) != null) { nested(io.heredoc ?? io.herestring); return null; }
+      if (prog === 'sops' && /^exec-(env|file)$/.test(ws[1]?.v) && ws.length > 3) { nested(ws.at(-1).v); return null; }
       if (prog === 'hyperfine') { for (const w of ws.slice(1)) if (!w.v.startsWith('-') && /\s/.test(w.v)) nested(w.v); return null; }
       if (prog === 'concurrently') { for (const w of ws.slice(1)) if (!w.v.startsWith('-')) nested(w.v); return null; }
       if ((prog === 'lerna' || prog === 'nx') && ws[1]?.v === 'exec') { const dash = ws.findIndex((w) => w.v === '--'); if (dash > 0) { ws = ws.slice(dash + 1); continue; } }
@@ -275,12 +279,20 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
       }
       break;
     }
-    // `find … -exec npm i {} \;`: the command after -exec runs too.
-    if (ws[0]?.v === 'find') {
-      const at = ws.findIndex((w) => /^-(exec|execdir|ok|okdir)$/.test(w.v));
+    // `find src -exec sed -i … {} \;`, `fd . src -x sed -i …`: the command after -exec runs too, on what is found.
+    if (ws[0]?.v === 'find' || ws[0]?.v === 'fd') {
+      const at = ws.findIndex((w) => /^-(exec|execdir|ok|okdir)$|^(-x|--exec|-X|--exec-batch)$/.test(w.v));
       if (at > 0) {
         const endAt = ws.findIndex((w, i) => i > at && (w.v === ';' || w.v === '+'));
-        nested(ws.slice(at + 1, endAt < 0 ? undefined : endAt).map((w) => (/\s/.test(w.v) ? `'${w.v}'` : w.v)).join(' '));
+        const words = ws.slice(1, at).map((w) => w.v);
+        const valueOf = (names) => { const i = words.findIndex((w) => names.includes(w)); return i >= 0 ? words[i + 1] : null; };
+        const plain = words.filter((w, i) => !w.startsWith('-') && !/^-/.test(words[i - 1] || ''));
+        const start = ((ws[0].v === 'find' ? words.find((w) => !w.startsWith('-')) : plain[1]) || '.').replace(/\/$/, '');
+        // `-name '*.log'` (find) or `-e ts` (fd): only those files.
+        const name = ws[0].v === 'find' ? valueOf(['-name', '-iname']) : (valueOf(['-e', '--extension']) ? `*.${valueOf(['-e', '--extension'])}` : null);
+        const found = valueOf(['-path', '-wholename']) || `${start === '.' ? '' : `${start}/`}**${name ? `/${name}` : ''}`;
+        const inner = ws.slice(at + 1, endAt < 0 ? undefined : endAt).map((w) => (/\s/.test(w.v) ? `'${w.v}'` : w.v));
+        nested((inner.includes('{}') ? inner.map((w) => (w === '{}' ? found : w)) : [...inner, found]).join(' '));
       }
     }
     if (ws[0]?.v === 'xargs' || ws[0]?.v === 'parallel') return null;

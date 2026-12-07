@@ -804,7 +804,7 @@ export function bashRecursiveTargets(command, { read = () => '' } = {}) {
     const add = (...ts) => out.push(...ts.filter(Boolean).map((t) => from(u, t)));
     const recursive = flags.has('-r') || flags.has('-R') || flags.has('--recursive');
     if ((prog === 'rm' && recursive) || prog === 'rmdir' || ((prog === 'chmod' || prog === 'chown' || prog === 'chgrp') && recursive)) add(...args.slice(prog === 'rm' || prog === 'rmdir' ? 0 : 1));
-    else if (prog === 'find' && u.words.some((w) => /^-(delete|exec|execdir|ok|okdir)$/.test(w))) {
+    else if (prog === 'find' && u.words.some((w) => /^-delete$/.test(w))) {
       // `find . -name .DS_Store -delete` touches only what it matches: those files, not the whole tree.
       const start = args[0] && !args[0].startsWith('-') ? args[0] : '.';
       const name = valueOf(u.words, ['-name', '-iname']);
@@ -825,6 +825,11 @@ export function bashRecursiveTargets(command, { read = () => '' } = {}) {
     else if (prog === 'codemod' || (prog === 'comby' && flags.has('-i'))) add(valueOf(u.words, ['-d', '--directory']) || '.');
     // Formatters that rewrite the whole project unless given paths: `cargo fmt`, `dprint fmt`, `mix format`,
     // `terraform fmt -recursive`, `rubocop -A`, `standard --fix`. Not their checks.
+    // Formatters with their own write flag: `stylua .`, `ktlint -F src`, `swift-format -i -r src`; `pre-commit run --all-files`.
+    else if (prog === 'stylua' && !flags.has('--check')) add(...(args.length ? args : ['.']));
+    else if (prog === 'ktlint' && (flags.has('-F') || flags.has('--format'))) add(...(args.length ? args.filter((a) => !a.startsWith('*')) : ['.']));
+    else if (prog === 'swift-format' && (flags.has('-i') || flags.has('--in-place'))) add(...args.filter((a) => a !== 'format'));
+    else if (prog === 'pre-commit' && args[0] === 'run' && flags.has('--all-files')) add('.');
     // `git stash pop`: whatever the stash changed, anywhere.
     else if (prog === 'git' && args[0] === 'stash' && ['pop', 'apply'].includes(args[1])) add('.');
     else if (!['--check', '-check', '--diff', '--dry-run', '--list-different', '--check-formatted', '--verify-no-changes'].some((f) => flags.has(f)) && ((['cargo', 'dprint', 'terraform'].includes(prog) && args[0] === 'fmt') || (prog === 'mix' && args[0] === 'format') || (prog === 'dotnet' && args[0] === 'format')

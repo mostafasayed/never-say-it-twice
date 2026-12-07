@@ -2372,3 +2372,19 @@ test('round 6: stale lines on other stacks, dry runs pass, more runners and writ
   add(p, { text: 'Deploys need the checklist', why: 'outage', scope: { keywords: ['deploy', 'release', 'rollout'] } });
   for (const prompt of ['redeploy the api', 'roll it out to customers']) assert.match(ctx(p.hook('user-prompt', { prompt })), /checklist/, prompt);
 });
+
+test('round 7: the person retires a rule from a real terminal; more runners and writers; find -exec is judged by its command', (t) => {
+  const p = project({ 'src/generated/a.ts': 'x', 'src/b.ts': 'x' });
+  add(p, { text: 'Never run `npm install`; use pnpm', why: 'pnpm', enforce: { commands: ['npm install'] } });
+  add(p, { text: 'Never edit `src/generated/`', why: 'codegen', enforce: { paths: ['src/generated/**'] } });
+  const bash = (command) => decision(p.hook('pre-tool', { tool_name: 'Bash', tool_input: { command } }));
+  for (const c of ['entr -r npm install', 'at now <<< "npm install"', 'sops exec-env s.yaml "npm install"', 'fd . src -e ts -x sed -i s/a/b/', 'find src/generated -exec rm {} +', 'stylua .', 'pre-commit run --all-files']) assert.equal(bash(c), 'deny', c);
+  for (const c of ['find . -name "*.log" -exec rm {} +', 'find src -name "*.ts" -exec wc -l {} +', 'stylua --check .', 'fd . src -e ts']) assert.notEqual(bash(c), 'deny', c);
+  // A pseudo-terminal, with nothing from Claude Code in the environment: the person's own terminal.
+  const env = { ...process.env, CLAUDE_PROJECT_DIR: p.dir };
+  delete env.CLAUDECODE;
+  const argv = process.platform === 'darwin' ? ['-q', '/dev/null', 'node', NSIT, 'retire', 'r1', '--by-person'] : ['-qc', `node ${NSIT} retire r1 --by-person`, '/dev/null'];
+  let out;
+  try { out = execFileSync('script', argv, { cwd: p.dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { if (e.code === 'ENOENT') return t.skip('no `script` here'); throw e; }
+  assert.match(out, /retired r1/, 'the person can retire an enforced rule in their own terminal');
+});

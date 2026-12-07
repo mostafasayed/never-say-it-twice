@@ -2410,3 +2410,30 @@ test('round 9: Ruby and Dockerfile pins, hypothetical lines, version conflicts, 
   assert.match(out, /CLAUDE\.md:6 .*disagrees/, 'two versions in one file are a contradiction');
   for (const n of [4, 7, 8]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right`);
 });
+
+test('round 10: a general tool check, recall in other senses, and a failed run followed by the same program run another way', () => {
+  const p = project({
+    'CLAUDE.md': '# P\n- Tests are written with PHPUnit.\n- Background jobs use Oban.\n- We do not use Devise.\n- Run `task lint` first.\n- The base image is golang:1.20.\n- Users load via `fetch_user/1` in `lib/accounts.ex`.\n- Should we add a `routes/web.php` later, keep it session-free.\n- Queues are monitored with Horizon.\n',
+    'composer.json': '{"require":{"laravel/horizon":"5"},"require-dev":{"pestphp/pest":"2"}}', 'mix.exs': 'defp deps, do: [{:oban, "~> 2.17"}]\n', 'Gemfile': "gem 'devise'\n",
+    'Taskfile.yml': 'version: 3\ntasks:\n  test:\n    cmds: [go test]\n', 'Dockerfile': 'FROM golang:1.22-alpine\n', 'lib/accounts.ex': 'def get_user(id), do: id\n', 'routes/api.php': 'x',
+  });
+  const out = p.run(['check']);
+  for (const n of [2, 4, 5, 6, 7]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
+  for (const n of [3, 8, 9]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right`);
+
+  const q = project({ 'packages/billing/schema.sql': 'x', 'packages/web/a.js': 'x' });
+  add(q, { text: 'Billing schema is frozen', why: 'a rewrite', scope: { paths: ['packages/billing/schema.sql'] } });
+  add(q, { text: 'Deploys need a green CI run', why: 'outages', scope: { keywords: ['deploy', 'release', 'ship', 'production'] } });
+  const ids = (t) => ctx(q.hook('user-prompt', { prompt: t, session_id: `s-${Math.random()}` })).match(/`r\d+`/g) || [];
+  for (const t of ['rename the billing tab in the navbar', 'release the lock in the mutex helper', 'the production of this report is slow']) assert.deepEqual(ids(t), [], t);
+  assert.deepEqual(ids('change the invoices table'), ['`r1`']);
+  assert.deepEqual(ids('push this live tonight'), ['`r2`']);
+
+  const r = project({ 'Cargo.toml': '[package]\nname="x"\n' });
+  const sid = `soft-${Date.now()}`;
+  r.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'cargo test' }, error: 'error: test failed' });
+  assert.match(ctx(r.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'cargo nextest run' } })), /worked after `cargo test` failed/);
+  r.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'cargo test' }, error: 'error: test failed' });
+  r.hook('post-tool', { session_id: sid, tool_name: 'Edit', tool_input: { file_path: 'src/lib.rs' } });
+  assert.doesNotMatch(ctx(r.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'cargo test --release' } })) || '', /worked after/, 'a code change in between proves nothing');
+});

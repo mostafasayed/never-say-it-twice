@@ -220,6 +220,55 @@ function makeTargets(root) {
 }
 
 // A justfile's recipes (`deploy:`, `test *args:`, `@build:`), or null without one.
+function taskNames(root) {
+  const file = ['Taskfile.yml', 'Taskfile.yaml', 'taskfile.yml'].find((f) => fs.existsSync(path.join(root, f)));
+  if (!file) return null;
+  try { return new Set([...(fs.readFileSync(path.join(root, file), 'utf8').split(/^tasks:\s*$/m)[1] || '').matchAll(/^ {2}([\w:-]+):/gm)].map((m) => m[1])); } catch { return null; }
+}
+function composerScripts(root) {
+  try { return new Set(Object.keys(JSON.parse(fs.readFileSync(path.join(root, 'composer.json'), 'utf8')).scripts || {})); } catch { return null; }
+}
+const COMPOSER_BUILTINS = new Set(['install', 'update', 'require', 'remove', 'dump-autoload', 'dumpautoload', 'create-project', 'show', 'outdated', 'validate', 'audit', 'config', 'global', 'exec', 'init', 'search', 'why', 'depends', 'diagnose', 'self-update', 'clear-cache', 'run', 'run-script', 'list', 'help', 'status', 'licenses', 'fund', 'bump', 'reinstall']);
+
+// Everything the project declares or installs, lowercased: manifests, lockfiles, the compose file, Dockerfiles,
+// CI workflows and the tracked file names. "Tests use X" is stale when X is in none of it.
+const CORPUS_FILES = ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'Gemfile', 'Gemfile.lock', 'composer.json', 'composer.lock',
+  'mix.exs', 'mix.lock', 'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'pyproject.toml', 'poetry.lock', 'uv.lock', 'Pipfile', 'Pipfile.lock', 'requirements.txt',
+  'requirements-dev.txt', 'setup.py', 'setup.cfg', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'pubspec.yaml', 'Dockerfile', 'docker-compose.yml', 'docker-compose.yaml',
+  'compose.yml', 'compose.yaml', '.tool-versions', '.pre-commit-config.yaml', 'Taskfile.yml', 'justfile', 'Makefile'];
+function projectCorpus(root, files = []) {
+  const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
+  const manifests = CORPUS_FILES.map(read).join('\n');
+  if (!manifests.trim()) return null;
+  return [manifests, ...files.filter((f) => f.startsWith('.github/workflows/')).map(read), files.join('\n')].join('\n').toLowerCase();
+}
+const inCorpus = (corpus, name) => new RegExp(`(^|[^a-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(corpus);
+// Lines about a part of the code a library usually does. Deploys, hosting and monitoring are often not in a manifest.
+const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?)\b/i;
+const NOT_A_TOOL = new Set(['the', 'a', 'an', 'our', 'your', 'their', 'its', 'this', 'that', 'these', 'those', 'it', 'them', 'each', 'every', 'all', 'any', 'some', 'care', 'caution', 'hand', 'in', 'on', 'at', 'to', 'for', 'of', 'and', 'or', 'not', 'no', 'one', 'two', 'real', 'plain', 'strict', 'default', 'named', 'proper', 'short', 'clear', 'full', 'tabs', 'spaces', 'us', 'we', 'you', 'single', 'double', 'quotes', 'only', 'just', 'mocks', 'fakes', 'stubs', 'fixtures', 'factories', 'tests', 'unit', 'integration', 'snapshot', 'snapshots', 'docker', 'php', 'go', 'golang', 'ruby', 'rails', 'node', 'nodejs', 'python', 'rust', 'elixir', 'erlang', 'java', 'kotlin', 'swift', 'kubernetes', 'k8s', 'github', 'gitlab', 'actions', 'ci', 'sql', 'json', 'yaml', 'toml', 'html', 'css', 'js', 'ts', 'typescript', 'javascript', 'api', 'apis', 'http', 'https', 'rest', 'linux', 'macos', 'windows', 'bash', 'sh', 'make', 'utc', 'iso', 'aws', 'gcp', 'azure', 'local', 'main', 'master', 'production', 'staging', 'dev', 'hooks', 'env', 'environment', 'variables', 'config', 'cron', 'git', 'name', 'names', 'code', 'files', 'file', 'folder', 'scripts', 'script', 'commands', 'command', 'helpers', 'helper', 'shared', 'common', 'custom', 'our own', 'own', 'existing', 'standard', 'stdlib', 'builtin', 'built-in', 'native', 'raw', 'pure', 'vanilla', 'whatever', 'several', 'many', 'both', 'either', 'neither', 'more', 'less', 'other', 'others', 'same', 'new', 'old', 'legacy', 'latest', 'stable', 'beta', 'alpha']);
+// "Tests are written with PHPUnit", "Logging uses logrus", "JS is bundled by webpacker", "Jobs run on Resque": the tool it names.
+const TOOL_CLAIM = /\b(?:uses?|using|used|with|via|through|by|from|runs? on|is|are)\s+((?:[A-Z][\w.+-]*|[a-z][\w.+/-]*)(?:\s+[A-Z][\w.+-]*)?)/g;
+function toolClaim(line, corpus) {
+  if (!corpus || !TOOL_JOB.test(line) || FORBIDS.test(line) || HYPOTHETICAL.test(line)) return null;
+  const plain = line.replace(/`[^`]*`/g, ' , ').replace(/\([^)]*\)/g, ' ');
+  for (const m of plain.matchAll(TOOL_CLAIM)) {
+    const name = m[1].replace(/[.,;:]+$/, '');
+    const low = name.toLowerCase();
+    const first = low.split(/\s+/)[0];
+    if (NOT_A_TOOL.has(low) || NOT_A_TOOL.has(first) || low.length < 3 || /^\d|ed$|ing$|ly$/.test(first) || (/^(is|are)$/.test(m[0].split(/\s/)[0]) && !/^[A-Z]/.test(name))) continue;
+    // "Laravel Mix": laravel-mix, laravel_mix or laravelmix. "golangci-lint": golangci too.
+    const forms = low.includes(' ') ? [low.replace(/\s+/g, '-'), low.replace(/\s+/g, '_'), low.replace(/\s+/g, '')] : [low, low.replace(/-(lint|cli|js)$/, ''), low.replace(/\.js$/, '')];
+    if (!forms.some((f) => inCorpus(corpus, f))) return `no manifest, lockfile or config names ${name}`;
+  }
+  return null;
+}
+// "We do not use Devise" while the Gemfile has devise.
+function deniedTool(line, corpus) {
+  const m = corpus && line.match(/\bwe (?:do not|don'?t|no longer) use\s+([A-Za-z][\w.+-]*)/i);
+  const name = m?.[1].replace(/[.+-]+$/, '');
+  return m && !NOT_A_TOOL.has(name.toLowerCase()) && inCorpus(corpus, name.toLowerCase()) && !HYPOTHETICAL.test(line) ? `the project still lists ${name}` : null;
+}
+
 function justRecipes(root) {
   const file = ['justfile', 'Justfile', '.justfile'].find((f) => fs.existsSync(path.join(root, f)));
   if (!file) return null;
@@ -316,6 +365,12 @@ export function lineStale(root, line, ctx) {
   // "The database is Postgres 14" when the compose file runs mysql, or postgres:16.
   const db = Object.keys(DATABASES).find((d) => new RegExp(`\\b${d === 'postgres' ? 'postgres(ql)?' : d}\\b`, 'i').test(line));
   const images = db && [...read(['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'].find((f) => read(f)) || '').matchAll(/^\s*image:\s*["']?([\w./:-]+)/gm)].map((m) => m[1]);
+  // No compose file: the driver in the manifest (`gem 'pg'`, `mysql2`, `psycopg`) says which database.
+  if (db && !images?.length && ctx.deps?.size) {
+    const DRIVERS = { postgres: /^(pg|pgx|psycopg2?(-binary)?|asyncpg|postgres|postgrex|node-postgres)$/, mysql: /^(mysql2?|mysqlclient|pymysql|myxql)$/ };
+    const have = Object.keys(DRIVERS).filter((d) => [...ctx.deps].some((x) => DRIVERS[d].test(x)));
+    if (have.length === 1 && have[0] !== db && DRIVERS[db] && !FORBIDS.test(line)) return `the project's database driver is for ${have[0]}, not ${db}`;
+  }
   if (db && db !== 'redis' && images?.length && !images.some((i) => DATABASES[db].test(i)) && !FORBIDS.test(line)) {
     const other = Object.keys(DATABASES).find((d) => d !== 'redis' && images.some((i) => DATABASES[d].test(i)));
     if (other) return `the compose file runs ${other}, not ${db}`;
@@ -323,6 +378,21 @@ export function lineStale(root, line, ctx) {
   const dbVersion = db && line.match(new RegExp(`\\b${db === 'postgres' ? 'postgres(?:ql)?' : db}\\b\\D{0,15}?(\\d{1,2})(?:\\.\\d+)?\\b`, 'i'));
   const tag = dbVersion && images?.map((i) => i.match(/^[\w./-]*?([a-z]+):(\d{1,2})/)).find((m) => m && DATABASES[db].test(m[1]));
   if (tag && tag[2] !== dbVersion[1] && !NOT_A_PIN.test(line)) return `the compose file runs ${db} ${tag[2]}, not ${dbVersion[1]}`;
+  // "We run Elixir 1.14", "Erlang/OTP 24 is required" against .tool-versions or mix.exs.
+  const pins = [...read('.tool-versions').matchAll(/^([\w-]+)\s+v?(\d+(?:\.\d+)?)/gm)].map((m) => [m[1] === 'nodejs' ? 'node' : m[1] === 'golang' ? 'go' : m[1], m[2]]);
+  const exVersion = read('mix.exs').match(/elixir:\s*"[~>=\s]*(\d+\.\d+)/)?.[1];
+  if (exVersion && !pins.some(([t]) => t === 'elixir')) pins.push(['elixir', exVersion]);
+  for (const [tool, have] of pins) {
+    const said = line.match(new RegExp(`\\b${tool}\\b\\D{0,8}?(\\d+(?:\\.\\d+)?)(?!\\.?\\d)`, 'i'));
+    if (!said || NOT_A_PIN.test(line)) continue;
+    const want = said[1].includes('.') ? have.split('.').slice(0, 2).join('.') : have.split('.')[0];
+    if (want !== said[1]) return `.tool-versions pins ${tool} ${have}, not ${said[1]}`;
+  }
+  // "The base image is golang:1.20" when the Dockerfile says FROM golang:1.22.
+  for (const m of line.matchAll(/\b([a-z][\w.-]*):(\d+(?:\.\d+)*)/g)) {
+    const from = read('Dockerfile').match(new RegExp(`^\\s*FROM\\s+(?:[\\w.-]+/)*${m[1]}:(\\d+(?:\\.\\d+)*)`, 'im'))?.[1];
+    if (from && !from.startsWith(m[2]) && !NOT_A_PIN.test(line)) return `the Dockerfile uses ${m[1]}:${from}, not ${m[1]}:${m[2]}`;
+  }
   // "See CONTRIBUTING.md": a top-level doc named without backticks that the repo doesn't have.
   for (const m of line.replace(/`[^`]*`/g, ' ').matchAll(/\b([A-Z][A-Z_]{3,}\.md)\b/g)) {
     if (ctx.files?.length && !ctx.files.some((f) => path.basename(f) === m[1]) && !/\b(writ\w*|creat\w*|add|will|new)\b/i.test(line)) return `there is no ${m[1]} in the repo`;
@@ -346,7 +416,7 @@ export function lineStale(root, line, ctx) {
       if (named && !ctx.deps.has(named) && used.length && !used.some((t) => new RegExp(`\\b${t}\\b`, 'i').test(line))) return `the project's manifests have ${used.join(', ')}, not ${named}`;
     }
   }
-  return null;
+  return toolClaim(line, ctx.corpus) || deniedTool(line, ctx.corpus);
 }
 // The version a Dockerfile's base image pins: `FROM ruby:3.2-slim`, `FROM python:3.12`, `FROM node:20-alpine`.
 // `minor`: only a pin with a minor version counts (`python:3` says nothing against "Python 3.11").
@@ -383,6 +453,10 @@ export function staleReason(root, token, fileDir, ctx) {
   if (make && ctx.targets && !ctx.targets.has(make[1])) return `there is no \`${make[1]}\` target in the Makefile`;
   const just = token.match(/^just\s+([\w-]+)/);
   if (just && ctx.recipes && !ctx.recipes.has(just[1])) return `there is no \`${just[1]}\` recipe in the justfile`;
+  const task = token.match(/^task\s+([\w:-]+)/);
+  if (task && ctx.tasks && !ctx.tasks.has(task[1])) return `there is no \`${task[1]}\` task in the Taskfile`;
+  const comp = token.match(/^composer\s+(?:run(?:-script)?\s+)?([\w:-]+)/);
+  if (comp && ctx.composerScripts && !COMPOSER_BUILTINS.has(comp[1]) && !ctx.composerScripts.has(comp[1])) return `there is no \`${comp[1]}\` script in composer.json`;
   const words = token.split(/\s+/);
   // `cargo xtask ci` in a repo with no Cargo.toml: the tool has nothing to work on.
   const manifest = MANIFEST_OF[words[0]];
@@ -426,12 +500,12 @@ export function staleReason(root, token, fileDir, ctx) {
   if (named && ctx.files?.some((f) => CODE_FILE.test(f)) && git(['grep', '-q', '-w', '-F', token, '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root) === null &&
     !/\b(add|create|introduc\w*|will|new|planned|e\.g\.|for example|such as|like)\b/i.test(ctx.line || '')) return `\`${token}\` isn't in the code`;
   // `formatMoney()` that no code defines or calls any more.
-  const fn = token.match(/^([A-Za-z_$][\w$]*)\(\)$/);
+  const fn = token.match(/^([A-Za-z_$][\w$]*)\(\)$/) || token.match(/^([a-z_][\w?!]*)\/\d$/) || token.match(/^[A-Z]\w*[#.]([a-z_]\w*[?!]?)$/) || token.match(/^([a-z]+(?:_[a-z0-9]+)+|[a-z]+(?:[A-Z][a-z0-9]*)+)$/);
   // "… by `send_invoice()` in `shop/orders/tasks.py`": the file the line names, which doesn't have it.
   const home = fn && backticked(ctx.line || '').find((t) => t !== token && /\.\w+$/.test(t) && fs.existsSync(path.join(root, t)));
   if (home && !fs.readFileSync(path.join(root, home), 'utf8').includes(fn[1])) return `\`${home}\` has no \`${fn[1]}\``;
   // Only a name the code once had (git history): "use `render()` from Testing Library" names a library call, not one removed.
-  if (fn && fn[1].length >= 4 && ctx.files?.some((f) => CODE_FILE.test(f)) && git(['grep', '-q', '-w', '-F', fn[1], '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root) === null &&
+  if (fn && token.endsWith('()') && fn[1].length >= 4 && ctx.files?.some((f) => CODE_FILE.test(f)) && git(['grep', '-q', '-w', '-F', fn[1], '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root) === null &&
     git(['log', '-S', fn[1], '--format=%h', '-n', '1', '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root)) {
     return `\`${fn[1]}\` isn't in the code any more`;
   }
@@ -448,7 +522,7 @@ export function staleReason(root, token, fileDir, ctx) {
     if (ignored(root, clean)) return null; // `dist/`, `.env`: made by a build or kept out of git, not gone
     const base = path.basename(clean);
     const moved = ctx.files.filter((f) => path.basename(f) === base).slice(0, 3);
-    if (!clean.includes('/') && moved.length) return null; // a bare `tsconfig.json` means the one in its folder
+    if (!clean.includes('/') && moved.length && !/\b(at|in) the (repo(sitory)?|project)? ?root\b/i.test(ctx.line || '')) return null; // a bare `tsconfig.json` means the one in its folder
     return `\`${clean}\` no longer exists${moved.length ? ` (moved to ${moved.map((m) => `\`${m}\``).join(' or ')}?)` : ''}`;
   }
   return null;
@@ -468,14 +542,15 @@ function sharedFolder(paths) {
 
 const ROOT_FILES = new Set(['CLAUDE.md', 'AGENTS.md', '.claude/CLAUDE.md']);
 // "If we ever add `src/workers/`…": a line about what might come, not what is there.
-const HYPOTHETICAL = /\b(if|when|once|in case|should)\s+(we|you|someone)\s+(ever|later|eventually|one day)\b|\bif\s+(we|you)\s+ever\b|\bsomeday\b/i;
+const HYPOTHETICAL = /\b(if|when|once|in case|should)\s+(we|you|someone)\s+(ever|later|eventually|one day)\b|\bif\s+(we|you)\s+ever\b|\b(should|could|might)\s+(we|you)\b|\bsomeday\b/i;
 const SAYS_GONE = /\b(removed|deleted|no longer|dropped|gone|deprecated|retired|formerly|previously|used to)\b/i;
 const MAX_INSTRUCTION_LINES = 200; // Claude Code's memory docs suggest staying under about 200 lines
 
 // Hand-written instruction lines that point at things the code no longer has.
 export function scanInstructions(root) {
   const findings = [];
-  const ctx = { pm: packageManager(root), targets: makeTargets(root), recipes: justRecipes(root), files: trackedFiles(root), deps: projectWords(root) };
+  const files = trackedFiles(root);
+  const ctx = { pm: packageManager(root), targets: makeTargets(root), recipes: justRecipes(root), tasks: taskNames(root), composerScripts: composerScripts(root), files, deps: projectWords(root), corpus: projectCorpus(root, files) };
   const seen = [];
   for (const file of instructionFiles(root).filter((f) => !isManagedFile(f))) {
     const lines = fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n').split('\n');
@@ -514,7 +589,8 @@ export function scanInstructions(root) {
       // Only a line that tells Claude what to do ("Run…", "Never…"), not one that describes ("Copy lives in `web/copy`").
       // A setup step that names files in one folder ("Copy `config/x.dist` to `config/x`") is for everyone.
       if (ROOT_FILES.has(file) && !/^\s*[|#]/.test(line) && !/^\s*[-*]?\s*(copy|cp|duplicate|rename|create|symlink|link)\b|\b(on first run|after cloning|first time)\b/i.test(line) && /\b(always|never|don'?t|do not|must|should|use|run|prefer|avoid|keep|make sure|before|after)\b/i.test(line)) {
-        const dir = sharedFolder(backticked(line).filter((t) => looksLikePath(t, root)));
+        const pointsAtCode = backticked(line).some((t) => /^[\w$#.]+(\(\)|\/\d)$/.test(t));
+        const dir = !pointsAtCode && !HYPOTHETICAL.test(line) && sharedFolder(backticked(line).filter((t) => looksLikePath(t, root)));
         if (dir && !/^(config|conf|etc|bin|scripts?|tools|\.github|\.circleci|docs?)$/.test(dir)) {
           if (fs.existsSync(path.join(root, dir)) && fs.statSync(path.join(root, dir)).isDirectory()) {
             findings.push({ kind: 'misplaced', where, text: line.trim(), detail: `it is only about \`${dir}/\`: scope it to \`${dir}/**\` instead of the whole project` });

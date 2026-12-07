@@ -126,7 +126,7 @@ ${NSIT} add <<'EOF'
 {"text":"Use pnpm, not npm","why":"the repo has pnpm-lock.yaml and npm install breaks it","source":"the person, while fixing the CI build"}
 EOF
 Optional fields:
-- "scope": leave out for the whole project. {"paths":["src/legacy/**"]} for a folder or files; {"commands":["prisma migrate"]} for one command; {"keywords":["release","releasing","ship","cut a version","tag","publish"]} for a kind of task: 4–8 words or short phrases covering the ways people ask for that task, since the rule comes up only when one of them is said. Keep a rule where it belongs, and no wider than what the person named: "leave the billing schema alone" is the schema file (look it up: packages/billing/schema.sql), not all of packages/billing/**.
+- "scope": leave out for the whole project. {"paths":["src/legacy/**"]} for a folder or files; {"commands":["prisma migrate"]} for one command; {"keywords":["release","releasing","ship","cut a version","tag","publish"]} for a kind of task: 4–8 words or short phrases covering the ways people ask for that task, verb phrases too ("go live", "push live", "add an index", "change the orders table"), since the rule comes up only when one of them is said. Keep a rule where it belongs, and no wider than what the person named: "leave the billing schema alone" is the schema file (look it up: packages/billing/schema.sql), not all of packages/billing/**.
 - "until": when it ends by itself: "branch-merged:<branch>" (check git branch -a for the real name), "tag:<tag>", "version:<x.y.z>", "date:<YYYY-MM-DD>", "file-exists:<path>", "file-missing:<path>", "pr-merged:<number>"; anything else as said ("when Sara is back"): retire it when the person says so.
 - "enforce": {"commands":["npm install"]} or {"paths":["src/generated/"]} for a never/don't rule that must be blocked, not just remembered. A command matches with any arguments after it; end it with $ for exactly that command ("flutter test$" blocks the bare run, not "flutter test test/x"); "unless":["pnpm e2e --grep"] lists forms that stay allowed. "enforce": true blocks what "scope" names.
 - "kind": "lesson" for something learned from a failure. "why" then says what went wrong, in your own words: never paste raw error output (it can hold keys or tokens).
@@ -240,6 +240,46 @@ function keywordHit(keyword, promptWords) {
   });
 }
 
+// "Release the lock in the mutex helper", "rename the billing tab in the navbar": the keyword in another sense, about a
+// small piece of code or UI. A one-word hit there counts only if the prompt shares another word with the rule.
+const CODE_SENSE = /\b(lock|locks|mutex|semaphore|helper|function|method|class|variable|component|tab|navbar|nav|button|label|tooltip|modal|icon|placeholder|typo|comment|docstring|log message|css|colou?r|font|margin|padding|form|box|layout|svg|summary)\b/i;
+// The common ways to say a deploy or a schema change that share no word with its keywords ("push this live",
+// "promote staging to prod", "add a column"): a rule whose keywords name the task comes up for them too.
+const TASK_PHRASES = [
+  [/^(deploy\w*|ship\w*|release\w*|rollout|roll out|production|prod|go live|publish\w*)$/, /\b(go(es|ing)?|push(ed|ing)?|put|goes)\b.{0,20}\blive\b|\bpromot\w*\b.{0,30}\bprod(uction)?\b|\bkubectl (apply|rollout)\b|\bhelm (upgrade|install)\b|\bterraform apply\b|\blet (the )?cd run\b|\bto prod(uction)?\b/i],
+  [/^(migrations?|migrate|schema|database|db|column|table|alembic)$/, /\balter table\b|\badd (a |an )?(new )?(\w+ )?(column|index|table)\b(?!\s+(layout|view|component|of))|\b(change|alter|rename|drop) the \w+ (table|column)\b|\bmakemigrations\b|\bmodels?\b.{0,25}\bfields?\b|\b(drop|rename|add) (the |a |an )?(?!a\b|an\b)[\w.]+ (field|column)\b(?!\s+(layout|view|component|of))|\brename \w+\.\w+ to\b|\b(db|database) (structure|schema)\b/i],
+];
+const phraseHit = (rule, lower) => TASK_PHRASES.some(([kw, said]) => rule.scope.keywords.some((k) => kw.test(k.toLowerCase().trim())) && said.test(lower));
+const FILLER = new Set(['this', 'that', 'with', 'from', 'into', 'when', 'then', 'them', 'they', 'have', 'will', 'should', 'must', 'never', 'always', 'before', 'after', 'only', 'every', 'there', 'their', 'about', 'your', 'make', 'sure', 'please', 'could', 'would']);
+function weakHit(rule, promptWords, lower) {
+  const hits = rule.scope.keywords.filter((k) => keywordHit(k, promptWords));
+  // "The table in the docs page", "the production of this report": the keyword as a thing of something else.
+  const otherThing = hits.some((k) => new RegExp(`\\bthe ${k.toLowerCase().trim().replace(/[^a-z0-9]/g, '').slice(0, 6)}\\w* (of|in)\\b`).test(lower));
+  if (!hits.length || hits.some((k) => /\s/.test(k.trim())) || !(CODE_SENSE.test(lower) || otherThing)) return false;
+  const words = String(`${rule.text} ${rule.why || ''} ${rule.scope.keywords.join(' ')}`).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !FILLER.has(w) && !hits.some((k) => keywordHit(k, new Set([w]))));
+  return !words.some((w) => keywordHit(w, promptWords));
+}
+
+// A rule kept for files, named by the words of its paths. For one file (`packages/billing/schema.sql`), its folder's
+// word alone ("the billing tab") is too broad: the file's own word and one more, or two words. A schema or migration
+// file also comes up for database work ("add a column", "change the invoices table").
+const DB_WORK = /\b(columns?|tables?|index(es)?|migrations?|foreign keys?|constraints?)\b/i;
+function pathHit(rule, promptWords, lower) {
+  const said = (w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, ''));
+  const words = pathWords(rule.scope.paths);
+  const hits = words.filter(said);
+  // "update packages/billing": a folder that holds the rule's files, named outright.
+  const named = (lower.match(/[\w.-]+(?:\/[\w.-]+)+/g) || []).map((n) => n.replace(/[.,;:!?/]+$/, ''));
+  if (rule.scope.paths.some((p) => named.some((n) => p.toLowerCase().startsWith(`${n}/`)))) return true;
+  if (!hits.length) return rule.scope.paths.some((p) => /\.(sql|prisma)$|schema|migrations?\//i.test(p)) && DB_WORK.test(lower);
+  const files = rule.scope.paths.filter((p) => !/[*?{[]/.test(p) && /\.\w+$/.test(p));
+  if (files.length === rule.scope.paths.length) {
+    const own = pathWords(files.map((f) => path.basename(f)));
+    return hits.length >= 2 || (hits.some((w) => own.includes(w)) && words.length === 1);
+  }
+  return !(CODE_SENSE.test(lower) && hits.length === 1 && !String(rule.text).toLowerCase().split(/[^a-z0-9]+/).some((w) => w.length >= 4 && !hits.includes(w) && said(w)));
+}
+
 function pathWords(paths) {
   return [...new Set(paths.flatMap((p) => p.toLowerCase().split(/[^a-z0-9]+/)).filter((w) => w.length > 3 && !GENERIC_PATH_WORDS.has(w)))];
 }
@@ -281,8 +321,8 @@ export function userPrompt(input, root) {
     (asksForRules && !alwaysLoaded(r)) ||
     // One of the rule's keywords, in any form ("releasing" for `release`). The words for a task ("ship", "cut v2") are the
     // keywords Claude gave when it kept the rule: no guessing from the rule's text, which over-matches.
-    r.scope.keywords.some((k) => keywordHit(k, promptWords)) ||
-    pathWords(r.scope.paths).some((w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, ''))) ||
+    (r.scope.keywords.some((k) => keywordHit(k, promptWords)) && !weakHit(r, promptWords, lower)) || phraseHit(r, lower) ||
+    pathHit(r, promptWords, lower) ||
     // A lesson about a command, when the task names what it runs ("start the app" for `npm start`, "publish" for `make publish`).
     (r.kind === 'lesson' && r.scope.commands.some((c) => { const n = String(scriptName(c) || '').toLowerCase(); return n.length >= 4 && !RUNNERS.has(n) && (promptWords.has(n) || promptWords.has(`${n}s`)); })) ||
     // The folder named outright ("what applies in packages/api?"), even when its words are generic.
@@ -291,7 +331,8 @@ export function userPrompt(input, root) {
       const d = p.split(/[*?{[]/)[0].replace(/^\.\/|\/+$/g, '').toLowerCase();
       return d.includes('/') && new RegExp(`(^|[^\\w-])${d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(lower);
     })) &&
-    !elsewhere(r) && !endedNow(root, store, r));
+    // "docs/a.md should explain the billing schema": another file named, but the rule's own subject in two words.
+    (!elsewhere(r) || pathWords(r.scope.paths).filter((w) => promptWords.has(w)).length >= 2) && !endedNow(root, store, r));
   if (due.length) {
     const state = loadState(root);
     markUsed(state, due, 'shown');
@@ -724,6 +765,9 @@ const FAILURE_KINDS = [
 // Only failures that say how the project is set up are learned from. A login, network or timeout problem
 // says nothing about it, and a failing test, type check or lint is the code's state, not the command's:
 // learning from those would block `npm test` next time.
+// A login, the network, a timeout or a kill says nothing about how the project runs a command.
+const NOT_THE_PROJECT = new Set(['auth', 'network', 'timeout', 'killed']);
+const lineHash = (command) => crypto.createHash('sha256').update(String(command).trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 16);
 const LEARNABLE = new Set(['wrong package manager', 'missing script', 'command not found', 'module not found', 'missing file', 'database', 'lockfile', 'wrong version', 'permission denied']);
 
 // `2>&1` moves the error into stdout: read both (the text is only looked at, never kept).
@@ -1002,6 +1046,14 @@ export function postToolFailure(input, root, { throughFilter = false } = {}) {
     return segs.length === 1 ? redact(commandName(segs[0]), root) : null;
   };
   const main = envScanIncomplete(root) ? firstWord(name() || named() || '') || null : name() || named();
+  // A failing test, build or check: the code's state, so nothing is learned by itself. But if the very next command
+  // runs the same program another way and works (`cargo test` -> `cargo nextest run`, `go test` -> `go test -tags=integration`),
+  // that may be how this project runs it: postTool asks. Only the program's name and a hash of the line are kept.
+  if (!LEARNABLE.has(kind) && main && !NOT_THE_PROJECT.has(kind) && !envScanIncomplete(root)) {
+    const session = loadSession(input.session_id, root);
+    session.failures = [...(session.failures || []).slice(-4), { main, kind, dir: packageDir(root, input.cwd, command) || '', soft: true, sig: lineHash(command) }];
+    saveSession(input.session_id, session, root);
+  }
   // Nothing to learn about the project (see LEARNABLE), a filter at the end of a pipe, or a chain where the failing command is unknown.
   if (!LEARNABLE.has(kind) || main === null) return null;
   // A missing script with an obvious stand-in (`lint` -> `lint:fix`, `typecheck` -> `type-check`, `dev` -> `start`): name it.
@@ -1034,6 +1086,12 @@ export function postToolFailure(input, root, { throughFilter = false } = {}) {
 }
 
 export function postTool(input, root) {
+  // A code change after a failing test run: the next run working proves nothing about how to run it.
+  if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(input.tool_name || '')) {
+    const session = loadSession(input.session_id, root);
+    if (session.failures?.some((f) => f.soft)) { session.failures = session.failures.filter((f) => !f.soft); saveSession(input.session_id, session, root); }
+    return null;
+  }
   if (input.tool_name !== 'Bash') return null;
   const command = String(input.tool_input?.command || '');
   // An enforced rule lifted by Claude, quoting the person: said on their screen too, not only to Claude.
@@ -1078,7 +1136,7 @@ export function postTool(input, root) {
     // A fix is a real command from the same tool or script family, in the same package, not `cat build.log`.
     // The latest failure it may fix, not an older one.
     const related = main && !READ_ONLY.test(main) &&
-      [...failures].reverse().find((f) => f.main && (f.main !== main || (f.kind === 'command not found' && typed !== f.main)) && (f.dir || '') === here &&
+      [...failures].reverse().find((f) => !f.soft && f.main && (f.main !== main || (f.kind === 'command not found' && typed !== f.main)) && (f.dir || '') === here &&
         (mayFix(f.main, main) || viaRunner(f.main, command) || (f.kind === 'command not found' && (viaWrapper(f.main, command) || scriptRuns(root, f, main) || (typed !== f.main && doesSameJob(f.main, typed))))));
     if (related) {
       const state = loadState(root);
@@ -1111,6 +1169,19 @@ export function postTool(input, root) {
         const scope = JSON.stringify({ commands: [related.main], ...(dir && { paths: [`${dir}/**`] }) });
         parts.push(`never-say-it-twice: \`${main}\` worked after \`${related.main}\` failed (${related.kind}). If it did the job \`${related.main}\` was meant for (not a different step such as a build, an install or a look around), record the lesson now, so the next session runs it first:\n${NSIT} add <<'EOF'\n{"kind":"lesson","text":"Run \`${main}\`, not \`${related.main}\`${dir ? ` (in ${dir})` : ''}","why":"<what went wrong, in your own words; never the raw error>","fix":"${main}","scope":${scope}}\nEOF\nAdd "replaces_line" if a CLAUDE.md line said to run \`${related.main}\`. If it was a different step, ignore this.`);
       }
+    }
+  }
+  // The latest failure was a test or build run, and this is the same program run another way, and it worked.
+  // Not the same line again (the code was fixed), and not a narrower run of one test file.
+  const last = failures.at(-1);
+  if (last?.soft && provenWorked && !input.tool_input?.run_in_background) {
+    const main = mainCommand(command, root);
+    const narrower = /\.(test|spec)\.\w+|_test\.\w+|\btest_\w+\.py|::|\s-(t|k|run|grep|-grep|-filter|-testNamePattern)\b/.test(command);
+    if (main && firstWord(main) === firstWord(last.main) && lineHash(command) !== last.sig && (packageDir(root, input.cwd, command) || '') === last.dir && !narrower) {
+      session.failures = failures.slice(0, -1);
+      saveSession(input.session_id, session, root);
+      const ran = String(command).trim().split('\n')[0].slice(0, 120);
+      parts.push(`never-say-it-twice: \`${ran}\` worked after \`${last.main}\` failed (${last.kind}). If that is how this project runs it (not a narrower run, and not because you changed the code in between), record it so the next session runs it first: nsit add with "kind":"lesson", "text":"Run \`<the working command>\`, not \`${last.main}\`", "why" in your own words, "fix", and "replaces_line" if a CLAUDE.md line says \`${last.main}\`. Otherwise ignore this.`);
     }
   }
   if (GIT_STATE_CHANGE.test(command)) {

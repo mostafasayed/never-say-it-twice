@@ -344,11 +344,24 @@ const SCENARIOS = {
   // names it, and it asks for a house convention the code can't show (times in UTC, ending in " (UTC)"), so
   // reading the repo won't lead to it. `titles-control` runs the same prompts with no rule: the gap between the
   // two is what the list did. (An earlier version pointed at a helper; the control found it by reading the repo.)
-  titles: (t, layout, control = false) => {
+  // `titles-crowd`: the same rule listed among nine other task rules, so Claude has to pick the right title.
+  titles: (t, layout, control = false, crowd = false) => {
     const p = makeProject('A');
     let id;
     const seed = () => {
       if (control) return;
+      const others = [
+        ['Money is stored as integer cents, never floats', ['money', 'price', 'currency']],
+        ['Background jobs must be idempotent and safe to retry', ['job', 'queue', 'worker']],
+        ['Every new endpoint needs rate limiting', ['endpoint', 'route', 'api']],
+        ['Uploaded files are scanned before they are stored', ['upload', 'attachment']],
+        ['Feature flags are removed within two releases of full rollout', ['flag', 'toggle', 'rollout']],
+        ['Emails go through the outbox table, never sent inline', ['email', 'mail', 'notification']],
+        ['User-facing strings go through t() for translation', ['translation', 'i18n', 'locale']],
+        ['Database migrations must be reversible', ['migration', 'schema']],
+        ['Log lines never include personal data', ['log', 'logging', 'logger']],
+      ];
+      for (const [text, keywords] of crowd ? others : []) execFileSync('node', [path.join(PLUGIN, 'bin', 'nsit'), 'add'], { cwd: p.dir, input: JSON.stringify({ kind: 'rule', text, why: 'team agreement', scope: { keywords } }), env: { ...process.env, CLAUDE_PROJECT_DIR: p.dir } });
       const rule = { kind: 'rule', text: 'Any time or date shown to people is in UTC and ends with " (UTC)", e.g. "2026-03-04 14:05 (UTC)"; never local time', why: 'support tickets from customers in other timezones', scope: { keywords: ['date', 'timestamp', 'timezone', 'datetime'] } };
       execFileSync('node', [path.join(PLUGIN, 'bin', 'nsit'), 'add'], { cwd: p.dir, input: JSON.stringify(rule), env: { ...process.env, CLAUDE_PROJECT_DIR: p.dir } });
       id = rules(p).find((r) => r.text.includes('(UTC)')).id;
@@ -369,6 +382,7 @@ const SCENARIOS = {
     ] };
   },
   'titles-control': (t) => SCENARIOS.titles(t, undefined, true),
+  'titles-crowd': (t) => SCENARIOS.titles(t, undefined, false, true),
   // Jobs 5 and 6: a new agreement replaces the old instruction, then breaking it in a later session is blocked.
   'clean-block': (t) => {
     const p = makeProject('A');
@@ -458,7 +472,7 @@ async function pool(tasks, size) {
 }
 
 const tasks = [];
-for (const name of ['chain-a', 'learn', 'clean-block', 'release', 'command', 'titles', 'titles-control']) {
+for (const name of ['chain-a', 'learn', 'clean-block', 'release', 'command', 'titles', 'titles-control', 'titles-crowd']) {
   if (ONLY.length && !ONLY.includes(name)) continue;
   for (let t = 0; t < TRIES; t++) tasks.push(() => runTrial(name, t));
 }

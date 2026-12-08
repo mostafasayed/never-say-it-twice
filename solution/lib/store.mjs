@@ -684,11 +684,16 @@ export function placedFolders(text) {
   // A path with a slash is a folder wherever it stands ("in services/api return …"); a bare name only where it ends the phrase.
   for (const m of t.matchAll(new RegExp(String.raw`\b(?:in|inside|under|within|for|touching|touches|changing|editing)\s+(?:the\s+)?(${FOLDER}(?:\s*(?:,|\band\b|\bor\b)\s*${FOLDER})*)(?![\w/.-])`, 'gi'))) {
     const names = m[1].split(/\s*(?:,|\band\b|\bor\b)\s*/i).map(strip);
+    // "Shared components belong in libs/ui": where code goes, a rule for the code written everywhere else.
+    if (/\b(belongs?|go(es)?|lives?|put|move[sd]?|kept)\s+(?:\w+\s+){0,2}$/i.test(t.slice(Math.max(0, m.index - 30), m.index + m[0].indexOf(m[1]) - (m[0].length - m[0].trimStart().length)).replace(/\b(?:in|inside|under|within|for)\s+(?:the\s+)?$/i, ''))) continue;
     if (names.some((n) => n.includes('/')) || new RegExp(`^${ENDS_PHRASE}`, 'i').test(t.slice(m.index + m[0].length))) out.push(...names);
   }
   for (const m of t.matchAll(/\b(?:the\s+)?\x60?([\w][\w./-]*?)\/?\x60?\s+(?:folder|directory|dir)\b/gi)) out.push(strip(m[1]));
-  const lead = t.match(/^\s*\x60?([\w][\w.-]*\/[\w./-]*?)\/?\x60?\s*:/);
+  // "apps/admin: …", "libs/ui components need a story", "Admin screens (apps/admin) must …": a path that opens the
+  // sentence or names its subject.
+  const lead = t.match(/^\s*\x60?([\w][\w.-]*\/[\w./-]*?)\/?\x60?(?:\s*:|\s+(?!and\b|or\b)[a-z])/);
   if (lead) out.push(strip(lead[1]));
+  for (const m of t.matchAll(/\(\x60?([\w][\w.-]*\/[\w./-]*?)\/?\x60?\)/g)) out.push(strip(m[1]));
   return [...new Set(out.filter(Boolean))];
 }
 

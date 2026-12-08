@@ -2671,3 +2671,19 @@ test('round 20: rebar.config, module:function/arity, "no <job>" against a listed
   assert.match(one, /Second rule/);
   assert.doesNotMatch(one, /First rule/);
 });
+
+test('round 21: folders in parentheses or leading, "belong in", bun against yarn.lock, R, data frames', () => {
+  const q = project({ 'apps/admin/a.ts': 'x', 'libs/ui/b.ts': 'x', 'apps/shop/c.ts': 'x' });
+  const scopeOf = (text) => { add(q, { text, why: 'x' }); return JSON.parse(fs.readFileSync(path.join(q.dir, '.claude/nsit/rules.json'), 'utf8')).rules.at(-1).scope.paths; };
+  assert.deepEqual(scopeOf('Admin screens (apps/admin) must check the staff role on every loader'), ['apps/admin/**']);
+  assert.deepEqual(scopeOf('libs/ui components need a story'), ['libs/ui/**']);
+  assert.deepEqual(scopeOf('apps/shop and apps/admin share no state'), [], 'two folders: the whole project');
+  assert.ok(!scopeOf('Shared components belong in libs/ui, not in the shop').includes('libs/ui/**'), 'where code goes is not where the rule applies');
+  const r = project({
+    'CLAUDE.md': '# P\n- Data frames are handled with data.table.\n- We support R 3.6.\n- Dependencies are installed with bun.\n- Data frames are handled with dplyr.\n- We support R 4.3.\n',
+    'DESCRIPTION': 'Package: x\nDepends: R (>= 4.3)\nImports: dplyr\nSuggests: testthat\n', 'yarn.lock': '', 'package.json': '{"name":"x"}', 'R/a.R': 'x',
+  });
+  const out = r.run(['check']);
+  for (const n of [2, 3, 4]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
+  for (const n of [5, 6]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right`);
+});

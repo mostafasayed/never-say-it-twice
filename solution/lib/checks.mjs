@@ -248,7 +248,7 @@ function projectCorpus(root, files = []) {
   // Any other build or config file at the top (`deno.json`, `build.sbt`, `deps.edn`, `stack.yaml`, `*.cabal`): read as text.
   // Extensionless ones too (`dune-project`, `Makefile`), when small: not a licence or a readme.
   const small = (f) => { try { return fs.statSync(path.join(root, f)).size < 65536; } catch { return false; } };
-  const topConfig = files.filter((f) => !f.includes('/') && (/\.(jsonc?|toml|ya?ml|sbt|sc|gradle|kts|xml|lock|edn|cabal|nimble|opam|properties|conf|clj)$/.test(f) || (/^[\w-]+$/.test(f) && !/^(LICEN[CS]E|COPYING|README|CHANGELOG|AUTHORS|NOTICE|CONTRIBUTING)/i.test(f) && small(f))) && !CORPUS_FILES.includes(f) && !/^(CLAUDE|AGENTS)\b/.test(f));
+  const topConfig = files.filter((f) => !f.includes('/') && (/\.(jsonc?|toml|ya?ml|sbt|sc|gradle|kts|xml|lock|edn|cabal|nimble|opam|zon|properties|conf|clj)$/.test(f) || (/^[\w-]+$/.test(f) && !/^(LICEN[CS]E|COPYING|README|CHANGELOG|AUTHORS|NOTICE|CONTRIBUTING)/i.test(f) && small(f))) && !CORPUS_FILES.includes(f) && !/^(CLAUDE|AGENTS)\b/.test(f));
   const manifests = [...CORPUS_FILES, ...nested, ...topConfig, ...files.filter((f) => /^project\/[\w.-]+\.(sbt|scala|properties)$/.test(f))].map(read).join('\n');
   if (!manifests.trim()) return null;
   return [manifests, ...files.filter((f) => f.startsWith('.github/workflows/')).map(read), '\u0000', files.join('\n')].join('\n').toLowerCase();
@@ -263,24 +263,26 @@ function nearInCorpus(corpus, name) {
 }
 const inCorpus = (corpus, name) => new RegExp(`(^|[^a-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(corpus);
 // Lines about a part of the code a library usually does. Deploys, hosting and monitoring are often not in a manifest.
-const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access|navigation|storage|state management|dependency injection|injection|network|images?|persistence|monorepo|task runner|styl\w*|local database|database access|effect system|served|codecs?|framework|validation|runtime|the build|plots?|plotting|charts?|charting|web server|concurrency|json|tables)\b/i;
+const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access|navigation|storage|state management|dependency injection|injection|network|images?|persistence|monorepo|task runner|styl\w*|local database|database access|effect system|served|codecs?|framework|validation|runtime|the build|plots?|plotting|charts?|charting|web server|concurrency|json|tables|driver|argument pars\w*)\b/i;
 const NOT_A_TOOL = new Set(['the', 'a', 'an', 'our', 'your', 'their', 'its', 'this', 'that', 'these', 'those', 'it', 'them', 'each', 'every', 'all', 'any', 'some', 'care', 'caution', 'hand', 'in', 'on', 'at', 'to', 'for', 'of', 'and', 'or', 'not', 'no', 'one', 'two', 'real', 'plain', 'strict', 'default', 'named', 'proper', 'short', 'clear', 'full', 'tabs', 'spaces', 'us', 'we', 'you', 'single', 'double', 'quotes', 'only', 'just', 'mocks', 'fakes', 'stubs', 'fixtures', 'factories', 'tests', 'unit', 'integration', 'snapshot', 'snapshots', 'docker', 'php', 'go', 'golang', 'ruby', 'rails', 'node', 'nodejs', 'python', 'rust', 'elixir', 'erlang', 'java', 'kotlin', 'swift', 'kubernetes', 'k8s', 'github', 'gitlab', 'actions', 'ci', 'sql', 'json', 'yaml', 'toml', 'html', 'css', 'js', 'ts', 'typescript', 'javascript', 'api', 'apis', 'http', 'https', 'rest', 'linux', 'macos', 'windows', 'bash', 'sh', 'make', 'utc', 'iso', 'aws', 'gcp', 'azure', 'local', 'main', 'master', 'production', 'staging', 'dev', 'hooks', 'env', 'environment', 'variables', 'config', 'cron', 'git', 'name', 'names', 'code', 'files', 'file', 'folder', 'scripts', 'script', 'commands', 'command', 'helpers', 'helper', 'shared', 'common', 'custom', 'our own', 'own', 'existing', 'standard', 'stdlib', 'builtin', 'built-in', 'native', 'raw', 'pure', 'vanilla', 'whatever', 'several', 'many', 'both', 'either', 'neither', 'more', 'less', 'other', 'others', 'same', 'new', 'old', 'legacy', 'latest', 'stable', 'beta', 'alpha']);
 // "Tests are written with PHPUnit", "Logging uses logrus", "JS is bundled by webpacker", "Jobs run on Resque": the tool it names.
 const TOOL_CLAIM = /\b(?:uses?|using|used|with|via|through|by|from|runs? on|lives? in|written (?:in|with)|is(?!\s+written)|are(?!\s+written))\s+((?:[A-Z][\w.+-]*|[a-z][\w.+/-]*)(?:\s+[A-Z][\w.+-]*)?)/g;
 // Tools that do the same job. CI first (seen by its files: `.buildkite/`, `Jenkinsfile`), then queues, the rest by packages.
 // ponytail: a hand-kept list; it lets "Linting is flake8" be read and keeps CI and queue lines quiet when nothing replaced them.
+const HOSTED_JOB = /\b(identity|sso|e-?mails?|mail(ing|er)?|sms|cach\w*|search|monitor\w*|analytics|metrics|tracing|error (tracking|reporting)|(?<!local )storage|hosting|hosted|cdn|payments?|billing|feature flags?|secrets?)\b/i;
 const JOB_GROUPS = [
   '.github/workflows buildkite circleci jenkins jenkinsfile gitlab gitlab-ci travis drone azure-pipelines bitbucket-pipelines',
   'sidekiq resque delayed_job good_job solid_queue celery rq dramatiq huey bull bullmq bee-queue agenda sqs kafka rabbitmq oban asynq',
-  'jest vitest mocha jasmine ava pytest unittest nose nose2 rspec minitest junit testng kotest spock phpunit pest ounit alcotest xunit nunit mstest scalatest munit specs2 catch2 gtest googletest',
+  'tasty hspec jest vitest mocha jasmine ava pytest unittest nose nose2 rspec minitest junit testng kotest spock phpunit pest ounit alcotest xunit nunit mstest scalatest munit specs2 catch2 gtest googletest',
   'eslint biome tslint oxlint flake8 ruff pylint rubocop standardrb golangci golint staticcheck ktlint detekt checkstyle phpstan psalm phpcs credo swiftlint',
-  'prettier black yapf autopep8 ktfmt swiftformat',
+  'ormolu fourmolu prettier black yapf autopep8 ktfmt swiftformat',
   'express fastify koa hono hapi nestjs oak flask django fastapi starlette sanic tornado bottle rails sinatra hanami gin echo fiber actix-web axum rocket warp ktor micronaut quarkus laravel symfony phoenix opium dream',
   'prisma typeorm sequelize drizzle knex mongoose sqlalchemy peewee tortoise gorm diesel sqlx hibernate exposed jooq doctrine ecto',
   'axios got ky node-fetch superagent requests httpx aiohttp urllib3 faraday httparty reqwest okhttp retrofit',
   'webpack vite rollup esbuild parcel turbopack rspack webpacker snowpack',
   'winston pino bunyan logrus zap zerolog loguru structlog serilog nlog log4j logback',
-  'lwt async eio', 'dune ocamlbuild oasis', 'nlohmann-json rapidjson simdjson jsoncpp', 'dataframes juliadb',
+  'pg mysql mysql2 sqlite3 better-sqlite3 psycopg psycopg2 asyncpg pymysql',
+  'lwt async eio', 'clap yazap argparse click typer commander yargs', 'dune ocamlbuild oasis', 'nlohmann-json rapidjson simdjson jsoncpp', 'dataframes juliadb',
 ].map((g) => g.split(' '));
 // "Secrets come from Vault at runtime", "tokens are issued by Keycloak via the gateway": not this repo's dependency.
 const OUTSIDE_REPO = /\b(at runtime|by the (gateway|platform|proxy|cluster|infra\w*|ops|host)|in the (infra|platform|ops|other|\w+-infra) repo\w*|(on|in) the (cluster|server|host|platform)|outside (this|the) repo\w*)\b/i;
@@ -291,9 +293,17 @@ function toolClaim(line, corpus) {
   const pkg = line.match(/\bthe `([\w.@/-]+)` (?:package|library|gem|crate|module)\b/i);
   if (pkg && !inCorpus(corpus, pkg[1].toLowerCase())) return `no manifest, lockfile or config names ${pkg[1]}`;
   const plain = line.replace(/`[^`]*`/g, ' , ').replace(/\([^)]*\)/g, ' ');
+  const wellKnown = plain.match(/\b(Makefile|Justfile|Taskfile|Rakefile|Jenkinsfile|Procfile)\b/);
+  if (wellKnown && !inCorpus(corpus.split('\u0000')[1] || '', wellKnown[1].toLowerCase())) return `there is no ${wellKnown[1]}`;
+  // Once the line's tool is found ("JSON is aeson"), a later plain word is not another tool ("with generic deriving").
+  let settled = false;
   for (const m of plain.matchAll(TOOL_CLAIM)) {
     const name = m[1].replace(/[.,;:]+$/, '');
     const low = name.toLowerCase();
+    if (/^[a-z]/.test(name) && !JOB_GROUPS.some((g) => g.includes(low))) {
+      if (settled) continue;
+      if (low.length >= 3 && !NOT_A_TOOL.has(low) && inCorpus(corpus.split('\u0000')[0], low)) { settled = true; continue; }
+    }
     const first = low.split(/\s+/)[0];
     if (NOT_A_TOOL.has(low) || NOT_A_TOOL.has(first) || (low.length < 3 && !/^[A-Z][a-z]$/.test(name)) || /^\d|ed$|ing$|ly$/.test(first) || (/^(is|are)$/.test(m[0].split(/\s/)[0]) && !/^[A-Z]/.test(name) && !JOB_GROUPS.some((g) => g.includes(low)))) continue;
     // "Laravel Mix": laravel-mix, laravel_mix or laravelmix. "golangci-lint": golangci too.
@@ -302,12 +312,14 @@ function toolClaim(line, corpus) {
     const forms = low.includes(' ') ? [low.replace(/\s+/g, '-'), low.replace(/\s+/g, '_'), low.replace(/\s+/g, '')] : [low, low.replace(/-(lint|cli|js)$/, ''), low.replace(/\.(js|jl)$/, '')];
     // A known name is matched as itself: `ocamlbuild` is not the `ocaml` package.
     const known = JOB_GROUPS.some((g) => forms.some((f) => g.includes(f)));
-    if (forms.some((f) => (f.length >= 4 && !low.includes(' ') && !known ? nearInCorpus(corpus, f) : inCorpus(corpus, f)))) continue;
+    if (forms.some((f) => (f.length >= 4 && !low.includes(' ') && !known ? nearInCorpus(corpus, f) : inCorpus(corpus, f)))) { settled = true; continue; }
     // CI and queues often live outside the repo: "CI is Buildkite" or "the queue is SQS" is stale only when the
     // project has another one (`.github/workflows/`, celery).
     // Python's own `unittest` too: no manifest names it, so only pytest or nose listed makes it stale.
     const elsewhere = JOB_GROUPS.slice(0, 2).find((g) => forms.some((f) => g.includes(f))) || (low === 'unittest' ? JOB_GROUPS[2] : null);
-    if (!elsewhere) return `no manifest, lockfile or config names ${name}`;
+    // A job a hosted service often does ("Identity is Auth0", "the cache is Redis"): a library from the table only.
+    if (!elsewhere && (known || !HOSTED_JOB.test(line))) return `no manifest, lockfile or config names ${name}`;
+    if (!elsewhere) continue;
     const other = elsewhere.find((t) => !forms.includes(t) && inCorpus(corpus.split('\u0000')[elsewhere === JOB_GROUPS[0] ? 1 : 0] || '', t));
     if (other) return `the project uses ${other}, and no manifest, lockfile or config names ${name}`;
   }
@@ -423,6 +435,7 @@ export function lineStale(root, line, ctx) {
     ['iOS', /\bios\s*(\d{2})(?!\d)/i, () => read('Package.swift').match(/\.iOS\(\.v(\d+)/)?.[1] || projectFiles(/project\.pbxproj$/).match(/IPHONEOS_DEPLOYMENT_TARGET = (\d+)/)?.[1]],
     ['minSdk', /\bminSdk(?:Version)?\b\D{0,10}(\d+)/i, () => projectFiles(/build\.gradle(\.kts)?$/).match(/minSdk(?:Version)?\s*=?\s*(\d+)/)?.[1]],
     ['Terraform', /\bterraform\s*(\d\.\d+)(?!\.?\d)/i, () => read('.terraform-version').trim().match(/^(\d\.\d+)/)?.[1] || projectFiles(/\.tf$/).match(/required_version\s*=\s*"[^"\d]*(\d\.\d+)/)?.[1]],
+    ['Zig', /\bzig\s*(\d+\.\d+)(?!\.?\d)/i, () => read('build.zig.zon').match(/minimum_zig_version\s*=\s*"(\d+\.\d+)/)?.[1]],
     ['PHP', /\bphp\s*(\d\.\d+)(?!\.?\d)/i, () => { try { return JSON.parse(read('composer.json') || '{}').require?.php?.match(/(\d\.\d+)/)?.[1]; } catch { return undefined; } }],
   ];
   // "State lives in Terraform Cloud" while the backend is `s3`.

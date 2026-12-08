@@ -2631,3 +2631,14 @@ test('round 17: a missing tool is stale when another tool does its job, and exte
   for (const n of [2, 3, 4]) assert.match(mlOut, new RegExp(`CLAUDE\\.md:${n} `), `OCaml line ${n} is stale`);
   assert.doesNotMatch(mlOut, /CLAUDE\.md:5 /);
 });
+
+test('round 18: hosted services claim nothing, the line\'s own tool settles it, and a missing Makefile', () => {
+  const p = project({
+    'CLAUDE.md': '# P\n- Identity is Auth0.\n- The cache is Redis.\n- Local storage is Hive.\n- JSON is aeson with generic deriving.\n- The build is driven by a Makefile.\n- The database driver is mysql2.\n- We target Zig 0.11.\n- We target Zig 0.13.\n',
+    'build.zig.zon': '.{ .minimum_zig_version = "0.13.0" }\n',
+    'package.json': '{"name":"x","dependencies":{"express":"^4","pg":"^8","aeson":"1"}}', 'src/a.js': 'x',
+  });
+  const out = p.run(['check']);
+  for (const n of [2, 3, 5, 9]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right or hosted`);
+  for (const n of [4, 6, 7, 8]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
+});

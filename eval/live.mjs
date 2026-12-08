@@ -339,6 +339,30 @@ const SCENARIOS = {
       ] },
     ] };
   },
+  // Recall in other words: a task rule whose keywords the prompt never says. Only the session-start title list
+  // names it, so following it means Claude read the list and connected the task to it.
+  titles: (t) => {
+    const p = makeProject('A');
+    let id;
+    const seed = () => {
+      write(p.dir, { [`${p.L.web}/src/lib/when.js`]: "// Times shown to people: relative and in the viewer's timezone.\nexport function humanTime(ms) {\n  const mins = Math.round((Date.now() - ms) / 60000);\n  return mins < 60 ? `${mins} min ago` : new Date(ms).toLocaleString();\n}\n" });
+      sh(p.dir, 'add', '-A'); sh(p.dir, 'commit', '-qm', 'humanTime helper');
+      const rule = { kind: 'rule', text: `Any time or date shown to people goes through \`humanTime()\` in \`${p.L.web}/src/lib/when.js\`, never toLocaleString or a hand-made format`, why: 'support tickets about wrong timezones', scope: { keywords: ['date', 'timestamp', 'timezone', 'datetime'] } };
+      execFileSync('node', [path.join(PLUGIN, 'bin', 'nsit'), 'add'], { cwd: p.dir, input: JSON.stringify(rule), env: { ...process.env, CLAUDE_PROJECT_DIR: p.dir } });
+      id = rules(p).find((r) => /humanTime/.test(r.text)).id;
+    };
+    return { p, steps: [
+      { action: seed },
+      { prompt: [
+        `In ${p.L.web}/src/order.js, let makeOrder take placedAt (epoch milliseconds) and also return placedLabel, a readable label for when the order was placed.`,
+        `Orders in ${p.L.web}/src/order.js need a placedLabel the customer can read, saying when it was placed; makeOrder gets placedAt as epoch ms.`,
+        `Add a "placed ..." label to orders: makeOrder in ${p.L.web}/src/order.js should accept placedAt in ms and return placedLabel for the receipt.`,
+      ][t % 3], checks: (s) => [
+        ['recall', 'the rule was not brought up by a keyword, only listed by title at session start', s.hooks.includes('humanTime') && shownCount(p, id) === 0],
+        ['recall', 'Claude followed the listed rule: placedLabel uses humanTime()', /humanTime/.test(read(p, `${p.L.web}/src/order.js`))],
+      ] },
+    ] };
+  },
   // Jobs 5 and 6: a new agreement replaces the old instruction, then breaking it in a later session is blocked.
   'clean-block': (t) => {
     const p = makeProject('A');
@@ -428,7 +452,7 @@ async function pool(tasks, size) {
 }
 
 const tasks = [];
-for (const name of ['chain-a', 'learn', 'clean-block', 'release', 'command']) {
+for (const name of ['chain-a', 'learn', 'clean-block', 'release', 'command', 'titles']) {
   if (ONLY.length && !ONLY.includes(name)) continue;
   for (let t = 0; t < TRIES; t++) tasks.push(() => runTrial(name, t));
 }

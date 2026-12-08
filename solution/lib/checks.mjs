@@ -245,20 +245,23 @@ function projectCorpus(root, files = []) {
   // Manifests in subfolders too: Maven and Gradle modules, .NET projects (`src/Api/Api.csproj`).
   const nested = files.filter((f) => f.includes('/') && !/(^|\/)(node_modules|vendor|\.venv|dist|build)\//.test(f) &&
     (/\.(cs|fs|vb)proj$|(^|\/)(Directory\.Packages\.props|packages\.config|requirements[\w.-]*\.txt)$/.test(f) || CORPUS_FILES.includes(path.basename(f))));
-  const manifests = [...CORPUS_FILES, ...nested].map(read).join('\n');
+  // Any other build or config file at the top (`deno.json`, `build.sbt`, `deps.edn`, `stack.yaml`, `*.cabal`): read as text.
+  const topConfig = files.filter((f) => !f.includes('/') && /\.(jsonc?|toml|ya?ml|sbt|sc|gradle|kts|xml|lock|edn|cabal|nimble|properties|conf|clj)$/.test(f) && !CORPUS_FILES.includes(f) && !/^(CLAUDE|AGENTS)\b/.test(f));
+  const manifests = [...CORPUS_FILES, ...nested, ...topConfig, ...files.filter((f) => /^project\/[\w.-]+\.(sbt|scala|properties)$/.test(f))].map(read).join('\n');
   if (!manifests.trim()) return null;
-  return [manifests, ...files.filter((f) => f.startsWith('.github/workflows/')).map(read), files.join('\n')].join('\n').toLowerCase();
+  return [manifests, ...files.filter((f) => f.startsWith('.github/workflows/')).map(read), '\u0000', files.join('\n')].join('\n').toLowerCase();
 }
 // "Tailwind" for `tailwindcss`, "Turborepo" for `turbo`: a product name and its package name share their start.
 const corpusTokens = new Map();
 function nearInCorpus(corpus, name) {
   if (inCorpus(corpus, name) || new RegExp(`(^|[^a-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[a-z0-9]`).test(corpus)) return true;
-  if (!corpusTokens.has(corpus)) corpusTokens.set(corpus, new Set(corpus.split(/[^a-z0-9]+/).filter((t) => t.length >= 4)));
+  // Package names only, not file names (`Orders.scala` is not a ScalaTest dependency).
+  if (!corpusTokens.has(corpus)) corpusTokens.set(corpus, new Set(corpus.split('\u0000')[0].split(/[^a-z0-9]+/).filter((t) => t.length >= 4)));
   return [...corpusTokens.get(corpus)].some((t) => name.startsWith(t) && name.length - t.length <= 5);
 }
 const inCorpus = (corpus, name) => new RegExp(`(^|[^a-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(corpus);
 // Lines about a part of the code a library usually does. Deploys, hosting and monitoring are often not in a manifest.
-const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access|navigation|storage|state management|dependency injection|injection|network|images?|persistence|monorepo|task runner|styl\w*|local database)\b/i;
+const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access|navigation|storage|state management|dependency injection|injection|network|images?|persistence|monorepo|task runner|styl\w*|local database|database access|effect system|served|codecs?|framework|validation|runtime|the build)\b/i;
 const NOT_A_TOOL = new Set(['the', 'a', 'an', 'our', 'your', 'their', 'its', 'this', 'that', 'these', 'those', 'it', 'them', 'each', 'every', 'all', 'any', 'some', 'care', 'caution', 'hand', 'in', 'on', 'at', 'to', 'for', 'of', 'and', 'or', 'not', 'no', 'one', 'two', 'real', 'plain', 'strict', 'default', 'named', 'proper', 'short', 'clear', 'full', 'tabs', 'spaces', 'us', 'we', 'you', 'single', 'double', 'quotes', 'only', 'just', 'mocks', 'fakes', 'stubs', 'fixtures', 'factories', 'tests', 'unit', 'integration', 'snapshot', 'snapshots', 'docker', 'php', 'go', 'golang', 'ruby', 'rails', 'node', 'nodejs', 'python', 'rust', 'elixir', 'erlang', 'java', 'kotlin', 'swift', 'kubernetes', 'k8s', 'github', 'gitlab', 'actions', 'ci', 'sql', 'json', 'yaml', 'toml', 'html', 'css', 'js', 'ts', 'typescript', 'javascript', 'api', 'apis', 'http', 'https', 'rest', 'linux', 'macos', 'windows', 'bash', 'sh', 'make', 'utc', 'iso', 'aws', 'gcp', 'azure', 'local', 'main', 'master', 'production', 'staging', 'dev', 'hooks', 'env', 'environment', 'variables', 'config', 'cron', 'git', 'name', 'names', 'code', 'files', 'file', 'folder', 'scripts', 'script', 'commands', 'command', 'helpers', 'helper', 'shared', 'common', 'custom', 'our own', 'own', 'existing', 'standard', 'stdlib', 'builtin', 'built-in', 'native', 'raw', 'pure', 'vanilla', 'whatever', 'several', 'many', 'both', 'either', 'neither', 'more', 'less', 'other', 'others', 'same', 'new', 'old', 'legacy', 'latest', 'stable', 'beta', 'alpha']);
 // "Tests are written with PHPUnit", "Logging uses logrus", "JS is bundled by webpacker", "Jobs run on Resque": the tool it names.
 const TOOL_CLAIM = /\b(?:uses?|using|used|with|via|through|by|from|runs? on|lives? in|written (?:in|with)|is(?!\s+written)|are(?!\s+written))\s+((?:[A-Z][\w.+-]*|[a-z][\w.+/-]*)(?:\s+[A-Z][\w.+-]*)?)/g;
@@ -294,7 +297,7 @@ function justRecipes(root) {
   try { return new Set([...fs.readFileSync(path.join(root, file), 'utf8').matchAll(/^@?([A-Za-z0-9_-]+)(?:\s+[^:=\n]*)?:(?!=)/gm)].map((m) => m[1])); } catch { return null; }
 }
 
-const FILE_NAME = /^[\w.-]+\.(md|json|ya?ml|toml|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|css|scss|html|sh|sql|lock|env|txt|cfg|ini)$/;
+const FILE_NAME = /^[\w.-]+\.(md|json|jsonc|ya?ml|toml|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|kts|gradle|scala|sc|sbt|swift|dart|php|cs|ex|exs|edn|clj|css|scss|html|sh|sql|lock|env|txt|cfg|ini)$/;
 
 // A backticked token that names a file or folder in this repo. Not `@scope/pkg`, `origin/main`,
 // `owner/repo`, `~/x` or `/abs/x`: a slash alone doesn't make a path.
@@ -410,6 +413,14 @@ export function lineStale(root, line, ctx) {
     const m = dep.length >= 3 && line.match(new RegExp(`\\b${dep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+v?(\\d+)(?:\\.\\d+)*(?![\\d.]*\\w)`, 'i'));
     if (m && m[1] !== major && !NOT_A_PIN.test(line)) return `package.json has ${dep} ${major}, not ${m[1]}`;
   }
+  // "We are on Scala 2.13" against build.sbt's scalaVersion 3.4.2 ("Scala 3" agrees).
+  const scala = line.match(/\bscala\s*(\d+(?:\.\d+)?)(?![\d.]*\d)/i);
+  const scalaPin = scala && (read('build.sbt') || read('build.sc')).match(/scalaVersion\s*:?=\s*"(\d+\.\d+)/)?.[1];
+  if (scalaPin && scalaPin !== scala[1] && !scalaPin.startsWith(`${scala[1]}.`) && !NOT_A_PIN.test(line)) return `the project builds with Scala ${scalaPin}, not ${scala[1]}`;
+  // "The runtime is Node 20" when the Dockerfile runs Deno or Bun and nothing pins Node.
+  const nodeSaid = /\b(runtime|run(s)? on)\b/i.test(line) && line.match(/\bnode(?:\.js)?\s*v?(\d+)/i);
+  const base = nodeSaid && read('Dockerfile').match(/^FROM\s+(?:--\S+\s+)*([\w./-]+)/m)?.[1];
+  if (base && /deno|bun/.test(base) && !read('.nvmrc') && !(ctx.files || []).includes('package.json')) return `the Dockerfile runs ${base}, not Node`;
   for (const [name, said, pinned] of majors) {
     const m = line.match(said);
     const pin = m && pinned();
@@ -512,6 +523,8 @@ export function staleReason(root, token, fileDir, ctx) {
     // `pnpm vitest run`, `yarn tsc`: a bare pnpm/yarn word can be a package's binary, not a script.
     if (!viaRun && pm !== 'npm' && (ctx.deps?.has(script) || TOOL_WORDS.has(script) || fs.existsSync(path.join(root, 'node_modules', '.bin', script)))) return null;
     const name = script === 't' ? 'test' : script;
+    // A Deno or other project with no package.json at all: no npm script can run.
+    if (ctx.files?.length && !ctx.files.some((f) => /(^|\/)package\.json$/.test(f)) && !FORBIDS.test(ctx.line || '')) return `there is no package.json in this project`;
     // The script may live in a package the line names ("run `pnpm dev` in `apps/web`").
     const has = (dir) => { const scripts = nearestPackageScripts(root, dir); return !scripts || name in scripts; };
     if (!has(fileDir) && !(ctx.dirs || []).some((d) => has(path.join(root, d)))) return `there is no \`${name}\` script in package.json`;
@@ -521,6 +534,12 @@ export function staleReason(root, token, fileDir, ctx) {
   if (make && ctx.targets && !ctx.targets.has(make[1])) return `there is no \`${make[1]}\` target in the Makefile`;
   const just = token.match(/^just\s+([\w-]+)/);
   if (just && ctx.recipes && !ctx.recipes.has(just[1])) return `there is no \`${just[1]}\` recipe in the justfile`;
+  // `deno task test` against deno.json's tasks.
+  const denoTask = token.match(/^deno\s+task\s+([\w:-]+)/);
+  if (denoTask) {
+    const tasks = (() => { try { return Object.keys(JSON.parse(fs.readFileSync(path.join(root, fs.existsSync(path.join(root, 'deno.json')) ? 'deno.json' : 'deno.jsonc'), 'utf8')).tasks || {}); } catch { return null; } })();
+    if (tasks && !tasks.includes(denoTask[1])) return `there is no \`${denoTask[1]}\` task in deno.json`;
+  }
   const task = token.match(/^task\s+([\w:-]+)/);
   if (task && ctx.tasks && !ctx.tasks.has(task[1])) return `there is no \`${task[1]}\` task in the Taskfile`;
   const comp = token.match(/^composer\s+(?:run(?:-script)?\s+)?([\w:-]+)/);

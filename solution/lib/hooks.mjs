@@ -178,9 +178,12 @@ export function sessionStart(input, root) {
   // The task rules by title, once, so Claude can tell when a task is one of them in other words ("calculate the VAT" for
   // a money rule): they come up in full only when their keywords are said. Only those for the whole project or this folder.
   // After compaction too, since the list is lost with the rest.
-  const tasks = active(store).filter((r) => r.scope.keywords.length && !alwaysLoaded(r) && !endedNow(root, store, r) &&
-    (!r.scope.paths.length || r.scope.paths.some((p) => { const d = p.split(/[*?{[]/)[0].replace(/^\.\/|\/+$/g, ''); return !d || !here || d === here || d.startsWith(`${here}/`) || here.startsWith(`${d}/`); }))).slice(0, 12);
-  if (tasks.length) lines.push(`\nTask rules kept for this project, by title (each comes up in full when its task is asked for; if a task is one of these in other words, follow it, the full rule is in .claude/nsit/rules.json): ${tasks.map((r) => `${r.id} "${String(r.text).slice(0, 100)}"`).join('; ')}`);
+  // Over 12, the ones least recently brought up are listed, and the rest are counted.
+  const usage = loadState(root).usage || {};
+  const allTasks = active(store).filter((r) => r.scope.keywords.length && !alwaysLoaded(r) && !endedNow(root, store, r) &&
+    (!r.scope.paths.length || r.scope.paths.some((p) => { const d = p.split(/[*?{[]/)[0].replace(/^\.\/|\/+$/g, ''); return !d || !here || d === here || d.startsWith(`${here}/`) || here.startsWith(`${d}/`); })));
+  const tasks = allTasks.length > 12 ? [...allTasks].sort((a, b) => (usage[a.id]?.lastSession ?? -1) - (usage[b.id]?.lastSession ?? -1)).slice(0, 12) : allTasks;
+  if (tasks.length) lines.push(`\nTask rules kept for this project, by title (each comes up in full when its task is asked for; if a task is one of these in other words, follow it, the full rule is in .claude/nsit/rules.json): ${tasks.map((r) => `${r.id} "${String(r.text).slice(0, 100)}"`).join('; ')}${allTasks.length > tasks.length ? `; and ${allTasks.length - tasks.length} more (${NSIT} list)` : ''}`);
   // Compaction drops what the hooks brought up earlier in this session: say it again.
   if (input.source === 'compact') {
     const session = loadSession(input.session_id, root);
@@ -287,8 +290,8 @@ const LEAD_IN = new Set(['please', 'pls', 'lets', "let's", 'let', 'us', 'now', '
 const MAKES = /^(add|adds|adding|create|build|implement|write|introduce|expose|new|make|wire|support|accept|design|save|store|allow|enable)$/;
 // A keyword as the verb on a thing of the build itself ("copy the fixtures folder", "upload the coverage report"):
 // not the product task the rule is about.
-const BUILD_THING = /^(folders?|files?|dirs?|director(y|ies)|outputs?|artifacts?|trees?|todos?|todo\.md|refactors?|tests?|readme|imports?|node_modules|codebase|repo|docs?|steps?|whitespace|dependenc(y|ies)|deps|examples?|headers?|lockfile|changelog|typos?|comments?|indentation|lint|warnings?|logs?|types?|ids?|values?|paths?|results?|fixtures?|snapshots?|coverage|binar(y|ies)|bundles?|prs?|commits?|branch(es)?|tags?)$/;
-const BUILD_WORDS = new Set(['build', 'builds', 'cpu', 'gpu', 'layer', 'docker', 'ci', 'browser', 'disk', 'git', 'npm', 'pnpm', 'yarn', 'emoji', 'lint', 'webpack', 'vite', 'compiler', 'kernel', 'shell', 'terminal', 'cli']);
+const BUILD_THING = /^(folders?|files?|dirs?|director(y|ies)|outputs?|artifacts?|trees?|todos?|todo\.md|refactors?|tests?|readme|imports?|node_modules|codebase|repo|docs?|steps?|whitespace|dependenc(y|ies)|deps|examples?|headers?|lockfile|changelog|typos?|comments?|indentation|lint|warnings?|messages?|vars?|variables?|env|shell|logs?|types?|ids?|values?|paths?|results?|fixtures?|snapshots?|coverage|binar(y|ies)|bundles?|prs?|commits?|branch(es)?|tags?)$/;
+const BUILD_WORDS = new Set(['build', 'builds', 'cpu', 'gpu', 'layer', 'docker', 'ci', 'browser', 'disk', 'git', 'npm', 'pnpm', 'yarn', 'emoji', 'lint', 'webpack', 'vite', 'compiler', 'kernel', 'shell', 'terminal', 'cli', 'node', 'python', 'ruby', 'java', 'main', 'master', 'commit', 'env']);
 function describesOther(hits, lower, ruleWords) {
   const words = lower.split(/[^a-z0-9_'-]+/).filter(Boolean);
   const isHit = (w) => hits.some((k) => keywordHit(k, new Set([w])));

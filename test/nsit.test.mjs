@@ -2569,3 +2569,25 @@ test('round 14: task rules by title at session start, generic verbs on chores, d
   r.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'kubectl get pods' }, error: 'error: no pods found' });
   assert.doesNotMatch(ctx(r.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'kubectl get pods -n staging' } })) || '', /worked after/);
 });
+
+test('round 15: any top-level config file, deno tasks, Scala, a Deno runtime, the list cap, and stash pipes', () => {
+  const d = project({
+    'CLAUDE.md': '# P\n- Validation uses zod.\n- The web framework is Oak.\n- Run tests with `npm test`.\n- Run tests with `deno task test`.\n- The runtime is Node 20.\n- Run `deno task lint`.\n',
+    'deno.json': '{"tasks":{"test":"deno test -A"},"imports":{"hono":"jsr:@hono/hono@^4","zod":"npm:zod@^3"}}', 'Dockerfile': 'FROM denoland/deno:2.0.0\n', 'main.ts': 'x',
+  });
+  const out = d.run(['check']);
+  for (const n of [3, 4, 6, 7]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
+  for (const n of [2, 5]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right`);
+  const sc = project({ 'CLAUDE.md': '# P\n- We are on Scala 2.13.\n- We are on Scala 3.\n- Tests are ScalaTest specs.\n', 'build.sbt': 'scalaVersion := "3.4.2"\nlibraryDependencies += "org.scalameta" %% "munit" % "1.0.0"\n', 'src/main/scala/app/Orders.scala': 'x' });
+  const scOut = sc.run(['check']);
+  for (const n of [2, 4]) assert.match(scOut, new RegExp(`CLAUDE\\.md:${n} `), `Scala line ${n} is stale`);
+  assert.doesNotMatch(scOut, /CLAUDE\.md:3 /);
+
+  const q = project({});
+  for (let i = 1; i <= 14; i++) add(q, { text: `Task rule number ${i} applies`, why: 'x', scope: { keywords: [`topic${i}`, `subject${i}`, `matter${i}`] } });
+  assert.match(ctx(q.hook('session-start', { source: 'startup' })), /and 2 more \(.*list\)/);
+
+  const g = project({ 'src/generated/a.ts': 'x' });
+  add(g, { text: "Don't edit generated code", why: 'regenerated', enforce: { paths: ['src/generated/'] } });
+  assert.equal(decision(g.hook('pre-tool', { session_id: 'st', tool_name: 'Bash', tool_input: { command: 'git stash show -p stash@{0} -- src/generated | git apply' } })), 'deny');
+});

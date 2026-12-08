@@ -9,7 +9,7 @@ import {
   appendHistory, saveLatestPrompt, bannedCommands, envScanIncomplete, defaultBranch, describeUntil, repoTop, governs, alwaysLoaded, editDistance, handWrittenLines, backticked,
 } from './store.mjs';
 import {
-  untilMet, scanInstructions, staleRules, commandMatches, withScripts, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, bashRemovedSources, bashCopySources, bashCleans, bashRecursiveTargets, shellUnits, CONDITIONAL,
+  untilMet, scanInstructions, staleRules, commandMatches, withScripts, commandSegments, pathMatches, writtenProhibitions, bashWriteTargets, bashRemovedSources, bashCopySources, bashCleans, bashRecursiveTargets, shellUnits, normalizeCommand, CONDITIONAL,
 } from './checks.mjs';
 
 // A scoped rule that hasn't come up in this many sessions is offered for retirement.
@@ -242,7 +242,7 @@ function keywordHit(keyword, promptWords) {
 
 // "Release the lock in the mutex helper", "rename the billing tab in the navbar": the keyword in another sense, about a
 // small piece of code or UI. A one-word hit there counts only if the prompt shares another word with the rule.
-const CODE_SENSE = /\b(lock|locks|mutex|semaphore|helper|function|method|class|variable|component|tab|navbar|nav|button|label|tooltip|modal|icon|placeholder|typo|comment|docstring|log message|css|colou?r|font|margin|padding|form|box|layout|svg|summary)\b/i;
+const CODE_SENSE = /\b(lock|locks|mutex|semaphore|helper|function|method|class|variable|component|tab|navbar|nav|sidebar|button|label|tooltip|modal|icon|placeholder|typo|comment|docstring|log message|css|colou?r|font|margin|padding|form|box|layout|svg|summary)\b/i;
 // The common ways to say a deploy or a schema change that share no word with its keywords ("push this live",
 // "promote staging to prod", "add a column"): a rule whose keywords name the task comes up for them too.
 const TASK_PHRASES = [
@@ -251,11 +251,26 @@ const TASK_PHRASES = [
 ];
 const phraseHit = (rule, lower) => TASK_PHRASES.some(([kw, said]) => rule.scope.keywords.some((k) => kw.test(k.toLowerCase().trim())) && said.test(lower));
 const FILLER = new Set(['this', 'that', 'with', 'from', 'into', 'when', 'then', 'them', 'they', 'have', 'will', 'should', 'must', 'never', 'always', 'before', 'after', 'only', 'every', 'there', 'their', 'about', 'your', 'make', 'sure', 'please', 'could', 'would']);
+// "Clear the build cache", "bump redis client types", "the flag emoji": the keyword only describes another noun, a thing
+// of its own. Not the prompt's first word (the task: "cache the lookup"), a past form ("the cached totals"), or a
+// hyphenated describer ("a password-reset notification").
+const NOT_A_NOUN = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'it', 'its', 'my', 'our', 'your', 'their', 'his', 'her', 'them', 'us', 'me', 'to', 'for', 'of', 'in', 'on', 'at', 'by', 'with', 'from', 'into', 'onto', 'behind', 'before', 'after', 'during', 'about', 'over', 'under', 'via', 'per', 'and', 'or', 'but', 'so', 'then', 'if', 'when', 'once', 'is', 'are', 'was', 'were', 'be', 'been', 'now', 'today', 'tonight', 'tomorrow', 'yesterday', 'soon', 'later', 'asap', 'again', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'week', 'morning', 'evening', 'please', 'first', 'too', 'also', 'here', 'there', 'up', 'out', 'down', 'off', 'all', 'every', 'each', 'some', 'any', 'new', 'old', 'should', 'must', 'will', 'can', 'not', 'no', 'as', 'than', 'why', 'how', 'what', 'which', 'who', 'where']);
+function describesOther(hits, lower, ruleWords) {
+  const words = lower.split(/[^a-z0-9_'-]+/).filter(Boolean);
+  const isHit = (w) => hits.some((k) => keywordHit(k, new Set([w])));
+  return words.some((w, i) => {
+    if (i === 0 || !isHit(w) || /ed$/.test(w)) return false;
+    const before = words[i - 1];
+    const after = words[i + 1];
+    const noun = (x) => x && !NOT_A_NOUN.has(x) && !/ly$|^\d/.test(x) && !isHit(x) && !ruleWords.has(x);
+    return (noun(after) && !/^(it|them)$/.test(after)) || (i > 1 && noun(before) && !/^[a-z0-9]+-[a-z0-9]/.test(before));
+  });
+}
 function weakHit(rule, promptWords, lower) {
   const hits = rule.scope.keywords.filter((k) => keywordHit(k, promptWords));
   // "The table in the docs page", "the production of this report": the keyword as a thing of something else.
   const otherThing = hits.some((k) => new RegExp(`\\bthe ${k.toLowerCase().trim().replace(/[^a-z0-9]/g, '').slice(0, 6)}\\w* (of|in)\\b`).test(lower));
-  if (!hits.length || hits.some((k) => /\s/.test(k.trim())) || !(CODE_SENSE.test(lower) || otherThing)) return false;
+  if (!hits.length || hits.some((k) => /\s/.test(k.trim())) || !(CODE_SENSE.test(lower) || otherThing || describesOther(hits, lower, new Set(`${rule.text} ${rule.why || ''}`.toLowerCase().split(/[^a-z0-9]+/))))) return false;
   const words = String(`${rule.text} ${rule.why || ''} ${rule.scope.keywords.join(' ')}`).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !FILLER.has(w) && !hits.some((k) => keywordHit(k, new Set([w]))));
   return !words.some((w) => keywordHit(w, promptWords));
 }
@@ -263,7 +278,7 @@ function weakHit(rule, promptWords, lower) {
 // A rule kept for files, named by the words of its paths. For one file (`packages/billing/schema.sql`), its folder's
 // word alone ("the billing tab") is too broad: the file's own word and one more, or two words. A schema or migration
 // file also comes up for database work ("add a column", "change the invoices table").
-const DB_WORK = /\b(columns?|tables?|index(es)?|migrations?|foreign keys?|constraints?)\b/i;
+const DB_WORK = /\b(columns?|tables?(?! of contents)|index(es)?|migrations?|foreign keys?|constraints?)\b/i;
 function pathHit(rule, promptWords, lower) {
   const said = (w) => promptWords.has(w) || promptWords.has(`${w}s`) || promptWords.has(w.replace(/s$/, ''));
   const words = pathWords(rule.scope.paths);
@@ -275,7 +290,9 @@ function pathHit(rule, promptWords, lower) {
   const files = rule.scope.paths.filter((p) => !/[*?{[]/.test(p) && /\.\w+$/.test(p));
   if (files.length === rule.scope.paths.length) {
     const own = pathWords(files.map((f) => path.basename(f)));
-    return hits.length >= 2 || (hits.some((w) => own.includes(w)) && words.length === 1);
+    // "change the billing tables" for `packages/billing/schema.sql`: the folder's word and database work.
+    const schema = files.some((p) => /\.(sql|prisma)$|schema/i.test(p)) && DB_WORK.test(lower);
+    return hits.length >= 2 || schema || (hits.some((w) => own.includes(w)) && words.length === 1);
   }
   return !(CODE_SENSE.test(lower) && hits.length === 1 && !String(rule.text).toLowerCase().split(/[^a-z0-9]+/).some((w) => w.length >= 4 && !hits.includes(w) && said(w)));
 }
@@ -552,7 +569,7 @@ export function preTool(input, root) {
   for (const r of enforced) {
     // Each command in a chain on its own: `pnpm e2e --grep smoke && pnpm e2e` still runs the forbidden form.
     // An informational call is never a breach, unless the rule names exactly that call.
-    const forbiddenSeg = (s) => !(ASKS_ABOUT.test(s) && !r.enforce.commands.some((c) => c.trim().replace(/\s+/g, ' ') === s)) && commandMatches(s, r.enforce.commands) && !(r.enforce.unless && commandMatches(s, r.enforce.unless));
+    const forbiddenSeg = (s) => !(ASKS_ABOUT.test(s) && !r.enforce.commands.some((c) => c.trim().replace(/\s+/g, ' ') === s)) && commandMatches(s, installForms(r)) && !(r.enforce.unless && commandMatches(s, r.enforce.unless));
     const allowed = r.enforce.unless && (command !== null ? !ran.some((u) => forbiddenSeg(u.text)) && commandMatches(command, r.enforce.unless) : pathMatches(file, r.enforce.unless));
     if (allowed) continue;
     const hit = ran.find((u) => forbiddenSeg(u.text) && inRuleDirs(r, u.at)) ||
@@ -802,6 +819,20 @@ const READ_ONLY = /^(cd|echo|printf|tail|head|grep|egrep|rg|cat|less|ls|true|fal
 // but whose output shows a setup failure is read through the filter instead (postTool, throughFilter).
 // `failed`: a chain with more than one real command (`npm ci && npm run absent`) can't say which one failed,
 // so nothing is learned from it (null), and a chain of only `echo`, `cat`… has nothing to learn either.
+// A ban on `npm install` (use pnpm) bans npm's other installs too: `npm ci`, `npm update`. Not when the rule itself
+// names one of them ("use `npm ci`, not `npm install`").
+function installForms(r) {
+  const said = `${r.text} ${r.why || ''} ${r.fix || ''} ${(r.enforce.unless || []).join(' ')}`.toLowerCase();
+  const extra = r.enforce.commands.flatMap((c) => {
+    const pm = normalizeCommand(c).match(/^(npm|pnpm|yarn|bun) install$/)?.[1];
+    return pm ? ['ci', 'update', 'upgrade'].map((v) => `${pm} ${v}`).filter((f) => !said.includes(f)) : [];
+  });
+  return [...r.enforce.commands, ...extra];
+}
+
+// The path arguments of a run (`./...`, `tests/Api.Tests`), to tell a narrower run from a fix. Paths only, never other arguments.
+const pathArgs = (command) => String(command).split('\n')[0].split(/\s+/).slice(1).filter((t) => /^\.{0,2}\/|^[\w.-]+\/[\w./-]*$/.test(t) && !t.includes('='));
+
 export function mainCommand(command, root, { failed = false, throughFilter = false } = {}) {
   // A failure seen in the output of `npm run x 2>&1 | tail` (throughFilter) is `npm run x`'s: the pipe itself "worked".
   if (pipedToFilter(command) && failed && !throughFilter) return null;
@@ -1051,7 +1082,7 @@ export function postToolFailure(input, root, { throughFilter = false } = {}) {
   // that may be how this project runs it: postTool asks. Only the program's name and a hash of the line are kept.
   if (!LEARNABLE.has(kind) && main && !NOT_THE_PROJECT.has(kind) && !envScanIncomplete(root)) {
     const session = loadSession(input.session_id, root);
-    session.failures = [...(session.failures || []).slice(-4), { main, kind, dir: packageDir(root, input.cwd, command) || '', soft: true, sig: lineHash(command) }];
+    session.failures = [...(session.failures || []).slice(-4), { main, kind, dir: packageDir(root, input.cwd, command) || '', soft: true, sig: lineHash(command), paths: pathArgs(command) }];
     saveSession(input.session_id, session, root);
   }
   // Nothing to learn about the project (see LEARNABLE), a filter at the end of a pipe, or a chain where the failing command is unknown.
@@ -1167,16 +1198,20 @@ export function postTool(input, root) {
         session.failures = related.nudged >= 2 ? failures.filter((x) => x !== related) : failures;
         saveSession(input.session_id, session, root);
         const scope = JSON.stringify({ commands: [related.main], ...(dir && { paths: [`${dir}/**`] }) });
-        parts.push(`never-say-it-twice: \`${main}\` worked after \`${related.main}\` failed (${related.kind}). If it did the job \`${related.main}\` was meant for (not a different step such as a build, an install or a look around), record the lesson now, so the next session runs it first:\n${NSIT} add <<'EOF'\n{"kind":"lesson","text":"Run \`${main}\`, not \`${related.main}\`${dir ? ` (in ${dir})` : ''}","why":"<what went wrong, in your own words; never the raw error>","fix":"${main}","scope":${scope}}\nEOF\nAdd "replaces_line" if a CLAUDE.md line said to run \`${related.main}\`. If it was a different step, ignore this.`);
+        // `mix do ecto.create, test`: the name alone ("mix do") says nothing, so the line as run.
+        const shown = main.split(' ').length < 3 && /^\S+ do$/.test(main) ? String(command).trim().split('\n')[0].slice(0, 120) : main;
+        parts.push(`never-say-it-twice: \`${shown}\` worked after \`${related.main}\` failed (${related.kind}). If it did the job \`${related.main}\` was meant for (not a different step such as a build, an install or a look around), record the lesson now, so the next session runs it first:\n${NSIT} add <<'EOF'\n{"kind":"lesson","text":"Run \`${main}\`, not \`${related.main}\`${dir ? ` (in ${dir})` : ''}","why":"<what went wrong, in your own words; never the raw error>","fix":"${shown}","scope":${scope}}\nEOF\nAdd "replaces_line" if a CLAUDE.md line said to run \`${related.main}\`. If it was a different step, ignore this.`);
       }
     }
   }
   // The latest failure was a test or build run, and this is the same program run another way, and it worked.
+  // Not a look at its help, and not the same run on a smaller part (`go test ./pkg/one` after `go test ./...` failed).
   // Not the same line again (the code was fixed), and not a narrower run of one test file.
   const last = failures.at(-1);
   if (last?.soft && provenWorked && !input.tool_input?.run_in_background) {
     const main = mainCommand(command, root);
-    const narrower = /\.(test|spec)\.\w+|_test\.\w+|\btest_\w+\.py|::|\s-(t|k|run|grep|-grep|-filter|-testNamePattern)\b/.test(command);
+    const narrower = /\.(test|spec)\.\w+|_test\.\w+|\btest_\w+\.py|::|\s-(t|k|run|grep|-grep|-filter|-testNamePattern)\b|\s(--help|-h|--version|-V|help)(\s|$)/.test(command) ||
+      (last.paths?.length > 0 && pathArgs(command).some((p) => !last.paths.includes(p)));
     if (main && firstWord(main) === firstWord(last.main) && lineHash(command) !== last.sig && (packageDir(root, input.cwd, command) || '') === last.dir && !narrower) {
       session.failures = failures.slice(0, -1);
       saveSession(input.session_id, session, root);

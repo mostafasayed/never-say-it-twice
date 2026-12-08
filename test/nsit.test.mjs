@@ -2437,3 +2437,40 @@ test('round 10: a general tool check, recall in other senses, and a failed run f
   r.hook('post-tool', { session_id: sid, tool_name: 'Edit', tool_input: { file_path: 'src/lib.rs' } });
   assert.doesNotMatch(ctx(r.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'cargo test --release' } })) || '', /worked after/, 'a code change in between proves nothing');
 });
+
+test('round 11: Java and .NET manifests, recall for a noun of another thing, install bans, and narrower runs', () => {
+  const p = project({
+    'CLAUDE.md': '# P\n- Schema changes are managed by Liquibase.\n- We compile for Java 17.\n- Orders are created in `OrderService#submit`.\n- CI runs on Jenkins (see `Jenkinsfile`).\n- We compile for Java 21.\n- Were we to add Kafka, consumers would go in `src/events/`.\n',
+    'pom.xml': '<project><properties><java.version>21</java.version></properties><dependencies><dependency><artifactId>flyway-core</artifactId></dependency></dependencies></project>\n',
+    'src/main/java/app/OrderService.java': 'class OrderService { void placeOrder() {} }\n',
+    'src/Api/Api.csproj': '<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="Serilog" Version="8.0.0" /></ItemGroup></Project>\n',
+  });
+  const out = p.run(['check']);
+  for (const n of [2, 3, 4, 5]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
+  for (const n of [6, 7]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right`);
+  const net = project({ 'CLAUDE.md': '# P\n- Logging is done with NLog.\n- We target .NET 6.\n- Logging is done with Serilog.\n', 'src/Api/Api.csproj': '<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="Serilog" Version="8.0.0" /></ItemGroup></Project>\n' });
+  const netOut = net.run(['check']);
+  for (const n of [2, 3]) assert.match(netOut, new RegExp(`CLAUDE\\.md:${n} `), `.NET line ${n} is stale`);
+  assert.doesNotMatch(netOut, /CLAUDE\.md:4 /);
+
+  const q = project({ 'src/cache/redis.ts': 'x' });
+  add(q, { text: 'Cache keys must include the tenant id', why: 'a leak', scope: { keywords: ['cache', 'caching', 'redis', 'memoize'] } });
+  const ids = (t) => ctx(q.hook('user-prompt', { prompt: t, session_id: `s-${Math.random()}` })).match(/`r\d+`/g) || [];
+  for (const t of ['clear the build cache and retry', 'bump redis client types', 'docker layer caching in CI is broken']) assert.deepEqual(ids(t), [], t);
+  for (const t of ['cache the user profile lookup', 'add redis in front of the search endpoint', 'bust the cached totals']) assert.deepEqual(ids(t), ['`r1`'], t);
+
+  const b = project({ 'package.json': '{}', 'pnpm-lock.yaml': '' });
+  add(b, { text: 'Never use npm install; use pnpm', why: 'pnpm lockfile', enforce: { commands: ['npm install'] } });
+  const bash = (c) => decision(b.hook('pre-tool', { session_id: `b-${Math.random()}`, tool_name: 'Bash', tool_input: { command: c } }));
+  for (const c of ['npm ci', 'npm update', 'with-env npm install']) assert.equal(bash(c), 'deny', c);
+  const ci = project({ 'package.json': '{}' });
+  add(ci, { text: 'Use `npm ci`, not `npm install`', why: 'reproducible', enforce: { commands: ['npm install'] } });
+  assert.equal(decision(ci.hook('pre-tool', { session_id: 'c1', tool_name: 'Bash', tool_input: { command: 'npm ci' } })), undefined, 'the fix itself is allowed');
+
+  const r = project({ 'go.mod': 'module x\n' });
+  const sid = `narrow-${Date.now()}`;
+  r.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'go test ./...' }, error: 'FAIL pkg/two' });
+  assert.doesNotMatch(ctx(r.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'go test ./pkg/one' } })) || '', /worked after/, 'a narrower run');
+  r.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'go build' }, error: 'build failed' });
+  assert.doesNotMatch(ctx(r.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'go build --help' } })) || '', /worked after/, 'a look at the help');
+});

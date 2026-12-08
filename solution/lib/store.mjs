@@ -834,6 +834,9 @@ export function projectWords(root) {
   for (const f of ['requirements.txt', 'requirements-dev.txt']) for (const m of read(f).matchAll(/^([A-Za-z][\w.-]*)/gm)) out.add(m[1].toLowerCase());
   for (const m of read('Gemfile').matchAll(/^\s*gem\s+["']([\w-]+)/gm)) out.add(m[1].toLowerCase());
   for (const m of read('go.mod').matchAll(/^\s*(?:require\s+)?([\w.-]+\/[\w./-]+)\s+v\d/gm)) out.add(m[1].split('/').pop().toLowerCase());
+  // Maven artifacts and .NET packages, in the root or a project folder.
+  const java = ['pom.xml', ...(git(['ls-files', '*pom.xml', '*.csproj', '*.fsproj'], root) || '').split('\n').filter(Boolean)];
+  for (const f of new Set(java)) for (const m of read(f).matchAll(/<artifactId>([\w.-]+)<\/artifactId>|<PackageReference\s+Include="([\w.-]+)"/g)) out.add((m[1] || m[2]).toLowerCase());
   return out;
 }
 

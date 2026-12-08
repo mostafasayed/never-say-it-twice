@@ -390,7 +390,7 @@ export function normalizeCommand(cmd) {
   // A rule's own pattern may start with a wrapper or a prefix (`sudo npm install`, `NODE_ENV=x npm …`).
   for (let before = ''; before !== c;) {
     before = c;
-    c = c.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, '').replace(/^(?:sudo|doas|command|exec|nohup|time|env|corepack)\s+(?:-\S+\s+)*/, '');
+    c = c.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, '').replace(/^(?:sudo|doas|command|exec|nohup|time|env|with-env|corepack)\s+(?:-\S+\s+)*/, '');
   }
   // runners: `npx prisma` -> `prisma`, `npx -y npm@10 install` -> `npm install`, `npm exec -- prisma` -> `prisma`
   c = c.replace(/^(?:npx|bunx|pnpm (?:exec|dlx)|yarn dlx|npm exec|npm x)\s+(?:--?\S+\s+)*/, '').replace(/^(@?[^\s@/]+(?:\/[^\s@]+)?)@\S+/, '$1');

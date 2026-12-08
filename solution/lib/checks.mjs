@@ -319,7 +319,9 @@ function toolClaim(line, corpus) {
     const elsewhere = JOB_GROUPS.slice(0, 2).find((g) => forms.some((f) => g.includes(f))) || (low === 'unittest' ? JOB_GROUPS[2] : null);
     // A job a hosted service often does ("Identity is Auth0", "the cache is Redis"): a library from the table only.
     // "The server is Ubuntu": a line about the server names a tool only when it is a known one.
-    if (!known && !TOOL_JOB.test(line.replace(/\b(?:app |web |http )?server\b/gi, ''))) continue;
+    // "The dev server is Vite when you run Storybook": not the app's server, and only under a condition.
+    const aboutServer = !TOOL_JOB.test(line.replace(/\b(?:app |web |http )?server\b/gi, ''));
+    if (aboutServer && (!known || /\b(dev|mail|db|database|proxy|build|storybook) server\b|\bwhen\b/i.test(line))) continue;
     if (!elsewhere && (known || !HOSTED_JOB.test(line))) return `no manifest, lockfile or config names ${name}`;
     if (!elsewhere) continue;
     const other = elsewhere.find((t) => !forms.includes(t) && inCorpus(corpus.split('\u0000')[elsewhere === JOB_GROUPS[0] ? 1 : 0] || '', t));
@@ -336,6 +338,8 @@ const NO_JOB = [
 ];
 function deniedJob(line, corpus) {
   if (!corpus || HYPOTHETICAL.test(line)) return null;
+  // "No static typing in the scripts/ folder, only in src": a claim about one folder, not the project.
+  if (/\b(?:in|under|for) (?:the )?[\w.-]+\/|\bfolder\b|\bonly in\b/i.test(line)) return null;
   const pkgs = corpus.split('\u0000')[0];
   for (const [said, tools] of NO_JOB) {
     const have = said.test(line) && tools.find((t) => inCorpus(pkgs, t));

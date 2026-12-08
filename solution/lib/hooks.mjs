@@ -189,12 +189,6 @@ export function sessionStart(input, root) {
     for (const r of tasks) (usage[r.id] ||= { shown: 0, blocked: 0 }).listed = listState.sessions ?? 0;
     saveState(root, listState);
   }
-  // The rules left off the list have no title to fall back on: one keyword (or its usual other word) brings them up.
-  if (input.session_id) {
-    const session = loadSession(input.session_id, root);
-    session.offList = allTasks.filter((r) => !tasks.includes(r)).map((r) => r.id);
-    saveSession(input.session_id, session, root);
-  }
   if (tasks.length) lines.push(`\nTask rules kept for this project, by title (each comes up in full when its task is asked for; if a task is one of these in other words, follow it; \`${NSIT} list <id>\` prints that one rule in full): ${tasks.map((r) => `${r.id} "${String(r.text).slice(0, 100)}"`).join('; ')}${allTasks.length > tasks.length ? `; and ${allTasks.length - tasks.length} more (${NSIT} list)` : ''}`);
   // Compaction drops what the hooks brought up earlier in this session: say it again.
   if (input.source === 'compact') {
@@ -436,7 +430,6 @@ export function userPrompt(input, root) {
     // keywords Claude gave when it kept the rule: no guessing from the rule's text, which over-matches.
     strongHit(r, promptWords, lower) || phraseHit(r, lower) || exampleHit(r, promptWords) ||
     (!r.scope.keywords.some((k) => keywordHit(k, promptWords)) && strongHit(withSynonyms(r), promptWords, lower)) ||
-    ((session.offList || []).includes(r.id) && withSynonyms(r).scope.keywords.some((k) => keywordHit(k, promptWords)) && !weakHit(withSynonyms(r), promptWords, lower)) ||
     pathHit(r, promptWords, lower) ||
     // A lesson about a command, when the task names what it runs ("start the app" for `npm start`, "publish" for `make publish`).
     (r.kind === 'lesson' && r.scope.commands.some((c) => { const n = String(scriptName(c) || '').toLowerCase(); return n.length >= 4 && !RUNNERS.has(n) && (promptWords.has(n) || promptWords.has(`${n}s`)); })) ||

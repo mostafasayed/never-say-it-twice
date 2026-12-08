@@ -1000,6 +1000,8 @@ export function bashWriteTargets(command, { read = () => '' } = {}) {
     const add = (...ts) => out.push(...ts.filter(Boolean).map((t) => from(u, followLink(links, t))));
     if (rsyncDryRun(prog, flags)) continue;
     if (WRITES_ALL.test(prog)) add(...args);
+    // `ln -sf ../app.ts src/generated/a.ts` writes the link itself: judged as written, not followed to its source.
+    else if (prog === 'ln' && args.length > 1) out.push(from(u, args.at(-1)));
     else if (WRITES_LAST.test(prog) && args.length > 1) add(args[args.length - 1]);
     // The first argument is the script (`sed -i 's/a/b/' f`, `perl -pi -e '…' f`), the rest are files.
     else if ((prog === 'sed' || prog === 'perl') && [...flags].some((f) => f.startsWith('-i') || f === '--in-place' || (prog === 'perl' && /^-[a-z]*i/.test(f)))) add(...args.slice(1));

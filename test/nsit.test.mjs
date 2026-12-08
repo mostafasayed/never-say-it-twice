@@ -2687,3 +2687,11 @@ test('round 21: folders in parentheses or leading, "belong in", bun against yarn
   for (const n of [2, 3, 4]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
   for (const n of [5, 6]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right`);
 });
+
+test('final round: making a link inside a banned folder is a write there', () => {
+  const g = project({ 'src/generated/a.ts': 'x', 'app.ts': 'x' });
+  add(g, { text: "Don't edit generated code", why: 'regenerated', enforce: { paths: ['src/generated/'] } });
+  const bash = (c) => decision(g.hook('pre-tool', { session_id: 'ln', tool_name: 'Bash', tool_input: { command: c } }));
+  assert.equal(bash('ln -sf ../app.ts src/generated/a.ts'), 'deny');
+  assert.ok(!bash('ln -s src/generated/a.ts docs/a.ts'), 'a link elsewhere that points into the folder only reads it');
+});

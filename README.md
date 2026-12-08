@@ -116,7 +116,7 @@ eval/live.mjs                 live evaluation in real Claude Code sessions (not 
 
 ```bash
 ./try-plugin ~/some-project      # Claude in that project with only this plugin
-node --test test/*.test.mjs      # 196 tests: each job, each extension, secrets, robustness, and every review finding
+node --test test/*.test.mjs      # 197 tests: each job, each extension, secrets, robustness, and every review finding
 ```
 
 The tests build throwaway git projects and drive the hooks the way Claude Code does. During the build I also ran real headless sessions on a small demo shop, loaded like `try-plugin`. They covered:

@@ -1,5 +1,7 @@
 # never-say-it-twice
 
+▶ **[Demo video (2:26)](https://youtu.be/mhKY0J2mG4A)**: a real run on a small project with only this plugin loaded. A rule is taught once, recalled in a new session, enforced by a hook, and ended when its branch is merged.
+
 A Claude Code plugin that gives Claude a project memory. It keeps what was agreed and learned while you work, with **who said it, when, why and where it applies**. It ends rules when their condition is met, notices when an instruction has gone stale because the code moved, brings a rule up only where it belongs, and **blocks** a rule that keeps getting broken instead of reminding Claude again.
 
 Plain Node.js, no dependencies. **The hooks make no network calls and no model calls**: the thinking is done by the Claude session you are already in, and the plugin's code is bookkeeping and checks. The one exception is `nsit replay`, which you run by hand: it starts the `claude` CLI twice on your own account (see Extensions). Nothing runs it automatically.

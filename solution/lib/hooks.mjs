@@ -126,7 +126,7 @@ ${NSIT} add <<'EOF'
 {"text":"Use pnpm, not npm","why":"the repo has pnpm-lock.yaml and npm install breaks it","source":"the person, while fixing the CI build"}
 EOF
 Optional fields:
-- "scope": leave out for the whole project. {"paths":["src/legacy/**"]} for a folder or files; {"commands":["prisma migrate"]} for one command; {"keywords":["release","releasing","ship","cut a version","tag","publish"]} for a kind of task: 4–8 words or short phrases covering the ways people ask for that task, verb phrases too ("go live", "push live", "add an index", "change the orders table"), since the rule comes up only when one of them is said. Keep a rule where it belongs, and no wider than what the person named: "leave the billing schema alone" is the schema file (look it up: packages/billing/schema.sql), not all of packages/billing/**.
+- "scope": leave out for the whole project. {"paths":["src/legacy/**"]} for a folder or files; {"commands":["prisma migrate"]} for one command; {"keywords":["release","releasing","ship","cut a version","tag","publish"]} for a kind of task: 4–8 words or short phrases covering the ways people ask for that task, verb phrases too ("go live", "push live", "add an index", "change the orders table"), since the rule comes up only when one of them is said. With keywords, add "examples" in scope too: 3–5 whole requests the rule should come up for, worded the way a person would ask without the keywords ("return 50 results at a time from /users", "the list should load more as you scroll"); a request that shares two words with one of them brings the rule up too. Keep a rule where it belongs, and no wider than what the person named: "leave the billing schema alone" is the schema file (look it up: packages/billing/schema.sql), not all of packages/billing/**.
 - "until": when it ends by itself: "branch-merged:<branch>" (check git branch -a for the real name), "tag:<tag>", "version:<x.y.z>", "date:<YYYY-MM-DD>", "file-exists:<path>", "file-missing:<path>", "pr-merged:<number>"; anything else as said ("when Sara is back"): retire it when the person says so.
 - "enforce": {"commands":["npm install"]} or {"paths":["src/generated/"]} for a never/don't rule that must be blocked, not just remembered. A command matches with any arguments after it; end it with $ for exactly that command ("flutter test$" blocks the bare run, not "flutter test test/x"); "unless":["pnpm e2e --grep"] lists forms that stay allowed. "enforce": true blocks what "scope" names.
 - "kind": "lesson" for something learned from a failure. "why" then says what went wrong, in your own words: never paste raw error output (it can hold keys or tokens).
@@ -281,7 +281,8 @@ const LEAD_IN = new Set(['please', 'pls', 'lets', "let's", 'let', 'us', 'now', '
 const MAKES = /^(add|adds|adding|create|build|implement|write|introduce|expose|new|make|wire|support|accept|design|save|store|allow|enable)$/;
 // A keyword as the verb on a thing of the build itself ("copy the fixtures folder", "upload the coverage report"):
 // not the product task the rule is about.
-const BUILD_THING = /^(folders?|files?|dirs?|director(y|ies)|outputs?|reports?|artifacts?|logs?|types?|ids?|values?|paths?|results?|fixtures?|snapshots?|coverage|binar(y|ies)|bundles?|prs?|commits?|branch(es)?|tags?)$/;
+const BUILD_THING = /^(folders?|files?|dirs?|director(y|ies)|outputs?|artifacts?|trees?|todos?|todo\.md|refactors?|tests?|readme|logs?|types?|ids?|values?|paths?|results?|fixtures?|snapshots?|coverage|binar(y|ies)|bundles?|prs?|commits?|branch(es)?|tags?)$/;
+const BUILD_WORDS = new Set(['build', 'builds', 'cpu', 'gpu', 'layer', 'docker', 'ci', 'browser', 'disk', 'git', 'npm', 'pnpm', 'yarn', 'emoji', 'lint', 'webpack', 'vite', 'compiler', 'kernel', 'shell', 'terminal', 'cli']);
 function describesOther(hits, lower, ruleWords) {
   const words = lower.split(/[^a-z0-9_'-]+/).filter(Boolean);
   const isHit = (w) => hits.some((k) => keywordHit(k, new Set([w])));
@@ -292,6 +293,8 @@ function describesOther(hits, lower, ruleWords) {
     if (i === leadAt) {
       // The verb: weak only when what it acts on is a thing of the build ("route the build output to dist/").
       const object = words.slice(i + 1).find((x, j, rest) => !NOT_A_NOUN.has(x) && (NOT_A_NOUN.has(rest[j + 1] || 'to') || !rest[j + 1]));
+      // "log in as the admin", "focus on the failing test": the keyword as part of a phrasal verb.
+      if (/^(in|out|on|up|into|onto)$/.test(words[i + 1] || '')) return true;
       return Boolean(object && BUILD_THING.test(object) && !ruleWords.has(object));
     }
     if (i === 0) return false;
@@ -302,7 +305,19 @@ function describesOther(hits, lower, ruleWords) {
     const partOf = /^(in|of)$/.test(after || '') && BUILD_THING.test(words.slice(i + 2).find((x) => !NOT_A_NOUN.has(x)) || '');
     // "the button label" for a rule about labels: the keyword is a UI word itself, so the word before only narrows it.
     const uiRule = hits.some((k) => CODE_SENSE.test(k));
-    return partOf || (noun(after) && !/^(it|them)$/.test(after)) || (!makes && !uiRule && noun(before) && !/^[a-z0-9]+-[a-z0-9]/.test(before));
+    // Only a build word before it makes it another thing ("the build cache", "docker layer caching", "a --verbose flag"):
+    // "the due date", "a health endpoint", "the button label" are still the rule's thing.
+    const buildWord = (x) => x && (/^-/.test(x) || BUILD_THING.test(x) || BUILD_WORDS.has(x)) && !ruleWords.has(x);
+    return partOf || (noun(after) && !/^(it|them)$/.test(after)) || (!makes && !uiRule && buildWord(before));
+  });
+}
+// A rule's example requests ("return 50 results at a time from /users"): a prompt sharing two of an example's own
+// words with it brings the rule up. Not the words every request has.
+const COMMON_WORDS = new Set([...FILLER, 'page', 'pages', 'user', 'users', 'file', 'files', 'code', 'test', 'tests', 'change', 'update', 'data', 'work', 'works', 'need', 'want', 'time', 'thing', 'things', 'something', 'some', 'more', 'less', 'like', 'just', 'also', 'still', 'what', 'which', 'where', 'here', 'there', 'make', 'made', 'does', 'doing', 'done', 'into', 'over', 'than', 'then', 'them', 'it', 'its', 'were', 'been', 'being', 'have', 'has', 'had', 'add', 'adds', 'added', 'new', 'fix', 'fixed', 'right', 'wrong', 'good', 'better', 'every', 'each']);
+function exampleHit(rule, promptWords) {
+  return (rule.scope.examples || []).some((ex) => {
+    const own = [...new Set(String(ex).toLowerCase().split(/[^a-z0-9_]+/).filter((w) => w.length >= 4 && !COMMON_WORDS.has(w)))];
+    return own.filter((w) => keywordHit(w, promptWords)).length >= Math.min(2, own.length);
   });
 }
 const withSynonyms = (r) => ({ ...r, scope: { ...r.scope, keywords: [...new Set([...r.scope.keywords, ...r.scope.keywords.flatMap(sameThing)])] } });
@@ -379,6 +394,7 @@ export function userPrompt(input, root) {
     // One of the rule's keywords, in any form ("releasing" for `release`). The words for a task ("ship", "cut v2") are the
     // keywords Claude gave when it kept the rule: no guessing from the rule's text, which over-matches.
     (r.scope.keywords.some((k) => keywordHit(k, promptWords)) && !weakHit(r, promptWords, lower)) || phraseHit(r, lower) ||
+    exampleHit(r, promptWords) ||
     (!r.scope.keywords.some((k) => keywordHit(k, promptWords)) && withSynonyms(r).scope.keywords.some((k) => keywordHit(k, promptWords)) && !weakHit(withSynonyms(r), promptWords, lower)) ||
     pathHit(r, promptWords, lower) ||
     // A lesson about a command, when the task names what it runs ("start the app" for `npm start`, "publish" for `make publish`).
@@ -540,7 +556,7 @@ function bannedWhole(rule, command) {
 // A bare `help` word only for tools where it is informational (`make version` is a project target).
 // `-v`/`-h` only for tools where they print the version or help (`pytest -v` runs the suite).
 // Asking about a tool or what it installed is not using it: `npm --version`, `pip list`, `npm ls react`.
-const ASKS_ABOUT = /^\S+\s+(--version|--help)\s*$|^\S+(\s+[\w:-]+)?\s+(--help|-h)\s*$|^(npm|pnpm|yarn|bun|node|deno|git|docker)\s+(-v|-h|help)\s*$|^(pip|npm|pnpm|yarn|bun|poetry|gem|composer)\s+(list|ls|show|freeze|info|view|outdated|why|explain|help)\b/;
+const ASKS_ABOUT = /^\S+\s+(--version|--help)\s*$|\s--dry-run(\s|$)|^\S+(\s+[\w:-]+)?\s+(--help|-h)\s*$|^(npm|pnpm|yarn|bun|node|deno|git|docker)\s+(-v|-h|help)\s*$|^(pip|npm|pnpm|yarn|bun|poetry|gem|composer)\s+(list|ls|show|freeze|info|view|outdated|why|explain|help)\b/;
 
 // The package a learned lesson is about: its folder, or '' for the project root (not every package under it).
 const lessonDir = (r) => (r.scope.paths[0] || '').replace(/\/\*\*$/, '');
@@ -1146,7 +1162,7 @@ export function postToolFailure(input, root, { throughFilter = false } = {}) {
   const dir = packageDir(root, input.cwd, command);
   if (dir === null) return null;
   const session = loadSession(input.session_id, root);
-  session.failures = [...(session.failures || []).slice(-4), { main, kind, dir }]; // the name only: never the arguments
+  session.failures = [...(session.failures || []).slice(-4), { main, kind, dir, sig: lineHash(command) }]; // the name only: never the arguments (sig is a hash)
   saveSession(input.session_id, session, root);
   const state = loadState(root);
   const f = (state.failures[failureKey(root, main, kind, dir)] ||= { command: main, kind, ...(dir && { dir }), sessions: [] });
@@ -1209,7 +1225,11 @@ export function postTool(input, root) {
     const here = packageDir(root, input.cwd, command);
     // A fix is a real command from the same tool or script family, in the same package, not `cat build.log`.
     // The latest failure it may fix, not an older one.
-    const related = main && !READ_ONLY.test(main) &&
+    // `pnpm --filter web build` after `pnpm build` had no script, `docker build -f docker/Dockerfile .` after no Dockerfile:
+    // the same command pointed at the right package or file.
+    const SELECTS = /\s(-f|--file|--filter|-F|-w|--workspace|-C|--dir|--project|-p|--manifest-path|--prefix)(\s|=)/;
+    const pointed = main && SELECTS.test(command) && [...failures].reverse().find((f) => !f.soft && f.main === main && f.sig && f.sig !== lineHash(command));
+    const related = pointed || main && !READ_ONLY.test(main) &&
       [...failures].reverse().find((f) => !f.soft && f.main && (f.main !== main || (f.kind === 'command not found' && typed !== f.main)) && (f.dir || '') === here &&
         (mayFix(f.main, main) || viaRunner(f.main, command) || (f.kind === 'command not found' && (viaWrapper(f.main, command) || scriptRuns(root, f, main) || (typed !== f.main && doesSameJob(f.main, typed))))));
     if (related) {
@@ -1217,7 +1237,7 @@ export function postTool(input, root) {
       const f = state.failures[failureKey(root, related.main, related.kind, related.dir)];
       const dir = related.dir || '';
       const worked = related.kind === 'command not found' && typed !== main ? typed : main;
-      if (confirmedFix(root, related, worked, command)) {
+      if (!pointed && confirmedFix(root, related, worked, command)) {
         // The wrapper as it was typed (`./mvnw test`), not its bare name.
         const fix = viaRunner(related.main, command) || (viaWrapper(related.main, command) && String(command).trim().split(/\s+/).slice(0, related.main.split(/\s+/).length).join(' ')) || worked;
         const lesson = keepLesson(root, state, {
@@ -1242,8 +1262,8 @@ export function postTool(input, root) {
         saveSession(input.session_id, session, root);
         const scope = JSON.stringify({ commands: [related.main], ...(dir && { paths: [`${dir}/**`] }) });
         // `mix do ecto.create, test`: the name alone ("mix do") says nothing, so the line as run.
-        const shown = main.split(' ').length < 3 && /^\S+ do$/.test(main) ? String(command).trim().split('\n')[0].slice(0, 120) : main;
-        parts.push(`never-say-it-twice: \`${shown}\` worked after \`${related.main}\` failed (${related.kind}). If it did the job \`${related.main}\` was meant for (not a different step such as a build, an install or a look around), record the lesson now, so the next session runs it first:\n${NSIT} add <<'EOF'\n{"kind":"lesson","text":"Run \`${main}\`, not \`${related.main}\`${dir ? ` (in ${dir})` : ''}","why":"<what went wrong, in your own words; never the raw error>","fix":"${shown}","scope":${scope}}\nEOF\nAdd "replaces_line" if a CLAUDE.md line said to run \`${related.main}\`. If it was a different step, ignore this.`);
+        const shown = pointed || (main.split(' ').length < 3 && /^\S+ do$/.test(main)) ? String(command).trim().split('\n')[0].slice(0, 120) : main;
+        parts.push(`never-say-it-twice: \`${shown}\` worked after \`${related.main}\` failed (${related.kind}). If it did the job \`${related.main}\` was meant for (not a different step such as a build, an install or a look around), record the lesson now, so the next session runs it first:\n${NSIT} add <<'EOF'\n{"kind":"lesson","text":"Run \`${shown}\`, not \`${related.main}\`${dir ? ` (in ${dir})` : ''}","why":"<what went wrong, in your own words; never the raw error>","fix":"${shown}","scope":${scope}}\nEOF\nAdd "replaces_line" if a CLAUDE.md line said to run \`${related.main}\`. If it was a different step, ignore this.`);
       }
     }
   }
@@ -1253,9 +1273,11 @@ export function postTool(input, root) {
   const last = failures.at(-1);
   if (last?.soft && provenWorked && !input.tool_input?.run_in_background) {
     const main = mainCommand(command, root);
-    const narrower = /\.(test|spec)\.\w+|_test\.\w+|\btest_\w+\.py|::|\s-(t|k|run|grep|-grep|-filter|-testNamePattern)\b|\s(--help|-h|--version|-V|help)(\s|$)/.test(command) ||
+    const narrower = /\.(test|spec)\.\w+|_test\.\w+|\btest_\w+\.py|::|\s-(t|k|run|grep|-grep|-testNamePattern)\b|\s(--help|-h|--version|-V|help)(\s|$)/.test(command) ||
       (last.paths?.length > 0 && pathArgs(command).some((p) => !last.paths.includes(p)));
-    if (main && firstWord(main) === firstWord(last.main) && lineHash(command) !== last.sig && (packageDir(root, input.cwd, command) || '') === last.dir && !narrower) {
+    // Only the project's own build and test tools: `git push -u`, `curl --retry` working says nothing about the project.
+    const notTheProject = /^(git|gh|curl|wget|ssh|scp|rsync|ls|cat|cd|echo|kill|open|brew|apt|apt-get|sudo)$/.test(firstWord(main || ''));
+    if (main && !notTheProject && firstWord(main) === firstWord(last.main) && lineHash(command) !== last.sig && (packageDir(root, input.cwd, command) || '') === last.dir && !narrower) {
       session.failures = failures.slice(0, -1);
       saveSession(input.session_id, session, root);
       const ran = String(command).trim().split('\n')[0].slice(0, 120);

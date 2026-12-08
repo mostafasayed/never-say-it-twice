@@ -2508,3 +2508,35 @@ test('round 12: the thing being made, synonyms, Flutter and Terraform, read-only
   r.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'flutter test' }, error: 'pub get failed: could not resolve host' });
   assert.match(ctx(r.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'flutter test --no-pub' } })), /worked after `flutter test` failed/);
 });
+
+test('round 13: example requests, phrasal verbs, Gradle catalogs and workspaces, pointed reruns, dry runs', () => {
+  const q = project({ 'src/api/users.ts': 'x' });
+  add(q, { text: 'Lists use cursor pagination', why: 'offset scans', scope: { keywords: ['pagination', 'paginate', 'cursor'], examples: ['return 50 results at a time from /users', 'the orders page should load more as you scroll'] } });
+  add(q, { text: 'Never put personal data in logs', why: 'GDPR', scope: { keywords: ['log', 'logging', 'logger'] } });
+  const ids = (t) => ctx(q.hook('user-prompt', { prompt: t, session_id: `s-${Math.random()}` })).match(/`r\d+`/g) || [];
+  assert.deepEqual(ids('return 20 results per request from /comments'), ['`r1`'], 'shares two words with an example');
+  assert.deepEqual(ids('log in as the seeded admin and check the page'), [], 'a phrasal verb');
+
+  const a = project({
+    'CLAUDE.md': '# P\n- Dependency injection is Koin.\n- minSdk is 21.\n- In the event we add a wear module, it lives in `wear/`.\n- Install with `yarn install`.\n- Server state is fetched with TanStack Query.\n- Components are styled with Tailwind.\n',
+    'gradle/libs.versions.toml': '[libraries]\nhilt = { module = "com.google.dagger:hilt-android" }\n', 'app/build.gradle.kts': 'android {\n  defaultConfig { minSdk = 26 }\n}\n',
+    'package.json': '{"packageManager":"pnpm@9.1.0"}', 'apps/web/package.json': '{"dependencies":{"@tanstack/react-query":"5","tailwindcss":"3"}}',
+  });
+  const out = a.run(['check']);
+  for (const n of [2, 3, 5]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
+  for (const n of [4, 6, 7]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right`);
+
+  const r = project({ 'package.json': '{}', 'pnpm-workspace.yaml': 'packages: []\n' });
+  const sid = `pointed-${Date.now()}`;
+  r.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'pnpm build' }, error: 'ERR_PNPM_NO_SCRIPT Missing script: build' });
+  assert.match(ctx(r.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'pnpm --filter web build' } })), /`pnpm --filter web build` worked after `pnpm build`/);
+  r.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'git push' }, error: 'fatal: The current branch has no upstream branch.' });
+  assert.doesNotMatch(ctx(r.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'git push -u origin feat' } })) || '', /worked after/, 'not a project tool');
+
+  const g = project({ 'src/generated/a.ts': 'x', 'package.json': '{}', 'pnpm-lock.yaml': '' });
+  add(g, { text: "Don't edit generated code", why: 'regenerated', enforce: { paths: ['src/generated/'] } });
+  add(g, { text: 'Never use npm install; use pnpm', why: 'lockfile', enforce: { commands: ['npm install'] } });
+  const bash = (c) => decision(g.hook('pre-tool', { session_id: `g-${Math.random()}`, tool_name: 'Bash', tool_input: { command: c } }));
+  assert.equal(bash('git diff HEAD~1 -- src/generated | git apply -R'), 'deny');
+  assert.equal(bash('npm install --dry-run'), undefined, 'a dry run changes nothing');
+});

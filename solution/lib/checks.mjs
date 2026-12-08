@@ -197,7 +197,11 @@ const PM_BUILTINS = new Set(['install', 'i', 'add', 'remove', 'rm', 'uninstall',
 
 function packageManager(root) {
   const found = Object.entries(LOCKFILES).filter(([f]) => fs.existsSync(path.join(root, f))).map(([, pm]) => pm);
-  return new Set(found).size === 1 ? found[0] : null;
+  if (new Set(found).size === 1) return found[0];
+  if (found.length) return null;
+  // No lockfile yet: package.json's "packageManager" ("pnpm@9.1.0"), or a pnpm workspace file.
+  try { const pm = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).packageManager?.match(/^(npm|pnpm|yarn|bun)@/)?.[1]; if (pm) return pm; } catch { /* no package.json */ }
+  return fs.existsSync(path.join(root, 'pnpm-workspace.yaml')) ? 'pnpm' : null;
 }
 
 function nearestPackageScripts(root, dir) {
@@ -235,7 +239,7 @@ const COMPOSER_BUILTINS = new Set(['install', 'update', 'require', 'remove', 'du
 const CORPUS_FILES = ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'Gemfile', 'Gemfile.lock', 'composer.json', 'composer.lock',
   'mix.exs', 'mix.lock', 'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'pyproject.toml', 'poetry.lock', 'uv.lock', 'Pipfile', 'Pipfile.lock', 'requirements.txt',
   'requirements-dev.txt', 'setup.py', 'setup.cfg', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'pubspec.yaml', 'Dockerfile', 'docker-compose.yml', 'docker-compose.yaml',
-  'compose.yml', 'compose.yaml', '.tool-versions', '.pre-commit-config.yaml', 'Taskfile.yml', 'justfile', 'Makefile'];
+  'compose.yml', 'compose.yaml', 'libs.versions.toml', '.tool-versions', '.pre-commit-config.yaml', 'Taskfile.yml', 'justfile', 'Makefile'];
 function projectCorpus(root, files = []) {
   const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
   // Manifests in subfolders too: Maven and Gradle modules, .NET projects (`src/Api/Api.csproj`).
@@ -245,12 +249,19 @@ function projectCorpus(root, files = []) {
   if (!manifests.trim()) return null;
   return [manifests, ...files.filter((f) => f.startsWith('.github/workflows/')).map(read), files.join('\n')].join('\n').toLowerCase();
 }
+// "Tailwind" for `tailwindcss`, "Turborepo" for `turbo`: a product name and its package name share their start.
+const corpusTokens = new Map();
+function nearInCorpus(corpus, name) {
+  if (inCorpus(corpus, name) || new RegExp(`(^|[^a-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[a-z0-9]`).test(corpus)) return true;
+  if (!corpusTokens.has(corpus)) corpusTokens.set(corpus, new Set(corpus.split(/[^a-z0-9]+/).filter((t) => t.length >= 4)));
+  return [...corpusTokens.get(corpus)].some((t) => name.startsWith(t) && name.length - t.length <= 5);
+}
 const inCorpus = (corpus, name) => new RegExp(`(^|[^a-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(corpus);
 // Lines about a part of the code a library usually does. Deploys, hosting and monitoring are often not in a manifest.
-const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access|navigation|storage|state management)\b/i;
+const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access|navigation|storage|state management|dependency injection|injection|network|images?|persistence|monorepo|task runner|styl\w*)\b/i;
 const NOT_A_TOOL = new Set(['the', 'a', 'an', 'our', 'your', 'their', 'its', 'this', 'that', 'these', 'those', 'it', 'them', 'each', 'every', 'all', 'any', 'some', 'care', 'caution', 'hand', 'in', 'on', 'at', 'to', 'for', 'of', 'and', 'or', 'not', 'no', 'one', 'two', 'real', 'plain', 'strict', 'default', 'named', 'proper', 'short', 'clear', 'full', 'tabs', 'spaces', 'us', 'we', 'you', 'single', 'double', 'quotes', 'only', 'just', 'mocks', 'fakes', 'stubs', 'fixtures', 'factories', 'tests', 'unit', 'integration', 'snapshot', 'snapshots', 'docker', 'php', 'go', 'golang', 'ruby', 'rails', 'node', 'nodejs', 'python', 'rust', 'elixir', 'erlang', 'java', 'kotlin', 'swift', 'kubernetes', 'k8s', 'github', 'gitlab', 'actions', 'ci', 'sql', 'json', 'yaml', 'toml', 'html', 'css', 'js', 'ts', 'typescript', 'javascript', 'api', 'apis', 'http', 'https', 'rest', 'linux', 'macos', 'windows', 'bash', 'sh', 'make', 'utc', 'iso', 'aws', 'gcp', 'azure', 'local', 'main', 'master', 'production', 'staging', 'dev', 'hooks', 'env', 'environment', 'variables', 'config', 'cron', 'git', 'name', 'names', 'code', 'files', 'file', 'folder', 'scripts', 'script', 'commands', 'command', 'helpers', 'helper', 'shared', 'common', 'custom', 'our own', 'own', 'existing', 'standard', 'stdlib', 'builtin', 'built-in', 'native', 'raw', 'pure', 'vanilla', 'whatever', 'several', 'many', 'both', 'either', 'neither', 'more', 'less', 'other', 'others', 'same', 'new', 'old', 'legacy', 'latest', 'stable', 'beta', 'alpha']);
 // "Tests are written with PHPUnit", "Logging uses logrus", "JS is bundled by webpacker", "Jobs run on Resque": the tool it names.
-const TOOL_CLAIM = /\b(?:uses?|using|used|with|via|through|by|from|runs? on|is|are)\s+((?:[A-Z][\w.+-]*|[a-z][\w.+/-]*)(?:\s+[A-Z][\w.+-]*)?)/g;
+const TOOL_CLAIM = /\b(?:uses?|using|used|with|via|through|by|from|runs? on|lives? in|is|are)\s+((?:[A-Z][\w.+-]*|[a-z][\w.+/-]*)(?:\s+[A-Z][\w.+-]*)?)/g;
 function toolClaim(line, corpus) {
   if (!corpus || !TOOL_JOB.test(line) || FORBIDS.test(line) || HYPOTHETICAL.test(line)) return null;
   // "HTTP calls go through the `http` package": the package named in backticks.
@@ -261,10 +272,12 @@ function toolClaim(line, corpus) {
     const name = m[1].replace(/[.,;:]+$/, '');
     const low = name.toLowerCase();
     const first = low.split(/\s+/)[0];
-    if (NOT_A_TOOL.has(low) || NOT_A_TOOL.has(first) || low.length < 3 || /^\d|ed$|ing$|ly$/.test(first) || (/^(is|are)$/.test(m[0].split(/\s/)[0]) && !/^[A-Z]/.test(name))) continue;
+    if (NOT_A_TOOL.has(low) || NOT_A_TOOL.has(first) || (low.length < 3 && !/^[A-Z][a-z]$/.test(name)) || /^\d|ed$|ing$|ly$/.test(first) || (/^(is|are)$/.test(m[0].split(/\s/)[0]) && !/^[A-Z]/.test(name))) continue;
     // "Laravel Mix": laravel-mix, laravel_mix or laravelmix. "golangci-lint": golangci too.
+    // "TanStack Query": a package in the `@tanstack/` scope.
+    if (low.includes(' ') && corpus.includes(`@${first}/`)) continue;
     const forms = low.includes(' ') ? [low.replace(/\s+/g, '-'), low.replace(/\s+/g, '_'), low.replace(/\s+/g, '')] : [low, low.replace(/-(lint|cli|js)$/, ''), low.replace(/\.js$/, '')];
-    if (!forms.some((f) => inCorpus(corpus, f))) return `no manifest, lockfile or config names ${name}`;
+    if (!forms.some((f) => (f.length >= 4 && !low.includes(' ') ? nearInCorpus(corpus, f) : inCorpus(corpus, f)))) return `no manifest, lockfile or config names ${name}`;
   }
   return null;
 }
@@ -358,6 +371,7 @@ export function lineStale(root, line, ctx) {
   const majors = [
     ['Java', /\bjava\s*(\d{1,2})(?!\d|\.\d)/i, () => (projectFiles(/(^|\/)(pom\.xml|build\.gradle(\.kts)?)$/) + read('pom.xml') + read('build.gradle') + read('build.gradle.kts')).match(/<(?:java\.version|maven\.compiler\.(?:release|source|target))>(\d+)|JavaLanguageVersion\.of\((\d+)\)|JavaVersion\.VERSION_(\d+)|sourceCompatibility\s*=\s*['"]?(\d+)/)?.slice(1).find(Boolean)],
     ['.NET', /\.net\s*(?:core\s*)?(\d{1,2})(?:\.\d+)?\b/i, () => projectFiles(/\.(cs|fs|vb)proj$|(^|\/)Directory\.Build\.props$/).match(/<TargetFrameworks?>net(\d+)\./)?.[1] || read('global.json').match(/"version"\s*:\s*"(\d+)\./)?.[1]],
+    ['minSdk', /\bminSdk(?:Version)?\b\D{0,10}(\d+)/i, () => projectFiles(/build\.gradle(\.kts)?$/).match(/minSdk(?:Version)?\s*=?\s*(\d+)/)?.[1]],
     ['Terraform', /\bterraform\s*(\d\.\d+)(?!\.?\d)/i, () => read('.terraform-version').trim().match(/^(\d\.\d+)/)?.[1] || projectFiles(/\.tf$/).match(/required_version\s*=\s*"[^"\d]*(\d\.\d+)/)?.[1]],
     ['PHP', /\bphp\s*(\d\.\d+)(?!\.?\d)/i, () => { try { return JSON.parse(read('composer.json') || '{}').require?.php?.match(/(\d\.\d+)/)?.[1]; } catch { return undefined; } }],
   ];
@@ -577,7 +591,7 @@ function sharedFolder(paths) {
 
 const ROOT_FILES = new Set(['CLAUDE.md', 'AGENTS.md', '.claude/CLAUDE.md']);
 // "If we ever add `src/workers/`…": a line about what might come, not what is there.
-const HYPOTHETICAL = /\b(if|when|once|in case|should)\s+(we|you|someone)\s+(ever|later|eventually|one day)\b|\bif\s+(we|you)\s+ever\b|\b(should|could|might)\s+(we|you)\b|\bsomeday\b|\b(were|had) (we|you) to\b|\bif (we|you) (were|had) to\b|\b(provided|assuming|supposing)( that)? (we|you|a|an|the)\b/i;
+const HYPOTHETICAL = /\b(if|when|once|in case|should)\s+(we|you|someone)\s+(ever|later|eventually|one day)\b|\bif\s+(we|you)\s+ever\b|\b(should|could|might)\s+(we|you)\b|\bsomeday\b|\b(were|had) (we|you) to\b|\bif (we|you) (were|had) to\b|\b(provided|assuming|supposing)( that)? (we|you|a|an|the)\b|\b(in the event|if|when|once|in case|unless)( that)? (we|you) (add|introduce|create|need|move|switch|adopt|get|go|ever)\b/i;
 const SAYS_GONE = /\b(removed|deleted|no longer|dropped|gone|deprecated|retired|formerly|previously|used to)\b/i;
 const MAX_INSTRUCTION_LINES = 200; // Claude Code's memory docs suggest staying under about 200 lines
 
@@ -888,11 +902,11 @@ export function bashWriteTargets(command, { read = () => '' } = {}) {
     // `git apply x.patch`, `git am < x.patch`, `cat x.patch | git apply`: the files the patch changes. Not `--check`/`--stat`, which only read.
     else if (prog === 'git' && /^(apply|am)$/.test(args[0]) && ![...flags].some((f) => /^--(check|stat|numstat|summary)$/.test(f))) {
       for (const f of [...args.slice(1), ...(u.fedBy || []), ...u.redirs.filter((r) => r.op === '<').map((r) => r.target)]) add(...patchTargets(read(from(u, f))));
-      add(...patchTargets(u.heredoc));
+      add(...patchTargets(u.heredoc), ...(u.diffPaths || []));
     }
     else if (prog === 'patch' && !flags.has('--dry-run')) {
       const input = valueOf(u.words, ['-i', '--input']) || u.redirs.find((r) => r.op === '<')?.target;
-      add(...(input ? patchTargets(read(from(u, input))) : []), ...(args[0] && args[0] !== input ? [args[0]] : []), ...patchTargets(u.heredoc), ...(u.fedBy || []).flatMap((f) => patchTargets(read(from(u, f)))));
+      add(...(input ? patchTargets(read(from(u, input))) : []), ...(args[0] && args[0] !== input ? [args[0]] : []), ...patchTargets(u.heredoc), ...(u.fedBy || []).flatMap((f) => patchTargets(read(from(u, f)))), ...(u.diffPaths || []));
     }
     else if (prog === 'awk' && args[0] === 'inplace') add(...args.slice(2)); // gawk -i inplace '…' f
     // `find … -delete`: bashRecursiveTargets (only what it matches).

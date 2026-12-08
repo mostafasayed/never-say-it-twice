@@ -727,7 +727,8 @@ const list = (v) => (Array.isArray(v) ? v : v ? [v] : []).map(String).map((s) =>
 export const forbidden = (rule) => list(rule.check?.forbid);
 
 export function normalizeScope(scope = {}) {
-  return { paths: list(scope.paths), commands: list(scope.commands), keywords: list(scope.keywords) };
+  const examples = list(scope.examples).slice(0, 8);
+  return { paths: list(scope.paths), commands: list(scope.commands), keywords: list(scope.keywords), ...(examples.length && { examples }) };
 }
 
 export const isProjectWide = (rule) =>
@@ -1118,7 +1119,7 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
     // A lesson's working command (`npm run validate` for a failing `npm run verify`): kept in CLAUDE.md, so the next session runs it first.
     fix: input.kind === 'lesson' && input.fix ? clean(input.fix) : undefined,
     topic: clean(input.topic) || undefined,
-    scope: { paths: scope.paths.map(clean), commands: scope.commands.map(clean), keywords: scope.keywords.map(clean) },
+    scope: { paths: scope.paths.map(clean), commands: scope.commands.map(clean), keywords: scope.keywords.map(clean), ...(scope.examples && { examples: scope.examples.map(clean) }) },
     until: until ? { ...until, value: clean(until.value) } : undefined,
     enforce: enforceOf(input.enforce, scope, clean),
     check: checkOf(input.check, scope, clean),
@@ -1161,7 +1162,7 @@ export function addRule(root, store, input, { who, sessions = 0, dryRun = false 
   if (rule.until?.type === 'said' && /\d|\b(branch|merge[sd]?|pr|pull|release|tag|version|ships?|lands?|deploy\w*|week|month|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\b/i.test(rule.until.value)) {
     notes.push(`UNTIL NOT CHECKED: "${rule.until.value}" is kept as said, so nothing ends the rule by itself. If it is a date, a branch, a PR or a release, add it again with "replaces":"${rule.id}" and "until" as date:YYYY-MM-DD, branch-merged:<name> (git branch -a for the real name), pr-merged:<number>, tag:<tag> or version:<x.y.z>`);
   }
-  if (rule.scope.keywords.length && rule.scope.keywords.length < 3) notes.push(`KEYWORDS: the rule comes up only when the person says ${rule.scope.keywords.map((k) => `"${k}"`).join(' or ')}. Add the other ways people ask for this task (4–8 in all, verb phrases too: "ship", "cut a release", "go live", "push live", "promote to prod", "add an index", "change the X table"…) with "replaces":"${rule.id}"`);
+  if (rule.scope.keywords.length && rule.scope.keywords.length < 3) notes.push(`KEYWORDS: the rule comes up only when the person says ${rule.scope.keywords.map((k) => `"${k}"`).join(' or ')}. Add the other ways people ask for this task (4–8 in all, verb phrases too: "ship", "cut a release", "go live", "push live", "promote to prod", "add an index", "change the X table"…) and "examples" (3–5 requests it should come up for) with "replaces":"${rule.id}"`);
   if (!clean(input.why)) notes.push('NO WHY: no reason was recorded. If the person gave one (or it is plain from what they said), add the rule again with "why" and "replaces":"' + rule.id + '"; a rule without its reason is hard to judge later');
   if (rule.until?.type === 'said') notes.push(`ENDS BY HAND: git can't tell when "${rule.until.value}" happens; it is shown with the rule, and is retired when the person says it has`);
   if (rule.until?.pending) notes.push(`branch \`${rule.until.value}\` doesn't exist yet: the rule ends once it is created and then merged (check the name with git branch -a)`);

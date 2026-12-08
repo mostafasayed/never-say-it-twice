@@ -2614,3 +2614,20 @@ test('round 16: strict recall, tools kept outside the repo, dotfiles and bang me
   for (const c of ['git restore --staged src/generated/a.ts', 'git rm --cached src/generated/a.ts', 'git rm -r --cached src/generated']) assert.ok(!bash(c), c);
   assert.equal(bash('git restore src/generated/a.ts'), 'deny');
 });
+
+test('round 17: a missing tool is stale when another tool does its job, and extensionless manifests', () => {
+  const py = project({
+    'CLAUDE.md': '# P\n- CI is Buildkite.\n- The queue is SQS.\n- Linting is flake8.\n- Tests are unittest.\n- Tests use pytest.\n',
+    'pyproject.toml': '[project]\ndependencies = ["fastapi", "sqlalchemy", "httpx"]\n[project.optional-dependencies]\ndev = ["pytest", "ruff"]\n', 'app/main.py': 'x',
+  });
+  const out = py.run(['check']);
+  for (const n of [2, 3, 6]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right or about elsewhere`);
+  for (const n of [4, 5]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} names a tool another one replaced`);
+  const ml = project({
+    'CLAUDE.md': '# P\n- The web server is Opium.\n- Tests are written with OUnit.\n- The build tool is ocamlbuild.\n- Tests use alcotest.\n',
+    'dune-project': '(lang dune 3.0)\n(package (name svc) (depends dream lwt alcotest))\n', 'bin/main.ml': 'x',
+  });
+  const mlOut = ml.run(['check']);
+  for (const n of [2, 3, 4]) assert.match(mlOut, new RegExp(`CLAUDE\\.md:${n} `), `OCaml line ${n} is stale`);
+  assert.doesNotMatch(mlOut, /CLAUDE\.md:5 /);
+});

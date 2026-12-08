@@ -239,7 +239,7 @@ const COMPOSER_BUILTINS = new Set(['install', 'update', 'require', 'remove', 'du
 const CORPUS_FILES = ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'Gemfile', 'Gemfile.lock', 'composer.json', 'composer.lock',
   'mix.exs', 'mix.lock', 'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'pyproject.toml', 'poetry.lock', 'uv.lock', 'Pipfile', 'Pipfile.lock', 'requirements.txt',
   'requirements-dev.txt', 'setup.py', 'setup.cfg', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'pubspec.yaml', 'Dockerfile', 'docker-compose.yml', 'docker-compose.yaml',
-  'compose.yml', 'compose.yaml', 'libs.versions.toml', '.tool-versions', '.pre-commit-config.yaml', 'Taskfile.yml', 'justfile', 'Makefile'];
+  'compose.yml', 'compose.yaml', 'libs.versions.toml', 'Package.swift', 'Package.resolved', 'Podfile', 'Podfile.lock', '.tool-versions', '.pre-commit-config.yaml', 'Taskfile.yml', 'justfile', 'Makefile'];
 function projectCorpus(root, files = []) {
   const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
   // Manifests in subfolders too: Maven and Gradle modules, .NET projects (`src/Api/Api.csproj`).
@@ -258,10 +258,10 @@ function nearInCorpus(corpus, name) {
 }
 const inCorpus = (corpus, name) => new RegExp(`(^|[^a-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(corpus);
 // Lines about a part of the code a library usually does. Deploys, hosting and monitoring are often not in a manifest.
-const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access|navigation|storage|state management|dependency injection|injection|network|images?|persistence|monorepo|task runner|styl\w*)\b/i;
+const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access|navigation|storage|state management|dependency injection|injection|network|images?|persistence|monorepo|task runner|styl\w*|local database)\b/i;
 const NOT_A_TOOL = new Set(['the', 'a', 'an', 'our', 'your', 'their', 'its', 'this', 'that', 'these', 'those', 'it', 'them', 'each', 'every', 'all', 'any', 'some', 'care', 'caution', 'hand', 'in', 'on', 'at', 'to', 'for', 'of', 'and', 'or', 'not', 'no', 'one', 'two', 'real', 'plain', 'strict', 'default', 'named', 'proper', 'short', 'clear', 'full', 'tabs', 'spaces', 'us', 'we', 'you', 'single', 'double', 'quotes', 'only', 'just', 'mocks', 'fakes', 'stubs', 'fixtures', 'factories', 'tests', 'unit', 'integration', 'snapshot', 'snapshots', 'docker', 'php', 'go', 'golang', 'ruby', 'rails', 'node', 'nodejs', 'python', 'rust', 'elixir', 'erlang', 'java', 'kotlin', 'swift', 'kubernetes', 'k8s', 'github', 'gitlab', 'actions', 'ci', 'sql', 'json', 'yaml', 'toml', 'html', 'css', 'js', 'ts', 'typescript', 'javascript', 'api', 'apis', 'http', 'https', 'rest', 'linux', 'macos', 'windows', 'bash', 'sh', 'make', 'utc', 'iso', 'aws', 'gcp', 'azure', 'local', 'main', 'master', 'production', 'staging', 'dev', 'hooks', 'env', 'environment', 'variables', 'config', 'cron', 'git', 'name', 'names', 'code', 'files', 'file', 'folder', 'scripts', 'script', 'commands', 'command', 'helpers', 'helper', 'shared', 'common', 'custom', 'our own', 'own', 'existing', 'standard', 'stdlib', 'builtin', 'built-in', 'native', 'raw', 'pure', 'vanilla', 'whatever', 'several', 'many', 'both', 'either', 'neither', 'more', 'less', 'other', 'others', 'same', 'new', 'old', 'legacy', 'latest', 'stable', 'beta', 'alpha']);
 // "Tests are written with PHPUnit", "Logging uses logrus", "JS is bundled by webpacker", "Jobs run on Resque": the tool it names.
-const TOOL_CLAIM = /\b(?:uses?|using|used|with|via|through|by|from|runs? on|lives? in|is|are)\s+((?:[A-Z][\w.+-]*|[a-z][\w.+/-]*)(?:\s+[A-Z][\w.+-]*)?)/g;
+const TOOL_CLAIM = /\b(?:uses?|using|used|with|via|through|by|from|runs? on|lives? in|written (?:in|with)|is(?!\s+written)|are(?!\s+written))\s+((?:[A-Z][\w.+-]*|[a-z][\w.+/-]*)(?:\s+[A-Z][\w.+-]*)?)/g;
 function toolClaim(line, corpus) {
   if (!corpus || !TOOL_JOB.test(line) || FORBIDS.test(line) || HYPOTHETICAL.test(line)) return null;
   // "HTTP calls go through the `http` package": the package named in backticks.
@@ -302,6 +302,8 @@ export function looksLikePath(t, root) {
   if (/\s/.test(t) || /^[a-z]+:\/\//i.test(t) || /^[-@~/]/.test(t) || /[*?{}<>$|]/.test(t)) return false;
   const clean = t.replace(/:\d+$/, '');
   if (FILE_NAME.test(path.basename(clean)) || /^(Jenkins|Docker|Make|Proc|Gem|Rake|Vagrant|Brew|Just|Pod)file$/.test(path.basename(clean))) return true;
+  // A tool's dotfile config: `.swiftformat`, `.nvmrc`, `.prettierrc`, `.rubocop.yml`.
+  if (/^\.[a-z][\w-]*(rc|format|lint|config|version)$/.test(clean)) return true;
   if (!clean.includes('/')) return false;
   if (clean.startsWith('./') || clean.endsWith('/')) return true;
   return Boolean(root) && fs.existsSync(path.join(root, clean.split('/')[0]));
@@ -361,6 +363,21 @@ const ALTERNATIVES = [['diesel', 'sqlx', 'sea-orm'], ['insta', 'expect-test'], [
 // The version a line names against the project's pin: Python (`.python-version`, `requires-python`), Go (`go.mod`).
 const NOT_A_PIN = /\b(at least|or (newer|later|above|higher)|>=?|below|under|older|newer|before|after|above|prior|than|from|upgrad\w*|downgrad\w*|migrat\w*|deprecat\w*|unsupported|no longer|drop(ped)?)\b/i;
 const DATABASES = { postgres: /postgres|postgis|timescale/, mysql: /mysql/, mariadb: /mariadb/, mongodb: /mongo/, redis: /redis/, oracle: /oracle/ };
+// package.json dependencies with a plain version, root and packages: [name, major].
+function dependencyMajors(files, read) {
+  const out = new Map();
+  for (const f of ['package.json', ...files.filter((x) => x.endsWith('/package.json') && !x.includes('node_modules/'))]) {
+    try {
+      const pkg = JSON.parse(read(f) || '{}');
+      for (const [d, v] of Object.entries({ ...pkg.dependencies, ...pkg.devDependencies })) {
+        const major = String(v).match(/^[\^~=v]*(\d+)\./)?.[1];
+        if (major && /^[a-z][\w.-]*$/.test(d)) out.set(d, major);
+      }
+    } catch { /* not JSON */ }
+  }
+  return out;
+}
+
 export function lineStale(root, line, ctx) {
   const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
   const py = line.match(/\bpython\s*(3\.\d+)(?!\.?\d)/i);
@@ -371,6 +388,7 @@ export function lineStale(root, line, ctx) {
   const majors = [
     ['Java', /\bjava\s*(\d{1,2})(?!\d|\.\d)/i, () => (projectFiles(/(^|\/)(pom\.xml|build\.gradle(\.kts)?)$/) + read('pom.xml') + read('build.gradle') + read('build.gradle.kts')).match(/<(?:java\.version|maven\.compiler\.(?:release|source|target))>(\d+)|JavaLanguageVersion\.of\((\d+)\)|JavaVersion\.VERSION_(\d+)|sourceCompatibility\s*=\s*['"]?(\d+)/)?.slice(1).find(Boolean)],
     ['.NET', /\.net\s*(?:core\s*)?(\d{1,2})(?:\.\d+)?\b/i, () => projectFiles(/\.(cs|fs|vb)proj$|(^|\/)Directory\.Build\.props$/).match(/<TargetFrameworks?>net(\d+)\./)?.[1] || read('global.json').match(/"version"\s*:\s*"(\d+)\./)?.[1]],
+    ['iOS', /\bios\s*(\d{2})(?!\d)/i, () => read('Package.swift').match(/\.iOS\(\.v(\d+)/)?.[1] || projectFiles(/project\.pbxproj$/).match(/IPHONEOS_DEPLOYMENT_TARGET = (\d+)/)?.[1]],
     ['minSdk', /\bminSdk(?:Version)?\b\D{0,10}(\d+)/i, () => projectFiles(/build\.gradle(\.kts)?$/).match(/minSdk(?:Version)?\s*=?\s*(\d+)/)?.[1]],
     ['Terraform', /\bterraform\s*(\d\.\d+)(?!\.?\d)/i, () => read('.terraform-version').trim().match(/^(\d\.\d+)/)?.[1] || projectFiles(/\.tf$/).match(/required_version\s*=\s*"[^"\d]*(\d\.\d+)/)?.[1]],
     ['PHP', /\bphp\s*(\d\.\d+)(?!\.?\d)/i, () => { try { return JSON.parse(read('composer.json') || '{}').require?.php?.match(/(\d\.\d+)/)?.[1]; } catch { return undefined; } }],
@@ -387,6 +405,11 @@ export function lineStale(root, line, ctx) {
   const provider = line.match(/\b([a-z][\w-]*) provider\b\D{0,30}?(\d+)(?:\.(?:x|\d+))*/i);
   const providerPin = provider && projectFiles(/\.tf$/).match(new RegExp(`\\b${provider[1].toLowerCase()}\\s*=\\s*\\{[^}]*?version\\s*=\\s*"[^"\\d]*(\\d+)`))?.[1];
   if (providerPin && providerPin !== provider[2] && !NOT_A_PIN.test(line)) return `the ${provider[1]} provider is pinned to ${providerPin}.x, not ${provider[2]}`;
+  // "The framework is Nuxt 2" while package.json has nuxt 3.12: a dependency's major version, said with its name.
+  for (const [dep, major] of dependencyMajors(ctx.files || [], read)) {
+    const m = dep.length >= 3 && line.match(new RegExp(`\\b${dep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+v?(\\d+)(?:\\.\\d+)*(?![\\d.]*\\w)`, 'i'));
+    if (m && m[1] !== major && !NOT_A_PIN.test(line)) return `package.json has ${dep} ${major}, not ${m[1]}`;
+  }
   for (const [name, said, pinned] of majors) {
     const m = line.match(said);
     const pin = m && pinned();
@@ -591,7 +614,7 @@ function sharedFolder(paths) {
 
 const ROOT_FILES = new Set(['CLAUDE.md', 'AGENTS.md', '.claude/CLAUDE.md']);
 // "If we ever add `src/workers/`…": a line about what might come, not what is there.
-const HYPOTHETICAL = /\b(if|when|once|in case|should)\s+(we|you|someone)\s+(ever|later|eventually|one day)\b|\bif\s+(we|you)\s+ever\b|\b(should|could|might)\s+(we|you)\b|\bsomeday\b|\b(were|had) (we|you) to\b|\bif (we|you) (were|had) to\b|\b(provided|assuming|supposing)( that)? (we|you|a|an|the)\b|\b(in the event|if|when|once|in case|unless)( that)? (we|you) (add|introduce|create|need|move|switch|adopt|get|go|ever)\b/i;
+const HYPOTHETICAL = /\b(if|when|once|in case|should)\s+(we|you|someone)\s+(ever|later|eventually|one day)\b|\bif\s+(we|you)\s+ever\b|\b(should|could|might)\s+(we|you)\b|\bsomeday\b|\b(were|had) (we|you) to\b|\bif (we|you) (were|had) to\b|\b(provided|assuming|supposing)( that)? (we|you|a|an|the)\b|\b(in the event|if|when|once|in case|unless)( that)? (we|you) (add|introduce|create|need|move|switch|adopt|get|go|ever)\b|\bshould [\w.-]+ (ever|come back|return)\b/i;
 const SAYS_GONE = /\b(removed|deleted|no longer|dropped|gone|deprecated|retired|formerly|previously|used to)\b/i;
 const MAX_INSTRUCTION_LINES = 200; // Claude Code's memory docs suggest staying under about 200 lines
 
@@ -894,6 +917,7 @@ export function bashWriteTargets(command, { read = () => '' } = {}) {
     const args = pos.slice(1).filter(Boolean);
     noteLink(links, prog, flags, args);
     const add = (...ts) => out.push(...ts.filter(Boolean).map((t) => from(u, followLink(links, t))));
+    if (rsyncDryRun(prog, flags)) continue;
     if (WRITES_ALL.test(prog)) add(...args);
     else if (WRITES_LAST.test(prog) && args.length > 1) add(args[args.length - 1]);
     // The first argument is the script (`sed -i 's/a/b/' f`, `perl -pi -e '…' f`), the rest are files.
@@ -949,11 +973,15 @@ export function bashRemovedSources(command) {
   return out;
 }
 
+// `rsync -n …`, `rsync --dry-run …`: shows what it would write, writes nothing.
+const rsyncDryRun = (prog, flags) => prog === 'rsync' && (flags.has('--dry-run') || [...flags].some((f) => /^-[a-zA-Z]*n/.test(f) && !f.startsWith('--')));
+
 // What `cp`, `mv`, `ln`, `install`, `rsync` and `git mv` copy or move, and where, one command at a time.
 export function bashCopySources(command) {
   const out = [];
   for (const u of shellUnits(command)) {
-    const { pos } = wordParts(u.words);
+    const { pos, flags } = wordParts(u.words);
+    if (rsyncDryRun(pos[0], flags)) continue;
     const args = pos.slice(pos[0] === 'git' ? 2 : 1).filter(Boolean);
     if (args.length > 1 && (WRITES_LAST.test(pos[0] || '') || pos[0] === 'mv' || (pos[0] === 'git' && pos[1] === 'mv'))) {
       out.push({ dest: from(u, args[args.length - 1]), sources: args.slice(0, -1).map((a) => from(u, a)) });

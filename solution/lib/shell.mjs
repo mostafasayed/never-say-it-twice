@@ -315,8 +315,8 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
       herestring: io.herestring,
       // `cat fix.patch | patch -p1`: the files a `cat` feeds this command.
       fedBy: io.piped?.words[0] === 'cat' ? io.piped.words.slice(1).filter((w) => !w.startsWith('-')) : [],
-      // `git diff HEAD~1 -- src/gen | git apply -R`: the paths that diff covers.
-      diffPaths: io.piped?.words[0] === 'git' && io.piped.words[1] === 'diff' && io.piped.words.includes('--') ? io.piped.words.slice(io.piped.words.indexOf('--') + 1) : [],
+      // `git diff HEAD~1 -- src/gen | git apply -R` (or `git show`): the paths that diff covers.
+      diffPaths: io.piped?.words[0] === 'git' && /^(diff|show|log|format-patch)$/.test(io.piped.words[1]) && io.piped.words.includes('--') ? io.piped.words.slice(io.piped.words.indexOf('--') + 1) : [],
       prefix: prefixOf(values),
     };
   };

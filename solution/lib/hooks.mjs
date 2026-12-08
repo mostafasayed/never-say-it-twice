@@ -175,6 +175,12 @@ export function sessionStart(input, root) {
   const here = relativePath(root, input.cwd || root) || '';
   const local = here ? active(store).filter((r) => r.fix && r.scope.paths.length && (here === lessonDir(r) || here.startsWith(`${lessonDir(r)}/`))) : [];
   if (local.length) lines.push(`\nLessons for ${here}:\n${local.map((r) => `- ${renderRule(r)}`).join('\n')}`);
+  // The task rules by title, once, so Claude can tell when a task is one of them in other words ("calculate the VAT" for
+  // a money rule): they come up in full only when their keywords are said. Only those for the whole project or this folder.
+  // After compaction too, since the list is lost with the rest.
+  const tasks = active(store).filter((r) => r.scope.keywords.length && !alwaysLoaded(r) && !endedNow(root, store, r) &&
+    (!r.scope.paths.length || r.scope.paths.some((p) => { const d = p.split(/[*?{[]/)[0].replace(/^\.\/|\/+$/g, ''); return !d || !here || d === here || d.startsWith(`${here}/`) || here.startsWith(`${d}/`); }))).slice(0, 12);
+  if (tasks.length) lines.push(`\nTask rules kept for this project, by title (each comes up in full when its task is asked for; if a task is one of these in other words, follow it, the full rule is in .claude/nsit/rules.json): ${tasks.map((r) => `${r.id} "${String(r.text).slice(0, 100)}"`).join('; ')}`);
   // Compaction drops what the hooks brought up earlier in this session: say it again.
   if (input.source === 'compact') {
     const session = loadSession(input.session_id, root);
@@ -274,14 +280,14 @@ const FILLER = new Set(['this', 'that', 'with', 'from', 'into', 'when', 'then', 
 // "Clear the build cache", "bump redis client types", "the flag emoji": the keyword only describes another noun, a thing
 // of its own. Not the prompt's first word (the task: "cache the lookup"), a past form ("the cached totals"), or a
 // hyphenated describer ("a password-reset notification").
-const NOT_A_NOUN = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'it', 'its', 'my', 'our', 'your', 'their', 'his', 'her', 'them', 'us', 'me', 'to', 'for', 'of', 'in', 'on', 'at', 'by', 'with', 'from', 'into', 'onto', 'behind', 'before', 'after', 'during', 'about', 'over', 'under', 'via', 'per', 'and', 'or', 'but', 'so', 'then', 'if', 'when', 'once', 'is', 'are', 'was', 'were', 'be', 'been', 'now', 'today', 'tonight', 'tomorrow', 'yesterday', 'soon', 'later', 'asap', 'again', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'week', 'morning', 'evening', 'please', 'first', 'too', 'also', 'here', 'there', 'up', 'out', 'down', 'off', 'all', 'every', 'each', 'some', 'any', 'new', 'old', 'should', 'must', 'will', 'can', 'not', 'no', 'as', 'than', 'why', 'how', 'what', 'which', 'who', 'where']);
+const NOT_A_NOUN = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'it', 'its', 'my', 'our', 'your', 'their', 'his', 'her', 'them', 'us', 'me', 'to', 'for', 'of', 'in', 'on', 'at', 'by', 'with', 'from', 'into', 'onto', 'under', 'within', 'across', 'inside', 'without', 'between', 'through', 'behind', 'before', 'after', 'during', 'about', 'over', 'under', 'via', 'per', 'and', 'or', 'but', 'so', 'then', 'if', 'when', 'once', 'is', 'are', 'was', 'were', 'be', 'been', 'now', 'today', 'tonight', 'tomorrow', 'yesterday', 'soon', 'later', 'asap', 'again', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'week', 'morning', 'evening', 'please', 'first', 'too', 'also', 'here', 'there', 'up', 'out', 'down', 'off', 'all', 'every', 'each', 'some', 'any', 'new', 'old', 'should', 'must', 'will', 'can', 'not', 'no', 'as', 'than', 'why', 'how', 'what', 'which', 'who', 'where']);
 // The request's verb: its first word past "please", "let's", "can you".
 const LEAD_IN = new Set(['please', 'pls', 'lets', "let's", 'let', 'us', 'now', 'can', 'could', 'would', 'you', 'we', 'i', 'just', 'go', 'ahead', 'ok', 'okay', 'so', 'quickly', 'need', 'to', 'should', 'users', 'people', 'customers', 'partners', 'admins', 'them']);
 // Making something new ("add a health endpoint", "add avatar upload"): the keyword at the end is the thing made.
 const MAKES = /^(add|adds|adding|create|build|implement|write|introduce|expose|new|make|wire|support|accept|design|save|store|allow|enable)$/;
 // A keyword as the verb on a thing of the build itself ("copy the fixtures folder", "upload the coverage report"):
 // not the product task the rule is about.
-const BUILD_THING = /^(folders?|files?|dirs?|director(y|ies)|outputs?|artifacts?|trees?|todos?|todo\.md|refactors?|tests?|readme|logs?|types?|ids?|values?|paths?|results?|fixtures?|snapshots?|coverage|binar(y|ies)|bundles?|prs?|commits?|branch(es)?|tags?)$/;
+const BUILD_THING = /^(folders?|files?|dirs?|director(y|ies)|outputs?|artifacts?|trees?|todos?|todo\.md|refactors?|tests?|readme|imports?|node_modules|codebase|repo|docs?|steps?|whitespace|dependenc(y|ies)|deps|examples?|headers?|lockfile|changelog|typos?|comments?|indentation|lint|warnings?|logs?|types?|ids?|values?|paths?|results?|fixtures?|snapshots?|coverage|binar(y|ies)|bundles?|prs?|commits?|branch(es)?|tags?)$/;
 const BUILD_WORDS = new Set(['build', 'builds', 'cpu', 'gpu', 'layer', 'docker', 'ci', 'browser', 'disk', 'git', 'npm', 'pnpm', 'yarn', 'emoji', 'lint', 'webpack', 'vite', 'compiler', 'kernel', 'shell', 'terminal', 'cli']);
 function describesOther(hits, lower, ruleWords) {
   const words = lower.split(/[^a-z0-9_'-]+/).filter(Boolean);
@@ -313,10 +319,11 @@ function describesOther(hits, lower, ruleWords) {
 }
 // A rule's example requests ("return 50 results at a time from /users"): a prompt sharing two of an example's own
 // words with it brings the rule up. Not the words every request has.
-const COMMON_WORDS = new Set([...FILLER, 'page', 'pages', 'user', 'users', 'file', 'files', 'code', 'test', 'tests', 'change', 'update', 'data', 'work', 'works', 'need', 'want', 'time', 'thing', 'things', 'something', 'some', 'more', 'less', 'like', 'just', 'also', 'still', 'what', 'which', 'where', 'here', 'there', 'make', 'made', 'does', 'doing', 'done', 'into', 'over', 'than', 'then', 'them', 'it', 'its', 'were', 'been', 'being', 'have', 'has', 'had', 'add', 'adds', 'added', 'new', 'fix', 'fixed', 'right', 'wrong', 'good', 'better', 'every', 'each']);
+const COMMON_WORDS = new Set([...FILLER, 'page', 'pages', 'user', 'users', 'file', 'files', 'code', 'test', 'tests', 'change', 'update', 'data', 'work', 'works', 'need', 'want', 'time', 'thing', 'things', 'something', 'some', 'more', 'less', 'like', 'just', 'also', 'still', 'what', 'which', 'where', 'here', 'there', 'make', 'made', 'does', 'doing', 'done', 'into', 'over', 'than', 'then', 'them', 'it', 'its', 'were', 'been', 'being', 'have', 'has', 'had', 'add', 'adds', 'added', 'new', 'fix', 'fixed', 'right', 'wrong', 'good', 'better', 'every', 'each',
+  'the', 'and', 'for', 'not', 'but', 'all', 'any', 'can', 'our', 'you', 'use', 'get', 'set', 'one', 'two', 'its', 'per', 'via', 'off', 'out', 'now', 'too', 'how', 'why', 'who', 'let', 'see', 'own', 'way', 'day', 'run', 'put', 'has', 'was', 'are', 'did', 'got', 'way', 'bit', 'lot']);
 function exampleHit(rule, promptWords) {
   return (rule.scope.examples || []).some((ex) => {
-    const own = [...new Set(String(ex).toLowerCase().split(/[^a-z0-9_]+/).filter((w) => w.length >= 4 && !COMMON_WORDS.has(w)))];
+    const own = [...new Set(String(ex).toLowerCase().split(/[^a-z0-9_]+/).filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !COMMON_WORDS.has(w)))];
     return own.filter((w) => keywordHit(w, promptWords)).length >= Math.min(2, own.length);
   });
 }
@@ -1276,7 +1283,7 @@ export function postTool(input, root) {
     const narrower = /\.(test|spec)\.\w+|_test\.\w+|\btest_\w+\.py|::|\s-(t|k|run|grep|-grep|-testNamePattern)\b|\s(--help|-h|--version|-V|help)(\s|$)/.test(command) ||
       (last.paths?.length > 0 && pathArgs(command).some((p) => !last.paths.includes(p)));
     // Only the project's own build and test tools: `git push -u`, `curl --retry` working says nothing about the project.
-    const notTheProject = /^(git|gh|curl|wget|ssh|scp|rsync|ls|cat|cd|echo|kill|open|brew|apt|apt-get|sudo)$/.test(firstWord(main || ''));
+    const notTheProject = /^(git|gh|curl|wget|ssh|scp|rsync|ls|cat|cd|echo|kill|open|brew|apt|apt-get|sudo|kubectl|helm|psql|mysql|redis-cli|mongosh|aws|gcloud|az|heroku|fly|flyctl|vercel|netlify|ping|nc|dig|nslookup|ps|top|df|du)$/.test(firstWord(main || ''));
     if (main && !notTheProject && firstWord(main) === firstWord(last.main) && lineHash(command) !== last.sig && (packageDir(root, input.cwd, command) || '') === last.dir && !narrower) {
       session.failures = failures.slice(0, -1);
       saveSession(input.session_id, session, root);

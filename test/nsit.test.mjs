@@ -2540,3 +2540,32 @@ test('round 13: example requests, phrasal verbs, Gradle catalogs and workspaces,
   assert.equal(bash('git diff HEAD~1 -- src/generated | git apply -R'), 'deny');
   assert.equal(bash('npm install --dry-run'), undefined, 'a dry run changes nothing');
 });
+
+test('round 14: task rules by title at session start, generic verbs on chores, dependency majors, git show pipes, rsync dry runs', () => {
+  const q = project({ 'packages/web/a.ts': 'x', 'packages/api/a.ts': 'x' });
+  add(q, { text: 'Money is stored as integer cents', why: 'rounding', scope: { keywords: ['money', 'price', 'amount'], examples: ['run the CRM sync every hour'] } });
+  add(q, { text: 'Soft delete only', why: 'audits', scope: { keywords: ['delete', 'remove', 'archive', 'purge'] } });
+  add(q, { text: 'API pagination is by cursor', why: 'scans', scope: { paths: ['packages/api/**'], keywords: ['pagination'] } });
+  const start = ctx(q.hook('session-start', { source: 'startup', cwd: path.join(q.dir, 'packages/web') }));
+  assert.match(start, /Task rules kept for this project, by title[\s\S]*r1 "Money is stored as integer cents"[\s\S]*r2/);
+  assert.doesNotMatch(start, /r3 "API pagination/, "another package's task rule stays out");
+  const ids = (t) => ctx(q.hook('user-prompt', { prompt: t, session_id: `s-${Math.random()}` })).match(/`r\d+`/g) || [];
+  for (const t of ['remove the unused import in app.ts', 'purge node_modules and reinstall', 'amount of whitespace in the header is off']) assert.deepEqual(ids(t), [], t);
+  assert.deepEqual(ids('schedule a CRM sync for nightly'), ['`r1`'], 'a three-letter word shared with an example counts');
+
+  const n = project({ 'CLAUDE.md': '# P\n- The framework is Nuxt 2.\n- Deployment target is iOS 15.\n- Should Vuex ever come back, say no.\n- Styles are written in Tailwind.\n', 'package.json': '{"dependencies":{"nuxt":"3.12.0","pinia":"2.1.0","unocss":"0.61.0"}}', 'Package.swift': 'let package = Package(platforms: [.iOS(.v17)])\n' });
+  const out = n.run(['check']);
+  for (const l of [2, 3, 5]) assert.match(out, new RegExp(`CLAUDE\\.md:${l} `), `line ${l} is stale`);
+  assert.doesNotMatch(out, /CLAUDE\.md:4 /);
+
+  const g = project({ 'src/generated/a.ts': 'x' });
+  add(g, { text: "Don't edit generated code", why: 'regenerated', enforce: { paths: ['src/generated/'] } });
+  const bash = (c) => decision(g.hook('pre-tool', { session_id: `g-${Math.random()}`, tool_name: 'Bash', tool_input: { command: c } }));
+  assert.equal(bash('git show HEAD -- src/generated | git apply -R'), 'deny');
+  assert.equal(bash('rsync -a --dry-run --delete /tmp/g/ src/generated/'), undefined);
+
+  const r = project({});
+  const sid = `ops-${Date.now()}`;
+  r.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'kubectl get pods' }, error: 'error: no pods found' });
+  assert.doesNotMatch(ctx(r.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'kubectl get pods -n staging' } })) || '', /worked after/);
+});

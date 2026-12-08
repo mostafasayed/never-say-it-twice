@@ -178,11 +178,23 @@ export function sessionStart(input, root) {
   // The task rules by title, once, so Claude can tell when a task is one of them in other words ("calculate the VAT" for
   // a money rule): they come up in full only when their keywords are said. Only those for the whole project or this folder.
   // After compaction too, since the list is lost with the rest.
-  // Over 12, the ones least recently brought up are listed, and the rest are counted.
-  const usage = loadState(root).usage || {};
+  // Over 12, the ones least recently brought up or listed are listed, so the list moves on from session to session.
+  const listState = loadState(root);
+  const usage = (listState.usage ||= {});
+  const seen = (r) => Math.max(usage[r.id]?.lastSession ?? -1, usage[r.id]?.listed ?? -1);
   const allTasks = active(store).filter((r) => r.scope.keywords.length && !alwaysLoaded(r) && !endedNow(root, store, r) &&
     (!r.scope.paths.length || r.scope.paths.some((p) => { const d = p.split(/[*?{[]/)[0].replace(/^\.\/|\/+$/g, ''); return !d || !here || d === here || d.startsWith(`${here}/`) || here.startsWith(`${d}/`); })));
-  const tasks = allTasks.length > 12 ? [...allTasks].sort((a, b) => (usage[a.id]?.lastSession ?? -1) - (usage[b.id]?.lastSession ?? -1)).slice(0, 12) : allTasks;
+  const tasks = allTasks.length > 12 ? [...allTasks].sort((a, b) => seen(a) - seen(b)).slice(0, 12) : allTasks;
+  if (allTasks.length > 12) {
+    for (const r of tasks) (usage[r.id] ||= { shown: 0, blocked: 0 }).listed = listState.sessions ?? 0;
+    saveState(root, listState);
+  }
+  // The rules left off the list have no title to fall back on: one keyword (or its usual other word) brings them up.
+  if (input.session_id) {
+    const session = loadSession(input.session_id, root);
+    session.offList = allTasks.filter((r) => !tasks.includes(r)).map((r) => r.id);
+    saveSession(input.session_id, session, root);
+  }
   if (tasks.length) lines.push(`\nTask rules kept for this project, by title (each comes up in full when its task is asked for; if a task is one of these in other words, follow it; \`${NSIT} list <id>\` prints that one rule in full): ${tasks.map((r) => `${r.id} "${String(r.text).slice(0, 100)}"`).join('; ')}${allTasks.length > tasks.length ? `; and ${allTasks.length - tasks.length} more (${NSIT} list)` : ''}`);
   // Compaction drops what the hooks brought up earlier in this session: say it again.
   if (input.source === 'compact') {
@@ -265,7 +277,8 @@ function keywordHit(keyword, promptWords) {
     // "migration" -> `migrat` or `migr` (migrate, migrating); "configuration" -> `configur`; "deletion" -> `delet`.
     const nouns = /ation$/.test(k) ? [k.slice(0, -5) + 'at', k.slice(0, -5)] : /ion$/.test(k) ? [k.slice(0, -3)] : [];
     const stems = [k.replace(SUFFIX, ''), ...nouns.filter((x) => x.length >= 4)];
-    return [...promptWords].some((w) => stems.some((stem) => w.startsWith(stem) && w.length - stem.length <= 4));
+    // `kind1` is not "kind15", `v1` not "v10": a keyword ending in a digit does not go on with one.
+    return [...promptWords].some((w) => stems.some((stem) => w.startsWith(stem) && w.length - stem.length <= 4 && !(/\d$/.test(stem) && /^\d/.test(w.slice(stem.length)))));
   });
 }
 
@@ -423,6 +436,7 @@ export function userPrompt(input, root) {
     // keywords Claude gave when it kept the rule: no guessing from the rule's text, which over-matches.
     strongHit(r, promptWords, lower) || phraseHit(r, lower) || exampleHit(r, promptWords) ||
     (!r.scope.keywords.some((k) => keywordHit(k, promptWords)) && strongHit(withSynonyms(r), promptWords, lower)) ||
+    ((session.offList || []).includes(r.id) && withSynonyms(r).scope.keywords.some((k) => keywordHit(k, promptWords)) && !weakHit(withSynonyms(r), promptWords, lower)) ||
     pathHit(r, promptWords, lower) ||
     // A lesson about a command, when the task names what it runs ("start the app" for `npm start`, "publish" for `make publish`).
     (r.kind === 'lesson' && r.scope.commands.some((c) => { const n = String(scriptName(c) || '').toLowerCase(); return n.length >= 4 && !RUNNERS.has(n) && (promptWords.has(n) || promptWords.has(`${n}s`)); })) ||

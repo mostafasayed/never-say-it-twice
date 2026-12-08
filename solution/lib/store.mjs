@@ -693,6 +693,13 @@ export function placedFolders(text) {
   // sentence or names its subject.
   const lead = t.match(/^\s*\x60?([\w][\w.-]*\/[\w./-]*?)\/?\x60?(?:\s*:|\s+(?!and\b|or\b)[a-z])/);
   if (lead) out.push(strip(lead[1]));
+  // A bare folder name that opens the sentence as its subject: "e2e specs must…", "Client code may not…", "The api package
+  // returns…", "On the server, …", "Scripts must be idempotent". Only a folder that exists counts (checked by the caller);
+  // "Server costs", "API keys" or "Tests must pass" (the whole project's tests) stay project-wide.
+  const bare = t.match(/^\s*(?:in\s+)?(?:the\s+)?([a-z][\w-]*)\s+(?:specs?|code|changes|screens?|packages?|pages?|components?|files?|modules?|handlers?|routes?|views?|templates?|controllers?|models?|services?|workers?|jobs?)\b(?!\s+(?:of|for)\b)/i) ||
+    t.match(/^\s*on the ([a-z][\w-]*),/i) || t.match(/^\s*in\s+(?:the\s+)?([a-z][\w-]*)\s+logs\b/i) || t.match(/^\s*([a-z][\w-]*):\s/i) ||
+    t.match(/^\s*(?!(?:tests?|specs?|docs?|src|lib|build|dist|code)\b)([a-z][\w-]*)\s+(?:must|are|need)\s+(?:be\s+)?(?:append-only|idempotent|immutable|executable|reversible|stateless)\b/i);
+  if (bare) out.push(bare[1].toLowerCase());
   for (const m of t.matchAll(/\(\x60?([\w][\w.-]*\/[\w./-]*?)\/?\x60?\)/g)) out.push(strip(m[1]));
   return [...new Set(out.filter(Boolean))];
 }

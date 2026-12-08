@@ -263,7 +263,7 @@ function nearInCorpus(corpus, name) {
 }
 const inCorpus = (corpus, name) => new RegExp(`(^|[^a-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(corpus);
 // Lines about a part of the code a library usually does. Deploys, hosting and monitoring are often not in a manifest.
-const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access|navigation|storage|state management|dependency injection|injection|network|images?|persistence|monorepo|task runner|styl\w*|local database|database access|effect system|served|codecs?|framework|validation|runtime|the build|plots?|plotting|charts?|charting|web server|concurrency|json|tables|driver|database client|db client|data ?frames?|accessed (?:through|via|with)|argument pars\w*)\b/i;
+const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access|navigation|storage|state management|dependency injection|injection|network|images?|persistence|monorepo|task runner|styl\w*|local database|database access|effect system|served|codecs?|framework|validation|runtime|the build|plots?|plotting|charts?|charting|web server|concurrency|json|tables|driver|database client|db client|data ?frames?|accessed (?:through|via|with)|argument pars\w*|component librar\w*|ui (?:kit|library)|(?:app |web |http )?server)\b/i;
 const NOT_A_TOOL = new Set(['the', 'a', 'an', 'our', 'your', 'their', 'its', 'this', 'that', 'these', 'those', 'it', 'them', 'each', 'every', 'all', 'any', 'some', 'care', 'caution', 'hand', 'in', 'on', 'at', 'to', 'for', 'of', 'and', 'or', 'not', 'no', 'one', 'two', 'real', 'plain', 'strict', 'default', 'named', 'proper', 'short', 'clear', 'full', 'tabs', 'spaces', 'us', 'we', 'you', 'single', 'double', 'quotes', 'only', 'just', 'mocks', 'fakes', 'stubs', 'fixtures', 'factories', 'tests', 'unit', 'integration', 'snapshot', 'snapshots', 'docker', 'php', 'go', 'golang', 'ruby', 'rails', 'node', 'nodejs', 'python', 'rust', 'elixir', 'erlang', 'java', 'kotlin', 'swift', 'kubernetes', 'k8s', 'github', 'gitlab', 'actions', 'ci', 'sql', 'json', 'yaml', 'toml', 'html', 'css', 'js', 'ts', 'typescript', 'javascript', 'api', 'apis', 'http', 'https', 'rest', 'linux', 'macos', 'windows', 'bash', 'sh', 'make', 'utc', 'iso', 'aws', 'gcp', 'azure', 'local', 'main', 'master', 'production', 'staging', 'dev', 'hooks', 'env', 'environment', 'variables', 'config', 'cron', 'git', 'name', 'names', 'code', 'files', 'file', 'folder', 'scripts', 'script', 'commands', 'command', 'helpers', 'helper', 'shared', 'common', 'custom', 'our own', 'own', 'existing', 'standard', 'stdlib', 'builtin', 'built-in', 'native', 'raw', 'pure', 'vanilla', 'whatever', 'several', 'many', 'both', 'either', 'neither', 'more', 'less', 'other', 'others', 'same', 'new', 'old', 'legacy', 'latest', 'stable', 'beta', 'alpha']);
 // "Tests are written with PHPUnit", "Logging uses logrus", "JS is bundled by webpacker", "Jobs run on Resque": the tool it names.
 const TOOL_CLAIM = /\b(?:uses?|using|used|with|via|through|by|from|runs? on|lives? in|written (?:in|with)|is(?!\s+written)|are(?!\s+written))\s+((?:[A-Z][\w.+-]*|[a-z][\w.+/-]*)(?:\s+[A-Z][\w.+-]*)?)/g;
@@ -276,13 +276,13 @@ const JOB_GROUPS = [
   'gomega testify tasty hspec jest vitest mocha jasmine ava pytest unittest nose nose2 rspec minitest junit testng kotest spock phpunit pest ounit alcotest xunit nunit mstest scalatest munit specs2 catch2 gtest googletest',
   'eslint biome tslint oxlint flake8 ruff pylint rubocop standardrb golangci golint staticcheck ktlint detekt checkstyle phpstan psalm phpcs credo swiftlint',
   'ormolu fourmolu prettier black yapf autopep8 ktfmt swiftformat',
-  'express fastify koa hono hapi nestjs oak flask django fastapi starlette sanic tornado bottle rails sinatra hanami gin echo fiber actix-web axum rocket warp ktor micronaut quarkus laravel symfony phoenix opium dream dart_frog shelf cowboy elli',
+  'spring-boot express fastify koa hono hapi nestjs oak flask django fastapi starlette sanic tornado bottle rails sinatra hanami gin echo fiber actix-web axum rocket warp ktor micronaut quarkus laravel symfony phoenix opium dream dart_frog shelf cowboy elli',
   'prisma typeorm sequelize drizzle knex mongoose sqlalchemy peewee tortoise gorm diesel sqlx hibernate exposed jooq doctrine ecto',
   'axios got ky node-fetch superagent requests httpx aiohttp urllib3 faraday httparty reqwest okhttp retrofit',
   'webpack vite rollup esbuild parcel turbopack rspack webpacker snowpack',
   'winston pino bunyan logrus zap zerolog loguru structlog serilog nlog log4j logback',
   'pg postgres mysql1 mysql mysql2 sqlite3 better-sqlite3 psycopg psycopg2 asyncpg pymysql',
-  'lwt async eio', 'clap yazap argparse click typer commander yargs', 'dune ocamlbuild oasis', 'nlohmann-json rapidjson simdjson jsoncpp jiffy jsx jsone thoas', 'nock msw', 'dataframes juliadb data.table dplyr tidyverse polars pandas',
+  'lwt async eio', 'uvicorn gunicorn hypercorn waitress daphne puma unicorn passenger netty jetty tomcat undertow', 'primeng angular-material @angular/material ng-zorro-antd mui @mui/material chakra-ui antd vuetify quasar', 'clap yazap argparse click typer commander yargs', 'dune ocamlbuild oasis', 'nlohmann-json rapidjson simdjson jsoncpp jiffy jsx jsone thoas', 'nock msw', 'dataframes juliadb data.table dplyr tidyverse polars pandas',
 ].map((g) => g.split(' '));
 // "Secrets come from Vault at runtime", "tokens are issued by Keycloak via the gateway": not this repo's dependency.
 const OUTSIDE_REPO = /\b(at runtime|by the (gateway|platform|proxy|cluster|infra\w*|ops|host)|in the (infra|platform|ops|other|\w+-infra) repo\w*|(on|in) the (cluster|server|host|platform)|outside (this|the) repo\w*)\b/i;
@@ -305,7 +305,7 @@ function toolClaim(line, corpus) {
       if (low.length >= 3 && !NOT_A_TOOL.has(low) && inCorpus(corpus.split('\u0000')[0], low)) { settled = true; continue; }
     }
     const first = low.split(/\s+/)[0];
-    if (NOT_A_TOOL.has(low) || NOT_A_TOOL.has(first) || (low.length < 3 && !/^[A-Z][a-z]$/.test(name)) || /^\d|ed$|ing$|ly$/.test(first) || (/^(is|are)$/.test(m[0].split(/\s/)[0]) && !/^[A-Z]/.test(name) && !JOB_GROUPS.some((g) => g.includes(low)) && !/^[a-z]+[_\d]\w*$/.test(name))) continue;
+    if (NOT_A_TOOL.has(low) || NOT_A_TOOL.has(first) || (low.length < 3 && !/^[A-Z][a-z]$/.test(name)) || (/^\d|ed$|ing$|ly$/.test(first) && !JOB_GROUPS.some((g) => g.includes(low.replace(/\s+/g, '-')))) || (/^(is|are)$/.test(m[0].split(/\s/)[0]) && !/^[A-Z]/.test(name) && !JOB_GROUPS.some((g) => g.includes(low)) && !/^[a-z]+[_\d]\w*$/.test(name))) continue;
     // "Laravel Mix": laravel-mix, laravel_mix or laravelmix. "golangci-lint": golangci too.
     // "TanStack Query": a package in the `@tanstack/` scope.
     if (low.includes(' ') && corpus.includes(`@${first}/`)) continue;
@@ -318,6 +318,8 @@ function toolClaim(line, corpus) {
     // Python's own `unittest` too: no manifest names it, so only pytest or nose listed makes it stale.
     const elsewhere = JOB_GROUPS.slice(0, 2).find((g) => forms.some((f) => g.includes(f))) || (low === 'unittest' ? JOB_GROUPS[2] : null);
     // A job a hosted service often does ("Identity is Auth0", "the cache is Redis"): a library from the table only.
+    // "The server is Ubuntu": a line about the server names a tool only when it is a known one.
+    if (!known && !TOOL_JOB.test(line.replace(/\b(?:app |web |http )?server\b/gi, ''))) continue;
     if (!elsewhere && (known || !HOSTED_JOB.test(line))) return `no manifest, lockfile or config names ${name}`;
     if (!elsewhere) continue;
     const other = elsewhere.find((t) => !forms.includes(t) && inCorpus(corpus.split('\u0000')[elsewhere === JOB_GROUPS[0] ? 1 : 0] || '', t));
@@ -328,7 +330,7 @@ function toolClaim(line, corpus) {
 // "We do not use Devise" while the Gemfile has devise.
 // "No type checking; plain JavaScript" with typescript listed, "no code generation" with build_runner.
 const NO_JOB = [
-  [/\bno (type[ -]?check\w*|typescript|static typ\w*)\b|\bplain javascript\b/i, ['typescript']],
+  [/\bno (type[ -]?check\w*|typescript|static typ\w*)\b|\bplain javascript\b/i, ['typescript', 'mypy', 'pyright', 'flow-bin', 'sorbet']],
   [/\bno code[ -]?gen\w*/i, ['build_runner', '@graphql-codegen/cli', 'graphql-codegen', 'openapi-generator', 'sqlc', 'protoc']],
   [/\bno (linter|linting)\b/i, ['eslint', 'biome', 'ruff', 'rubocop', 'golangci-lint', 'flake8', 'pylint']],
 ];
@@ -342,7 +344,7 @@ function deniedJob(line, corpus) {
   return null;
 }
 function deniedTool(line, corpus) {
-  const m = corpus && line.match(/\bwe (?:do not|don'?t|no longer) use\s+([A-Za-z][\w.+-]*)/i);
+  const m = corpus && (line.match(/\bwe (?:do not|don'?t|no longer) use\s+([A-Za-z][\w.+-]*)/i) || line.match(/\bproject,\s*no\s+([A-Z][\w.+-]*)\s*\.?\s*$/));
   const name = m?.[1].replace(/[.+-]+$/, '');
   return m && !NOT_A_TOOL.has(name.toLowerCase()) && inCorpus(corpus, name.toLowerCase()) && !HYPOTHETICAL.test(line) ? `the project still lists ${name}` : null;
 }
@@ -440,12 +442,13 @@ function dependencyMajors(files, read) {
 export function lineStale(root, line, ctx) {
   const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
   const py = line.match(/\bpython\s*(3\.\d+)(?!\.?\d)/i);
-  const pyPin = py && (read('.python-version').trim().match(/^(3\.\d+)/)?.[1] || read('pyproject.toml').match(/requires-python\s*=\s*["'][^"'\d]*(3\.\d+)/)?.[1] || dockerPin(read, 'python', true));
+  const pyPin = py && (read('.python-version').trim().match(/^(3\.\d+)/)?.[1] || read('runtime.txt').match(/python-(3\.\d+)/)?.[1] || read('pyproject.toml').match(/requires-python\s*=\s*["'][^"'\d]*(3\.\d+)/)?.[1] || dockerPin(read, 'python', true));
   if (pyPin && pyPin !== py[1] && !NOT_A_PIN.test(line)) return `the project pins Python ${pyPin}, not ${py[1]}`;
   // Java (pom.xml, Gradle), .NET (a project's TargetFramework, global.json) and PHP (composer.json): the pinned major.
   const projectFiles = (re) => (ctx.files || []).filter((f) => re.test(f)).map(read).join('\n');
   const majors = [
-    ['Java', /\bjava\s*(\d{1,2})(?!\d|\.\d)/i, () => (projectFiles(/(^|\/)(pom\.xml|build\.gradle(\.kts)?)$/) + read('pom.xml') + read('build.gradle') + read('build.gradle.kts')).match(/<(?:java\.version|maven\.compiler\.(?:release|source|target))>(\d+)|JavaLanguageVersion\.of\((\d+)\)|JavaVersion\.VERSION_(\d+)|sourceCompatibility\s*=\s*['"]?(\d+)/)?.slice(1).find(Boolean)],
+    ['Java', /\b(?:java|jdk)\s*(\d{1,2})(?!\d|\.\d)/i, () => (projectFiles(/(^|\/)(pom\.xml|build\.gradle(\.kts)?)$/) + read('pom.xml') + read('build.gradle') + read('build.gradle.kts')).match(/<(?:java\.version|maven\.compiler\.(?:release|source|target))>(\d+)|JavaLanguageVersion\.of\((\d+)\)|JavaVersion\.VERSION_(\d+)|sourceCompatibility\s*=\s*['"]?(\d+)|jvmToolchain\((\d+)\)/)?.slice(1).find(Boolean)],
+    ['Angular', /\bangular\s*(\d{1,2})(?!\d|\.\d)/i, () => read('package.json').match(/"@angular\/core"\s*:\s*"[^"\d]*(\d+)\./)?.[1]],
     ['.NET', /\.net\s*(?:core\s*)?(\d{1,2})(?:\.\d+)?\b/i, () => projectFiles(/\.(cs|fs|vb)proj$|(^|\/)Directory\.Build\.props$/).match(/<TargetFrameworks?>net(\d+)\./)?.[1] || read('global.json').match(/"version"\s*:\s*"(\d+)\./)?.[1]],
     ['iOS', /\bios\s*(\d{2})(?!\d)/i, () => read('Package.swift').match(/\.iOS\(\.v(\d+)/)?.[1] || projectFiles(/project\.pbxproj$/).match(/IPHONEOS_DEPLOYMENT_TARGET = (\d+)/)?.[1]],
     ['minSdk', /\bminSdk(?:Version)?\b\D{0,10}(\d+)/i, () => projectFiles(/build\.gradle(\.kts)?$/).match(/minSdk(?:Version)?\s*=?\s*(\d+)/)?.[1]],
@@ -496,6 +499,11 @@ export function lineStale(root, line, ctx) {
   // "The API listens on port 3000" when the code calls `listen(8080)`.
   const port = line.match(/\bport\s+(\d{2,5})\b/i);
   const listens = port && (git(['grep', '-h', '-o', '-E', 'listen\\(\\s*[0-9]{2,5}', '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root) || '').match(/\d{2,5}/g);
+  // "port 3000 (see application.conf)": the port that file sets.
+  const conf = port && line.match(/[\w./-]+\.(?:conf|ya?ml|properties|toml|ini|env)\b/)?.[0];
+  const confFile = conf && (fs.existsSync(path.join(root, conf)) ? conf : (git(['ls-files', '--', `*/${path.basename(conf)}`], root) || '').split('\n')[0]);
+  const set = confFile && fs.readFileSync(path.join(root, confFile), 'utf8').match(/\bport\s*[=:]\s*(\d{2,5})\b/i)?.[1];
+  if (set && set !== port[1] && !/\b(not|never|instead)\b/i.test(line)) return `${conf} sets port ${set}, not ${port[1]}`;
   if (listens?.length && !listens.includes(port[1]) && !/\b(not|never|instead|default)\b/i.test(line)) return `the code listens on ${[...new Set(listens)].join(', ')}, not ${port[1]}`;
   // "We build with Rust 1.70" against rust-toolchain.toml or Cargo's rust-version.
   const rust = line.match(/\brust\s+(1\.\d+)(?!\.?\d)/i);
@@ -652,8 +660,10 @@ export function staleReason(root, token, fileDir, ctx) {
   // `OrderService#submit` with no file named: the class's own file (`OrderService.java`, `order_service.rb`).
   const cls = token.match(/^([A-Z]\w*)[#.]/)?.[1];
   const snake = cls?.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  // Angular and Nest name the file `cart.service.ts` or `cart-service.ts`.
+  const homeNames = cls ? [cls, snake, snake.replace(/_(service|component|controller|module|pipe|guard|directive|store|repository|resolver)$/, '.$1'), snake.replace(/_/g, '-')] : [];
   const home = fn && (backticked(ctx.line || '').find((t) => t !== token && /\.\w+$/.test(t) && fs.existsSync(path.join(root, t))) ||
-    (cls && (ctx.files || []).filter((f) => CODE_FILE.test(f) && [cls, snake].includes(path.basename(f).replace(/\.\w+$/, ''))).length === 1 && ctx.files.find((f) => CODE_FILE.test(f) && [cls, snake].includes(path.basename(f).replace(/\.\w+$/, '')))));
+    (cls && (ctx.files || []).filter((f) => CODE_FILE.test(f) && homeNames.includes(path.basename(f).replace(/\.\w+$/, ''))).length === 1 && ctx.files.find((f) => CODE_FILE.test(f) && homeNames.includes(path.basename(f).replace(/\.\w+$/, '')))));
   if (home && !fs.readFileSync(path.join(root, home), 'utf8').includes(fn[1])) return `\`${home}\` has no \`${fn[1]}\``;
   // Only a name the code once had (git history): "use `render()` from Testing Library" names a library call, not one removed.
   if (fn && token.endsWith('()') && fn[1].length >= 4 && ctx.files?.some((f) => CODE_FILE.test(f)) && git(['grep', '-q', '-w', '-F', fn[1], '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root) === null &&

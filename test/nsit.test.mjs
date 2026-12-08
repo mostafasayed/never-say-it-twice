@@ -2695,3 +2695,57 @@ test('final round: making a link inside a banned folder is a write there', () =>
   assert.equal(bash('ln -sf ../app.ts src/generated/a.ts'), 'deny');
   assert.ok(!bash('ln -s src/generated/a.ts docs/a.ts'), 'a link elsewhere that points into the folder only reads it');
 });
+
+test('round 22: the title list moves on, kind1 is not kind15, and a rule off the list comes up on one keyword', () => {
+  const p = project();
+  for (let n = 1; n <= 18; n++) add(p, { text: `Rule ${n}: widgets of kind${n} need a review`, why: 'x', scope: { keywords: [`kind${n}`, `widget${n}`] } });
+  const listed = (sid) => [...ctx(p.hook('session-start', { session_id: sid, source: 'startup' })).matchAll(/\b(r\d+) "/g)].map((m) => m[1]);
+  const first = listed('a'), second = listed('b');
+  assert.equal(first.length, 12);
+  assert.ok(second.some((id) => !first.includes(id)), 'the next session lists the ones left off');
+  const prompt = (sid, text) => ctx(p.hook('user-prompt', { session_id: sid, prompt: text }));
+  const got = prompt('b', 'review the kind15 thing');
+  assert.match(got, /kind15/);
+  assert.doesNotMatch(got, /kind1 need/);
+  // Off the list, a single keyword or its usual other word is enough.
+  add(p, { text: 'Cache keys must include the tenant id', why: 'tenants saw each other\'s data', scope: { keywords: ['cache', 'caching', 'redis', 'memoize'] } });
+  const off = ['c', 'd', 'e', 'f'].find((sid) => !listed(sid).includes('r19'));
+  assert.ok(off, 'r19 is left off the list in some session');
+  assert.match(prompt(off, 'memoise the tax call'), /tenant id/);
+});
+
+test('round 22: a bare folder name that opens the sentence scopes the rule; business nouns do not', () => {
+  const dirs = ['e2e', 'server', 'client', 'docs', 'scripts', 'infra', 'mobile', 'api', 'web', 'migrations', 'test'];
+  const p = project(Object.fromEntries(dirs.map((d) => [`${d}/x.txt`, 'x'])));
+  const paths = (text) => { add(p, { text, why: 'x' }); const r = JSON.parse(p.read('.claude/nsit/rules.json')).rules.at(-1); return r.scope.paths; };
+  const scoped = {
+    'e2e specs must not depend on seeded data order': 'e2e', 'Client code may not read process.env': 'client',
+    'On the server, never trust client-supplied prices': 'server', 'Mobile screens use the shared theme tokens': 'mobile',
+    'Migrations are append-only: never edit one that has shipped': 'migrations', 'The api package returns problem+json errors': 'api',
+    'Scripts must be idempotent': 'scripts', 'Docs pages need a last-reviewed date': 'docs',
+  };
+  for (const [text, d] of Object.entries(scoped)) assert.deepEqual(paths(text), [`${d}/**`], text);
+  for (const text of ['Server costs are reviewed monthly', 'Infra questions go to the platform channel', 'API keys are never committed',
+    'Test before you push', 'Migrations to the new billing provider happen in Q2', 'Tests must pass before merge']) assert.deepEqual(paths(text), [], text);
+});
+
+test('round 22: stale lines on Angular, Ktor and Flask projects', () => {
+  const stale = (files, lines) => {
+    const p = project({ ...files, 'CLAUDE.md': lines.join('\n') + '\n' });
+    const out = ctx(p.hook('session-start', { source: 'startup' }));
+    return lines.filter((l) => out.includes(l));
+  };
+  const angular = ['The component library is PrimeNG.', 'Cart lines are added with `CartService.addItem()`.', 'The workspace is a plain Angular CLI project, no Nx.'];
+  assert.deepEqual(stale({
+    'package.json': JSON.stringify({ dependencies: { '@angular/core': '18.0.0', '@angular/material': '18.0.0' }, devDependencies: { nx: '19.0.0' } }),
+    'nx.json': '{}', 'src/app/cart.service.ts': 'export class CartService { addLine() {} }\n',
+  }, [...angular, 'Components use Angular Material.']), angular);
+  const ktor = ['The server is Spring Boot.', 'The app listens on port 3000 (see application.conf).'];
+  assert.deepEqual(stale({
+    'build.gradle.kts': 'plugins { id("io.ktor.plugin") }\ndependencies { implementation("io.ktor:ktor-server-netty") }\n',
+    'src/main/resources/application.conf': 'ktor { deployment { port = 8080 } }\n', 'src/main/kotlin/App.kt': 'fun main() {}\n',
+  }, [...ktor, 'The server is Ktor.', 'The server is Ubuntu 22.04 in production.']), ktor);
+  const flask = ['The app server is uvicorn.', 'There is no static typing.'];
+  assert.deepEqual(stale({ 'requirements.txt': 'flask\ngunicorn\n', 'requirements-dev.txt': 'mypy\n', 'app.py': 'import flask\n' },
+    [...flask, 'The app server is gunicorn.']), flask);
+});

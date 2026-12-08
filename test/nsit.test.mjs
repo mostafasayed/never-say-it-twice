@@ -2457,7 +2457,8 @@ test('round 11: Java and .NET manifests, recall for a noun of another thing, ins
   add(q, { text: 'Cache keys must include the tenant id', why: 'a leak', scope: { keywords: ['cache', 'caching', 'redis', 'memoize'] } });
   const ids = (t) => ctx(q.hook('user-prompt', { prompt: t, session_id: `s-${Math.random()}` })).match(/`r\d+`/g) || [];
   for (const t of ['clear the build cache and retry', 'bump redis client types', 'docker layer caching in CI is broken']) assert.deepEqual(ids(t), [], t);
-  for (const t of ['cache the user profile lookup', 'add redis in front of the search endpoint', 'bust the cached totals']) assert.deepEqual(ids(t), ['`r1`'], t);
+  for (const t of ['cache the user profile lookup per tenant', 'add redis in front of the search endpoint']) assert.deepEqual(ids(t), ['`r1`'], t);
+  assert.deepEqual(ids('bust the cached totals'), [], 'one word in another sense: the session-start list covers it');
 
   const b = project({ 'package.json': '{}', 'pnpm-lock.yaml': '' });
   add(b, { text: 'Never use npm install; use pnpm', why: 'pnpm lockfile', enforce: { commands: ['npm install'] } });
@@ -2482,7 +2483,7 @@ test('round 12: the thing being made, synonyms, Flutter and Terraform, read-only
   const ids = (t) => ctx(q.hook('user-prompt', { prompt: t, session_id: `s-${Math.random()}` })).match(/`r\d+`/g) || [];
   assert.deepEqual(ids('add a GET /health endpoint'), ['`r1`']);
   assert.deepEqual(ids('create a /v2/users handler'), ['`r1`'], 'a synonym of endpoint');
-  assert.deepEqual(ids('let users attach a PDF to a ticket'), ['`r2`']);
+  assert.deepEqual(ids('let users upload a PDF attachment to a ticket'), ['`r2`']);
   for (const t of ['route the build output to dist/', 'copy the fixtures folder to tmp', 'sort the imports']) assert.deepEqual(ids(t), [], t);
 
   const tf = project({
@@ -2590,4 +2591,26 @@ test('round 15: any top-level config file, deno tasks, Scala, a Deno runtime, th
   const g = project({ 'src/generated/a.ts': 'x' });
   add(g, { text: "Don't edit generated code", why: 'regenerated', enforce: { paths: ['src/generated/'] } });
   assert.equal(decision(g.hook('pre-tool', { session_id: 'st', tool_name: 'Bash', tool_input: { command: 'git stash show -p stash@{0} -- src/generated | git apply' } })), 'deny');
+});
+
+test('round 16: strict recall, tools kept outside the repo, dotfiles and bang methods, and unstaging', () => {
+  const q = project({});
+  add(q, { text: 'Cache reads through Redis with a 60s TTL', why: 'load', scope: { keywords: ['cache'] } });
+  const ids = (t) => ctx(q.hook('user-prompt', { prompt: t, session_id: `s-${Math.random()}` })).match(/`r\d+`/g) || [];
+  assert.deepEqual(ids('clear the browser cache on my laptop'), [], 'one keyword alone, nothing else of the rule');
+  assert.deepEqual(ids('cache the profile reads per tenant'), ['`r1`'], 'a second word of the rule');
+
+  const d = project({
+    'CLAUDE.md': '# P\n- Secrets are fetched from Vault at runtime.\n- Tokens are issued by Keycloak via the gateway.\n- Lint config lives in `.clang-tidy`.\n- Moves go through `advance!` in `lib/game.rb`.\n- Plots use Makie.\n',
+    'package.json': '{"name":"x","dependencies":{"express":"^4"}}', 'lib/game.rb': 'def move\nend\n', 'src/a.js': 'x',
+  });
+  const out = d.run(['check']);
+  for (const n of [2, 3]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} names something outside this repo`);
+  for (const n of [4, 5, 6]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
+
+  const g = project({ 'src/generated/a.ts': 'x' });
+  add(g, { text: "Don't edit generated code", why: 'regenerated', enforce: { paths: ['src/generated/'] } });
+  const bash = (c) => decision(g.hook('pre-tool', { session_id: 'gi', tool_name: 'Bash', tool_input: { command: c } }));
+  for (const c of ['git restore --staged src/generated/a.ts', 'git rm --cached src/generated/a.ts', 'git rm -r --cached src/generated']) assert.ok(!bash(c), c);
+  assert.equal(bash('git restore src/generated/a.ts'), 'deny');
 });

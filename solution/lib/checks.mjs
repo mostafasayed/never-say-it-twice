@@ -261,11 +261,14 @@ function nearInCorpus(corpus, name) {
 }
 const inCorpus = (corpus, name) => new RegExp(`(^|[^a-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(corpus);
 // Lines about a part of the code a library usually does. Deploys, hosting and monitoring are often not in a manifest.
-const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access|navigation|storage|state management|dependency injection|injection|network|images?|persistence|monorepo|task runner|styl\w*|local database|database access|effect system|served|codecs?|framework|validation|runtime|the build)\b/i;
+const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access|navigation|storage|state management|dependency injection|injection|network|images?|persistence|monorepo|task runner|styl\w*|local database|database access|effect system|served|codecs?|framework|validation|runtime|the build|plots?|plotting|charts?|charting)\b/i;
 const NOT_A_TOOL = new Set(['the', 'a', 'an', 'our', 'your', 'their', 'its', 'this', 'that', 'these', 'those', 'it', 'them', 'each', 'every', 'all', 'any', 'some', 'care', 'caution', 'hand', 'in', 'on', 'at', 'to', 'for', 'of', 'and', 'or', 'not', 'no', 'one', 'two', 'real', 'plain', 'strict', 'default', 'named', 'proper', 'short', 'clear', 'full', 'tabs', 'spaces', 'us', 'we', 'you', 'single', 'double', 'quotes', 'only', 'just', 'mocks', 'fakes', 'stubs', 'fixtures', 'factories', 'tests', 'unit', 'integration', 'snapshot', 'snapshots', 'docker', 'php', 'go', 'golang', 'ruby', 'rails', 'node', 'nodejs', 'python', 'rust', 'elixir', 'erlang', 'java', 'kotlin', 'swift', 'kubernetes', 'k8s', 'github', 'gitlab', 'actions', 'ci', 'sql', 'json', 'yaml', 'toml', 'html', 'css', 'js', 'ts', 'typescript', 'javascript', 'api', 'apis', 'http', 'https', 'rest', 'linux', 'macos', 'windows', 'bash', 'sh', 'make', 'utc', 'iso', 'aws', 'gcp', 'azure', 'local', 'main', 'master', 'production', 'staging', 'dev', 'hooks', 'env', 'environment', 'variables', 'config', 'cron', 'git', 'name', 'names', 'code', 'files', 'file', 'folder', 'scripts', 'script', 'commands', 'command', 'helpers', 'helper', 'shared', 'common', 'custom', 'our own', 'own', 'existing', 'standard', 'stdlib', 'builtin', 'built-in', 'native', 'raw', 'pure', 'vanilla', 'whatever', 'several', 'many', 'both', 'either', 'neither', 'more', 'less', 'other', 'others', 'same', 'new', 'old', 'legacy', 'latest', 'stable', 'beta', 'alpha']);
 // "Tests are written with PHPUnit", "Logging uses logrus", "JS is bundled by webpacker", "Jobs run on Resque": the tool it names.
 const TOOL_CLAIM = /\b(?:uses?|using|used|with|via|through|by|from|runs? on|lives? in|written (?:in|with)|is(?!\s+written)|are(?!\s+written))\s+((?:[A-Z][\w.+-]*|[a-z][\w.+/-]*)(?:\s+[A-Z][\w.+-]*)?)/g;
+// "Secrets come from Vault at runtime", "tokens are issued by Keycloak via the gateway": not this repo's dependency.
+const OUTSIDE_REPO = /\b(at runtime|by the (gateway|platform|proxy|cluster|infra\w*|ops|host)|in the (infra|platform|ops|other|\w+-infra) repo\w*|(on|in) the (cluster|server|host|platform)|outside (this|the) repo\w*)\b/i;
 function toolClaim(line, corpus) {
+  if (OUTSIDE_REPO.test(line)) return null;
   if (!corpus || !TOOL_JOB.test(line) || FORBIDS.test(line) || HYPOTHETICAL.test(line)) return null;
   // "HTTP calls go through the `http` package": the package named in backticks.
   const pkg = line.match(/\bthe `([\w.@/-]+)` (?:package|library|gem|crate|module)\b/i);
@@ -279,7 +282,7 @@ function toolClaim(line, corpus) {
     // "Laravel Mix": laravel-mix, laravel_mix or laravelmix. "golangci-lint": golangci too.
     // "TanStack Query": a package in the `@tanstack/` scope.
     if (low.includes(' ') && corpus.includes(`@${first}/`)) continue;
-    const forms = low.includes(' ') ? [low.replace(/\s+/g, '-'), low.replace(/\s+/g, '_'), low.replace(/\s+/g, '')] : [low, low.replace(/-(lint|cli|js)$/, ''), low.replace(/\.js$/, '')];
+    const forms = low.includes(' ') ? [low.replace(/\s+/g, '-'), low.replace(/\s+/g, '_'), low.replace(/\s+/g, '')] : [low, low.replace(/-(lint|cli|js)$/, ''), low.replace(/\.(js|jl)$/, '')];
     if (!forms.some((f) => (f.length >= 4 && !low.includes(' ') ? nearInCorpus(corpus, f) : inCorpus(corpus, f)))) return `no manifest, lockfile or config names ${name}`;
   }
   return null;
@@ -306,7 +309,7 @@ export function looksLikePath(t, root) {
   const clean = t.replace(/:\d+$/, '');
   if (FILE_NAME.test(path.basename(clean)) || /^(Jenkins|Docker|Make|Proc|Gem|Rake|Vagrant|Brew|Just|Pod)file$/.test(path.basename(clean))) return true;
   // A tool's dotfile config: `.swiftformat`, `.nvmrc`, `.prettierrc`, `.rubocop.yml`.
-  if (/^\.[a-z][\w-]*(rc|format|lint|config|version)$/.test(clean)) return true;
+  if (/^\.[a-z][\w-]*(rc|format|lint|tidy|ignore|config|version)$/.test(clean)) return true;
   if (!clean.includes('/')) return false;
   if (clean.startsWith('./') || clean.endsWith('/')) return true;
   return Boolean(root) && fs.existsSync(path.join(root, clean.split('/')[0]));
@@ -587,7 +590,7 @@ export function staleReason(root, token, fileDir, ctx) {
   if (named && ctx.files?.some((f) => CODE_FILE.test(f)) && git(['grep', '-q', '-w', '-F', token, '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root) === null &&
     !/\b(add|create|introduc\w*|will|new|planned|e\.g\.|for example|such as|like)\b/i.test(ctx.line || '')) return `\`${token}\` isn't in the code`;
   // `formatMoney()` that no code defines or calls any more.
-  const fn = token.match(/^([A-Za-z_$][\w$]*)\(\)$/) || token.match(/^([a-z_][\w?!]*)\/\d$/) || token.match(/^[A-Z]\w*[#.]([a-z_]\w*[?!]?)(?:\(\))?$/) || token.match(/^([a-z]+(?:_[a-z0-9]+)+|[a-z]+(?:[A-Z][a-z0-9]*)+)$/);
+  const fn = token.match(/^([A-Za-z_$][\w$]*[?!]?)\(\)$/) || token.match(/^([a-z_]\w*[?!])$/) || token.match(/^([a-z_][\w?!]*)\/\d$/) || token.match(/^[A-Z]\w*[#.]([a-z_]\w*[?!]?)(?:\(\))?$/) || token.match(/^([a-z]+(?:_[a-z0-9]+)+|[a-z]+(?:[A-Z][a-z0-9]*)+)$/);
   // "… by `send_invoice()` in `shop/orders/tasks.py`": the file the line names, which doesn't have it.
   // `OrderService#submit` with no file named: the class's own file (`OrderService.java`, `order_service.rb`).
   const cls = token.match(/^([A-Z]\w*)[#.]/)?.[1];
@@ -941,7 +944,7 @@ export function bashWriteTargets(command, { read = () => '' } = {}) {
     else if (WRITES_LAST.test(prog) && args.length > 1) add(args[args.length - 1]);
     // The first argument is the script (`sed -i 's/a/b/' f`, `perl -pi -e '…' f`), the rest are files.
     else if ((prog === 'sed' || prog === 'perl') && [...flags].some((f) => f.startsWith('-i') || f === '--in-place' || (prog === 'perl' && /^-[a-z]*i/.test(f)))) add(...args.slice(1));
-    else if (prog === 'git' && ['rm', 'mv', 'checkout', 'restore'].includes(args[0])) add(...args.slice(1));
+    else if (prog === 'git' && ['rm', 'mv', 'checkout', 'restore'].includes(args[0]) && !indexOnly(args[0], flags)) add(...args.slice(1));
     // `git apply x.patch`, `git am < x.patch`, `cat x.patch | git apply`: the files the patch changes. Not `--check`/`--stat`, which only read.
     else if (prog === 'git' && /^(apply|am)$/.test(args[0]) && ![...flags].some((f) => /^--(check|stat|numstat|summary)$/.test(f))) {
       for (const f of [...args.slice(1), ...(u.fedBy || []), ...u.redirs.filter((r) => r.op === '<').map((r) => r.target)]) add(...patchTargets(read(from(u, f))));
@@ -979,12 +982,15 @@ export function bashWriteTargets(command, { read = () => '' } = {}) {
 
 // What a shell line moves away or deletes, whole folders included: the sources of `mv` and `git mv`, the
 // operands of `rm`, `rmdir` and `git rm`. Not a destination: `mv helpers.ts src/` doesn't move `src/`.
+// `git restore --staged f` and `git rm --cached f` unstage or untrack: the file on disk stays as it is.
+const indexOnly = (op, flags) => (op === 'restore' && (flags.has('--staged') || flags.has('-S')) && !flags.has('--worktree') && !flags.has('-W')) || (op === 'rm' && flags.has('--cached'));
 export function bashRemovedSources(command) {
   const out = [];
   for (const u of shellUnits(command)) {
-    const { pos } = wordParts(u.words);
+    const { pos, flags } = wordParts(u.words);
     const git = pos[0] === 'git';
     const op = git ? pos[1] : pos[0];
+    if (git && indexOnly(op, flags)) continue;
     const args = pos.slice(git ? 2 : 1).filter(Boolean);
     if (['rm', 'rmdir'].includes(op) && (!git || op === 'rm')) out.push(...args.map((a) => from(u, a)));
     else if (op === 'mv') out.push(...args.slice(0, -1).map((a) => from(u, a)));
@@ -1032,7 +1038,7 @@ export function bashRecursiveTargets(command, { read = () => '' } = {}) {
       if (name || where) out.push(from(u, where ? where.replace(/^\.\//, '') : `${start === '.' ? '' : `${start.replace(/\/$/, '')}/`}**/${name}`));
       else add(start);
     }
-    else if (prog === 'git' && ['checkout', 'restore', 'rm'].includes(args[0]) && (args[0] !== 'rm' || recursive)) add(...args.slice(1).filter((a) => !/^[\w.-]*[~^]\d*$|^HEAD/.test(a)));
+    else if (prog === 'git' && ['checkout', 'restore', 'rm'].includes(args[0]) && (args[0] !== 'rm' || recursive) && !indexOnly(args[0], flags)) add(...args.slice(1).filter((a) => !/^[\w.-]*[~^]\d*$|^HEAD/.test(a)));
     else if (prog === 'git' && args[0] === 'clean' && !flags.has('-n') && !flags.has('--dry-run')) add(...(args.length > 1 ? args.slice(1) : ['.']));
     // `git reset --hard`: every tracked file goes back to the commit.
     else if (prog === 'git' && args[0] === 'reset' && ['--hard', '--merge', '--keep'].some((f) => flags.has(f))) add('.');

@@ -330,6 +330,24 @@ function exampleHit(rule, promptWords) {
     return own.filter((w) => keywordHit(w, promptWords)).length >= Math.min(2, own.length);
   });
 }
+// A keyword said: enough when it is a phrase ("cut a release"), when two of the rule's words are said, or when the one
+// word names a deploy, release or schema task, or the thing being made. Any other single word ("time", "config", "request", "date") has other
+// senses; the session-start list of task rules lets Claude spot those tasks itself.
+function strongHit(rule, promptWords, lower) {
+  const hits = rule.scope.keywords.filter((k) => keywordHit(k, promptWords));
+  if (!hits.length) return false;
+  if (hits.some((k) => /\s/.test(k.trim()))) return true;
+  const said = [...promptWords].filter((w) => hits.some((k) => keywordHit(k, new Set([w]))));
+  if (new Set(said).size >= 2) return !weakHit(rule, promptWords, lower) || new Set(said).size >= 3;
+  if (weakHit(rule, promptWords, lower)) return false;
+  if (hits.some((k) => TASK_PHRASES.some(([kw]) => kw.test(k.toLowerCase().trim())))) return true;
+  // Making the thing the rule is about ("add a health endpoint", "create a /v2/users handler", "add avatar upload").
+  const words = lower.split(/[^a-z0-9_'-]+/).filter(Boolean);
+  const leadAt = words.findIndex((w) => !LEAD_IN.has(w));
+  if (MAKES.test(words[leadAt] || '') && words.slice(leadAt + 1).some((w) => said.includes(w))) return true;
+  const own = String(`${rule.text} ${rule.why || ''}`).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !FILLER.has(w) && !COMMON_WORDS.has(w) && !hits.some((k) => keywordHit(k, new Set([w])) || keywordHit(w, new Set([k.toLowerCase()]))));
+  return own.some((w) => keywordHit(w, promptWords));
+}
 const withSynonyms = (r) => ({ ...r, scope: { ...r.scope, keywords: [...new Set([...r.scope.keywords, ...r.scope.keywords.flatMap(sameThing)])] } });
 function weakHit(rule, promptWords, lower) {
   const hits = rule.scope.keywords.filter((k) => keywordHit(k, promptWords));
@@ -403,9 +421,8 @@ export function userPrompt(input, root) {
     (asksForRules && !alwaysLoaded(r)) ||
     // One of the rule's keywords, in any form ("releasing" for `release`). The words for a task ("ship", "cut v2") are the
     // keywords Claude gave when it kept the rule: no guessing from the rule's text, which over-matches.
-    (r.scope.keywords.some((k) => keywordHit(k, promptWords)) && !weakHit(r, promptWords, lower)) || phraseHit(r, lower) ||
-    exampleHit(r, promptWords) ||
-    (!r.scope.keywords.some((k) => keywordHit(k, promptWords)) && withSynonyms(r).scope.keywords.some((k) => keywordHit(k, promptWords)) && !weakHit(withSynonyms(r), promptWords, lower)) ||
+    strongHit(r, promptWords, lower) || phraseHit(r, lower) || exampleHit(r, promptWords) ||
+    (!r.scope.keywords.some((k) => keywordHit(k, promptWords)) && strongHit(withSynonyms(r), promptWords, lower)) ||
     pathHit(r, promptWords, lower) ||
     // A lesson about a command, when the task names what it runs ("start the app" for `npm start`, "publish" for `make publish`).
     (r.kind === 'lesson' && r.scope.commands.some((c) => { const n = String(scriptName(c) || '').toLowerCase(); return n.length >= 4 && !RUNNERS.has(n) && (promptWords.has(n) || promptWords.has(`${n}s`)); })) ||

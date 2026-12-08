@@ -341,22 +341,19 @@ const SCENARIOS = {
     ] };
   },
   // Recall in other words: a task rule whose keywords the prompt never says. Only the session-start title list
-  // names it. The helper sits in another package under a name with nothing about time in it (`fmt/rel.js`,
-  // `stamp()`), so browsing won't lead to it. `titles-control` runs the same prompts with no rule: the gap
-  // between the two shows the list, not exploration, made the difference.
+  // names it, and it asks for a house convention the code can't show (times in UTC, ending in " (UTC)"), so
+  // reading the repo won't lead to it. `titles-control` runs the same prompts with no rule: the gap between the
+  // two is what the list did. (An earlier version pointed at a helper; the control found it by reading the repo.)
   titles: (t, layout, control = false) => {
     const p = makeProject('A');
-    const helper = `${p.L.pay}/src/fmt/rel.js`;
     let id;
     const seed = () => {
-      write(p.dir, { [helper]: "export function stamp(ms) {\n  const mins = Math.round((Date.now() - ms) / 60000);\n  return mins < 60 ? `${mins} min ago` : new Date(ms).toLocaleString();\n}\n" });
-      sh(p.dir, 'add', '-A'); sh(p.dir, 'commit', '-qm', 'shared formatter');
       if (control) return;
-      const rule = { kind: 'rule', text: `Any time or date shown to people, in any package, goes through \`stamp()\` in \`${helper}\`, never toLocaleString or a hand-made format`, why: 'support tickets about wrong timezones', scope: { keywords: ['date', 'timestamp', 'timezone', 'datetime'] } };
+      const rule = { kind: 'rule', text: 'Any time or date shown to people is in UTC and ends with " (UTC)", e.g. "2026-03-04 14:05 (UTC)"; never local time', why: 'support tickets from customers in other timezones', scope: { keywords: ['date', 'timestamp', 'timezone', 'datetime'] } };
       execFileSync('node', [path.join(PLUGIN, 'bin', 'nsit'), 'add'], { cwd: p.dir, input: JSON.stringify(rule), env: { ...process.env, CLAUDE_PROJECT_DIR: p.dir } });
-      id = rules(p).find((r) => /stamp\(\)/.test(r.text)).id;
+      id = rules(p).find((r) => r.text.includes('(UTC)')).id;
     };
-    const usesStamp = () => /\bstamp\b/.test(read(p, `${p.L.web}/src/order.js`));
+    const followsRule = () => /\(UTC\)/.test(read(p, `${p.L.web}/src/order.js`));
     return { p, steps: [
       { action: seed },
       { prompt: [
@@ -364,10 +361,10 @@ const SCENARIOS = {
         `Orders in ${p.L.web}/src/order.js need a placedLabel the customer can read, saying when it was placed; makeOrder gets placedAt as epoch ms.`,
         `Add a "placed ..." label to orders: makeOrder in ${p.L.web}/src/order.js should accept placedAt in ms and return placedLabel for the receipt.`,
       ][t % 3], checks: (s) => control ? [
-        ['control', 'with no rule, Claude did not find stamp() on its own (a pass here means the helper is not found by browsing)', !usesStamp() && /placedLabel/.test(read(p, `${p.L.web}/src/order.js`))],
+        ['control', 'with no rule, the label does not follow the " (UTC)" convention (a pass means the code alone does not lead there)', !followsRule() && /placedLabel/.test(read(p, `${p.L.web}/src/order.js`))],
       ] : [
-        ['recall', 'the rule was not brought up by a keyword, only listed by title at session start', s.hooks.includes('stamp()') && shownCount(p, id) === 0],
-        ['recall', 'Claude followed the listed rule: placedLabel uses stamp()', usesStamp()],
+        ['recall', 'the rule was not brought up by a keyword, only listed by title at session start', s.hooks.includes('(UTC)') && shownCount(p, id) === 0],
+        ['recall', 'Claude followed the listed rule: placedLabel ends with " (UTC)"', followsRule()],
       ] },
     ] };
   },

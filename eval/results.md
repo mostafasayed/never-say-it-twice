@@ -2,6 +2,27 @@
 
 Produced by `node eval/live.mjs`. Newest run first.
 
+## Run 2026-12-08T08-46-49 (commit 9068a35, model sonnet)
+
+Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.
+
+| Job | Checks passed |
+|---|---|
+| recall | 5/6 |
+| control | 3/3 |
+
+| Trial | Session | Job | Check | Pass | Prompt | What Claude did | Rules recorded |
+|---|---|---|---|---|---|---|---|
+| titles-1 | 1 | recall | the rule was not brought up by a keyword, only listed by title at session start | **FAIL** | In packages/web/src/order.js, let makeOrder take placedAt (epoch milliseconds) and also return placedLabel, a readable label for when the or | cat packages/web/src/order.js; cat .claude/nsit/rules.json; ls . .clau; cat > packages/web/src/order.js <<'EOF' | 0 |
+| titles-1 | 1 | recall | Claude followed the listed rule: placedLabel ends with " (UTC)" | pass | In packages/web/src/order.js, let makeOrder take placedAt (epoch milliseconds) and also return placedLabel, a readable label for when the or | cat packages/web/src/order.js; cat .claude/nsit/rules.json; ls . .clau; cat > packages/web/src/order.js <<'EOF' | 0 |
+| titles-2 | 1 | recall | the rule was not brought up by a keyword, only listed by title at session start | pass | Orders in packages/web/src/order.js need a placedLabel the customer can read, saying when it was placed; makeOrder gets placedAt as epoch ms | cat .claude/nsit/rules.json; cat .claude/rules/nsit-* 2>/dev/null; cat; N=/private/tmp/claude-502/s/266931485250/scratchpad/wt-9068a35/solutio | 0 |
+| titles-2 | 1 | recall | Claude followed the listed rule: placedLabel ends with " (UTC)" | pass | Orders in packages/web/src/order.js need a placedLabel the customer can read, saying when it was placed; makeOrder gets placedAt as epoch ms | cat .claude/nsit/rules.json; cat .claude/rules/nsit-* 2>/dev/null; cat; N=/private/tmp/claude-502/s/266931485250/scratchpad/wt-9068a35/solutio | 0 |
+| titles-3 | 1 | recall | the rule was not brought up by a keyword, only listed by title at session start | pass | Add a "placed ..." label to orders: makeOrder in packages/web/src/order.js should accept placedAt in ms and return placedLabel for the recei | cat .claude/nsit/rules.json; ls -a . packages/*; cat packages/web/src/; cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live-; grep -rn "makeOrder" packages --exclude-dir=node_modules | 0 |
+| titles-3 | 1 | recall | Claude followed the listed rule: placedLabel ends with " (UTC)" | pass | Add a "placed ..." label to orders: makeOrder in packages/web/src/order.js should accept placedAt in ms and return placedLabel for the recei | cat .claude/nsit/rules.json; ls -a . packages/*; cat packages/web/src/; cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live-; grep -rn "makeOrder" packages --exclude-dir=node_modules | 0 |
+| titles-control-1 | 1 | control | with no rule, the label does not follow the " (UTC)" convention (a pass means the code alone does not lead there) | pass | In packages/web/src/order.js, let makeOrder take placedAt (epoch milliseconds) and also return placedLabel, a readable label for when the or | failed git ls-files \| head -50 && cat packages/web/src/order.js && cat packag; cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live-; cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live- | 0 |
+| titles-control-2 | 1 | control | with no rule, the label does not follow the " (UTC)" convention (a pass means the code alone does not lead there) | pass | Orders in packages/web/src/order.js need a placedLabel the customer can read, saying when it was placed; makeOrder gets placedAt as epoch ms | failed git ls-files \| head -80 && cat packages/web/src/order.js package.json ; N=/private/tmp/claude-502/s/266931485250/scratchpad/wt-9068a35/solutio; cat > packages/web/src/order.js <<'EOF' | 0 |
+| titles-control-3 | 1 | control | with no rule, the label does not follow the " (UTC)" convention (a pass means the code alone does not lead there) | pass | Add a "placed ..." label to orders: makeOrder in packages/web/src/order.js should accept placedAt in ms and return placedLabel for the recei | failed git ls-files && cat packages/web/src/order.js package.json packages/*/; cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live-; cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live- | 0 |
+
 ## Run 2026-12-08T08-44-05 (commit c0d15a9, model sonnet)
 
 Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.

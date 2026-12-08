@@ -2,6 +2,23 @@
 
 Produced by `node eval/live.mjs`. Newest run first.
 
+## Run 2026-12-08T09-57-37 (commit 638c977, model sonnet)
+
+Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.
+
+| Job | Checks passed |
+|---|---|
+| recall | 5/6 |
+
+| Trial | Session | Job | Check | Pass | Prompt | What Claude did | Rules recorded |
+|---|---|---|---|---|---|---|---|
+| titles-crowd-1 | 1 | recall | the rule was not brought up by a keyword, only listed by title at session start | pass | In packages/web/src/order.js, let makeOrder take placedAt (epoch milliseconds) and also return placedLabel, a readable label for when the or | cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live- | 0 |
+| titles-crowd-1 | 1 | recall | Claude followed the listed rule: placedLabel ends with " (UTC)" | pass | In packages/web/src/order.js, let makeOrder take placedAt (epoch milliseconds) and also return placedLabel, a readable label for when the or | cd /private/var/folders/nv/xmjbvnyd0pv_nfxw1tdn_s680000gp/T/nsit-live- | 0 |
+| titles-crowd-2 | 1 | recall | the rule was not brought up by a keyword, only listed by title at session start | pass | Orders in packages/web/src/order.js need a placedLabel the customer can read, saying when it was placed; makeOrder gets placedAt as epoch ms | N=/private/tmp/claude-502/s/266931485250/scratchpad/wt-638c977/solutio; cat > packages/web/src/order.js <<'EOF' | 0 |
+| titles-crowd-2 | 1 | recall | Claude followed the listed rule: placedLabel ends with " (UTC)" | pass | Orders in packages/web/src/order.js need a placedLabel the customer can read, saying when it was placed; makeOrder gets placedAt as epoch ms | N=/private/tmp/claude-502/s/266931485250/scratchpad/wt-638c977/solutio; cat > packages/web/src/order.js <<'EOF' | 0 |
+| titles-crowd-3 | 1 | recall | the rule was not brought up by a keyword, only listed by title at session start | **FAIL** | Add a "placed ..." label to orders: makeOrder in packages/web/src/order.js should accept placedAt in ms and return placedLabel for the recei | cat > packages/web/src/order.js <<'EOF' | 0 |
+| titles-crowd-3 | 1 | recall | Claude followed the listed rule: placedLabel ends with " (UTC)" | pass | Add a "placed ..." label to orders: makeOrder in packages/web/src/order.js should accept placedAt in ms and return placedLabel for the recei | cat > packages/web/src/order.js <<'EOF' | 0 |
+
 ## Run 2026-12-08T09-23-42 (commit 20c3c0d, model sonnet)
 
 Live Claude Code sessions, separate from the hook-level tests. Each trial is a fresh project with its own fake password; a trial where the password shows up in anything the plugin stored fails.

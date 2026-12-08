@@ -92,15 +92,16 @@ async function main() {
     case 'list': {
       const s = store.load(root);
       const { usage } = store.loadState(root);
-      const live = store.active(s);
+      // `nsit list r4`: that one rule, so reading one rule doesn't mean reading the whole store.
+      const live = store.active(s).filter((r) => !arg || r.id === arg);
       if (s.corrupt) console.log(`${s.corrupt} cannot be read: fix the JSON (or the git conflict) first.`);
-      else if (!live.length) console.log('No rules kept yet.');
+      else if (!live.length) console.log(arg ? `No active rule ${arg}.` : 'No rules kept yet.');
       for (const r of live) {
         const u = usage[r.id];
         const health = store.alwaysLoaded(r) ? 'always loaded' : u ? `brought up ${u.shown}×, blocked ${u.blocked}×` : 'not brought up yet';
         console.log(`${r.id}  ${r.text}\n     why: ${r.why} · from: ${r.who}, ${r.when}${r.source ? ` (${r.source})` : ''}\n     applies: ${store.describeScope(r)}${r.until ? ` · ends ${store.describeUntil(r.until)}` : ''}${r.enforce ? ' · enforced' : ''}${r.check ? ' · checked' : ''}${r.stale ? ` · possibly stale: ${r.stale}` : ''} · ${health}`);
       }
-      const ended = s.rules.filter((r) => r.status !== 'active').slice(-5);
+      const ended = arg ? [] : s.rules.filter((r) => r.status !== 'active').slice(-5);
       if (ended.length) console.log(`\nRecently ended:\n${ended.map((r) => `${r.id}  ${r.text} (${r.status}${r.endedBecause ? `: ${r.endedBecause}` : r.supersededBy ? ` by ${r.supersededBy}` : ''})`).join('\n')}`);
       return;
     }

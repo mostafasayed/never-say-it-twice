@@ -248,7 +248,7 @@ function projectCorpus(root, files = []) {
   // Any other build or config file at the top (`deno.json`, `build.sbt`, `deps.edn`, `stack.yaml`, `*.cabal`): read as text.
   // Extensionless ones too (`dune-project`, `Makefile`), when small: not a licence or a readme.
   const small = (f) => { try { return fs.statSync(path.join(root, f)).size < 65536; } catch { return false; } };
-  const topConfig = files.filter((f) => !f.includes('/') && (/\.(jsonc?|toml|ya?ml|sbt|sc|gradle|kts|xml|lock|edn|cabal|nimble|opam|zon|properties|conf|clj)$/.test(f) || (/^[\w-]+$/.test(f) && !/^(LICEN[CS]E|COPYING|README|CHANGELOG|AUTHORS|NOTICE|CONTRIBUTING)/i.test(f) && small(f))) && !CORPUS_FILES.includes(f) && !/^(CLAUDE|AGENTS)\b/.test(f));
+  const topConfig = files.filter((f) => !f.includes('/') && (/\.(jsonc?|toml|ya?ml|sbt|sc|gradle|kts|xml|lock|edn|cabal|nimble|opam|zon|properties|conf|config|clj)$/.test(f) || (/^[\w-]+$/.test(f) && !/^(LICEN[CS]E|COPYING|README|CHANGELOG|AUTHORS|NOTICE|CONTRIBUTING)/i.test(f) && small(f))) && !CORPUS_FILES.includes(f) && !/^(CLAUDE|AGENTS)\b/.test(f));
   const manifests = [...CORPUS_FILES, ...nested, ...topConfig, ...files.filter((f) => /^project\/[\w.-]+\.(sbt|scala|properties)$/.test(f))].map(read).join('\n');
   if (!manifests.trim()) return null;
   return [manifests, ...files.filter((f) => f.startsWith('.github/workflows/')).map(read), '\u0000', files.join('\n')].join('\n').toLowerCase();
@@ -276,13 +276,13 @@ const JOB_GROUPS = [
   'gomega testify tasty hspec jest vitest mocha jasmine ava pytest unittest nose nose2 rspec minitest junit testng kotest spock phpunit pest ounit alcotest xunit nunit mstest scalatest munit specs2 catch2 gtest googletest',
   'eslint biome tslint oxlint flake8 ruff pylint rubocop standardrb golangci golint staticcheck ktlint detekt checkstyle phpstan psalm phpcs credo swiftlint',
   'ormolu fourmolu prettier black yapf autopep8 ktfmt swiftformat',
-  'express fastify koa hono hapi nestjs oak flask django fastapi starlette sanic tornado bottle rails sinatra hanami gin echo fiber actix-web axum rocket warp ktor micronaut quarkus laravel symfony phoenix opium dream dart_frog shelf',
+  'express fastify koa hono hapi nestjs oak flask django fastapi starlette sanic tornado bottle rails sinatra hanami gin echo fiber actix-web axum rocket warp ktor micronaut quarkus laravel symfony phoenix opium dream dart_frog shelf cowboy elli',
   'prisma typeorm sequelize drizzle knex mongoose sqlalchemy peewee tortoise gorm diesel sqlx hibernate exposed jooq doctrine ecto',
   'axios got ky node-fetch superagent requests httpx aiohttp urllib3 faraday httparty reqwest okhttp retrofit',
   'webpack vite rollup esbuild parcel turbopack rspack webpacker snowpack',
   'winston pino bunyan logrus zap zerolog loguru structlog serilog nlog log4j logback',
   'pg postgres mysql1 mysql mysql2 sqlite3 better-sqlite3 psycopg psycopg2 asyncpg pymysql',
-  'lwt async eio', 'clap yazap argparse click typer commander yargs', 'dune ocamlbuild oasis', 'nlohmann-json rapidjson simdjson jsoncpp', 'dataframes juliadb',
+  'lwt async eio', 'clap yazap argparse click typer commander yargs', 'dune ocamlbuild oasis', 'nlohmann-json rapidjson simdjson jsoncpp jiffy jsx jsone thoas', 'nock msw', 'dataframes juliadb',
 ].map((g) => g.split(' '));
 // "Secrets come from Vault at runtime", "tokens are issued by Keycloak via the gateway": not this repo's dependency.
 const OUTSIDE_REPO = /\b(at runtime|by the (gateway|platform|proxy|cluster|infra\w*|ops|host)|in the (infra|platform|ops|other|\w+-infra) repo\w*|(on|in) the (cluster|server|host|platform)|outside (this|the) repo\w*)\b/i;
@@ -326,6 +326,21 @@ function toolClaim(line, corpus) {
   return null;
 }
 // "We do not use Devise" while the Gemfile has devise.
+// "No type checking; plain JavaScript" with typescript listed, "no code generation" with build_runner.
+const NO_JOB = [
+  [/\bno (type[ -]?check\w*|typescript|static typ\w*)\b|\bplain javascript\b/i, ['typescript']],
+  [/\bno code[ -]?gen\w*/i, ['build_runner', '@graphql-codegen/cli', 'graphql-codegen', 'openapi-generator', 'sqlc', 'protoc']],
+  [/\bno (linter|linting)\b/i, ['eslint', 'biome', 'ruff', 'rubocop', 'golangci-lint', 'flake8', 'pylint']],
+];
+function deniedJob(line, corpus) {
+  if (!corpus || HYPOTHETICAL.test(line)) return null;
+  const pkgs = corpus.split('\u0000')[0];
+  for (const [said, tools] of NO_JOB) {
+    const have = said.test(line) && tools.find((t) => inCorpus(pkgs, t));
+    if (have) return `the project still lists ${have}`;
+  }
+  return null;
+}
 function deniedTool(line, corpus) {
   const m = corpus && line.match(/\bwe (?:do not|don'?t|no longer) use\s+([A-Za-z][\w.+-]*)/i);
   const name = m?.[1].replace(/[.+-]+$/, '');
@@ -436,6 +451,7 @@ export function lineStale(root, line, ctx) {
     ['minSdk', /\bminSdk(?:Version)?\b\D{0,10}(\d+)/i, () => projectFiles(/build\.gradle(\.kts)?$/).match(/minSdk(?:Version)?\s*=?\s*(\d+)/)?.[1]],
     ['Terraform', /\bterraform\s*(\d\.\d+)(?!\.?\d)/i, () => read('.terraform-version').trim().match(/^(\d\.\d+)/)?.[1] || projectFiles(/\.tf$/).match(/required_version\s*=\s*"[^"\d]*(\d\.\d+)/)?.[1]],
     ['Dart', /\bdart\s*(\d+)(?:\.\d+)?(?!\d|\.\d)/i, () => read('pubspec.yaml').match(/\bsdk:\s*["']?[>=^~\s]*(\d+)\./)?.[1]],
+    ['OTP', /\b(?:erlang\/)?otp\s*(\d{2})(?!\d|\.\d)/i, () => read('rebar.config').match(/minimum_otp_vsn\s*,\s*"(\d+)/)?.[1] || read('.tool-versions').match(/^erlang\s+(\d+)/m)?.[1]],
     ['Zig', /\bzig\s*(\d+\.\d+)(?!\.?\d)/i, () => read('build.zig.zon').match(/minimum_zig_version\s*=\s*"(\d+\.\d+)/)?.[1]],
     ['PHP', /\bphp\s*(\d\.\d+)(?!\.?\d)/i, () => { try { return JSON.parse(read('composer.json') || '{}').require?.php?.match(/(\d\.\d+)/)?.[1]; } catch { return undefined; } }],
   ];
@@ -538,7 +554,7 @@ export function lineStale(root, line, ctx) {
       if (named && !ctx.deps.has(named) && used.length && !used.some((t) => new RegExp(`\\b${t}\\b`, 'i').test(line))) return `the project's manifests have ${used.join(', ')}, not ${named}`;
     }
   }
-  return toolClaim(line, ctx.corpus) || deniedTool(line, ctx.corpus);
+  return toolClaim(line, ctx.corpus) || deniedTool(line, ctx.corpus) || deniedJob(line, ctx.corpus);
 }
 // The version a Dockerfile's base image pins: `FROM ruby:3.2-slim`, `FROM python:3.12`, `FROM node:20-alpine`.
 // `minor`: only a pin with a minor version counts (`python:3` says nothing against "Python 3.11").
@@ -630,7 +646,7 @@ export function staleReason(root, token, fileDir, ctx) {
   if (named && ctx.files?.some((f) => CODE_FILE.test(f)) && git(['grep', '-q', '-w', '-F', token, '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root) === null &&
     !/\b(add|create|introduc\w*|will|new|planned|e\.g\.|for example|such as|like)\b/i.test(ctx.line || '')) return `\`${token}\` isn't in the code`;
   // `formatMoney()` that no code defines or calls any more.
-  const fn = token.match(/^([A-Za-z_$][\w$]*[?!]?)\(\)$/) || token.match(/^([a-z_]\w*[?!])$/) || token.match(/^([a-z_][\w?!]*)\/\d$/) || token.match(/^[A-Z]\w*[#.]([a-z_]\w*[?!]?)(?:\(\))?$/) || token.match(/^([a-z]+(?:_[a-z0-9]+)+|[a-z]+(?:[A-Z][a-z0-9]*)+)$/);
+  const fn = token.match(/^([A-Za-z_$][\w$]*[?!]?)\(\)$/) || token.match(/^([a-z_]\w*[?!])$/) || token.match(/^([a-z_][\w?!]*)\/\d$/) || token.match(/^[a-z_]\w*:([a-z_]\w*)\/\d$/) || token.match(/^[A-Z]\w*[#.]([a-z_]\w*[?!]?)(?:\(\))?$/) || token.match(/^([a-z]+(?:_[a-z0-9]+)+|[a-z]+(?:[A-Z][a-z0-9]*)+)$/);
   // "… by `send_invoice()` in `shop/orders/tasks.py`": the file the line names, which doesn't have it.
   // `OrderService#submit` with no file named: the class's own file (`OrderService.java`, `order_service.rb`).
   const cls = token.match(/^([A-Z]\w*)[#.]/)?.[1];

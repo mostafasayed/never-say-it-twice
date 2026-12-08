@@ -183,7 +183,7 @@ export function sessionStart(input, root) {
   const allTasks = active(store).filter((r) => r.scope.keywords.length && !alwaysLoaded(r) && !endedNow(root, store, r) &&
     (!r.scope.paths.length || r.scope.paths.some((p) => { const d = p.split(/[*?{[]/)[0].replace(/^\.\/|\/+$/g, ''); return !d || !here || d === here || d.startsWith(`${here}/`) || here.startsWith(`${d}/`); })));
   const tasks = allTasks.length > 12 ? [...allTasks].sort((a, b) => (usage[a.id]?.lastSession ?? -1) - (usage[b.id]?.lastSession ?? -1)).slice(0, 12) : allTasks;
-  if (tasks.length) lines.push(`\nTask rules kept for this project, by title (each comes up in full when its task is asked for; if a task is one of these in other words, follow it, the full rule is in .claude/nsit/rules.json): ${tasks.map((r) => `${r.id} "${String(r.text).slice(0, 100)}"`).join('; ')}${allTasks.length > tasks.length ? `; and ${allTasks.length - tasks.length} more (${NSIT} list)` : ''}`);
+  if (tasks.length) lines.push(`\nTask rules kept for this project, by title (each comes up in full when its task is asked for; if a task is one of these in other words, follow it; \`${NSIT} list <id>\` prints that one rule in full): ${tasks.map((r) => `${r.id} "${String(r.text).slice(0, 100)}"`).join('; ')}${allTasks.length > tasks.length ? `; and ${allTasks.length - tasks.length} more (${NSIT} list)` : ''}`);
   // Compaction drops what the hooks brought up earlier in this session: say it again.
   if (input.source === 'compact') {
     const session = loadSession(input.session_id, root);

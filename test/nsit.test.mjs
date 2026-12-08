@@ -2652,3 +2652,22 @@ test('round 19: deploys are ops, package-shaped names, database clients, and the
   for (const n of [2, 6, 7]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right or about ops`);
   for (const n of [3, 4, 5]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
 });
+
+test('round 20: rebar.config, module:function/arity, "no <job>" against a listed tool, and one rule by id', () => {
+  const e = project({
+    'CLAUDE.md': '# P\n- The HTTP server is Elli.\n- JSON is encoded with jiffy.\n- Orders go through `orders:submit/1` in `src/orders.erl`.\n- The HTTP server is Cowboy.\n- Orders go through `orders:place/1` in `src/orders.erl`.\n- We run on OTP 24.\n- We run on OTP 26.\n',
+    'rebar.config': '{deps, [cowboy, jsx, epgsql]}.\n{minimum_otp_vsn, "26"}.\n', 'src/orders.erl': '-module(orders).\n-export([place/1]).\nplace(O) -> O.\n',
+  });
+  const out = e.run(['check']);
+  for (const n of [2, 3, 4, 7]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `Erlang line ${n} is stale`);
+  for (const n of [5, 6, 8]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `Erlang line ${n} is right`);
+  const j = project({ 'CLAUDE.md': '# P\n- No type checking; this is plain JavaScript.\n- No code generation.\n', 'package.json': '{"name":"x","devDependencies":{"typescript":"^5"}}', 'src/a.js': 'x' });
+  const jOut = j.run(['check']);
+  assert.match(jOut, /CLAUDE\.md:2 .*typescript/);
+  assert.doesNotMatch(jOut, /CLAUDE\.md:3 /);
+  add(j, { text: 'First rule', why: 'a', scope: { keywords: ['alpha'] } });
+  add(j, { text: 'Second rule', why: 'b', scope: { keywords: ['beta'] } });
+  const one = j.run(['list', 'r2']);
+  assert.match(one, /Second rule/);
+  assert.doesNotMatch(one, /First rule/);
+});

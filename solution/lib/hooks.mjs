@@ -224,6 +224,26 @@ const DOES_TASK = [
   [/^(migrat|schema)/, /\bmakemigrations\b|\bmigrate\b|^(alembic|flyway|liquibase|dbmate|goose)\b|\b(alter|create|drop)\s+table\b/i],
 ];
 const SUFFIX = /(ing|ed|es|s|e)$/;
+// The usual other words for a few common parts of an app: a rule kept with one of them comes up for the others
+// ("upload" for "attach a PDF", "endpoint" for "a webhook receiver"). Each word is checked like a keyword.
+const SAME_THING = [
+  ['endpoint', 'endpoints', 'route', 'api', 'handler', 'webhook', 'resource', 'controller'],
+  ['upload', 'uploads', 'attachment', 'attach', 'picture', 'avatar', 'drag-and-drop'],
+  ['email', 'emails', 'mail', 'mailer', 'smtp', 'newsletter', 'digest', 'ses'],
+  ['notification', 'notifications', 'notify', 'ping', 'alert'],
+  ['cache', 'caching', 'memoize', 'memoise', 'ttl', 'redis'],
+  ['flag', 'feature flag', 'toggle', 'kill switch', 'gate', 'dark launch'],
+  ['translation', 'translations', 'i18n', 'locale', 'locales', 'copy', 'wording', 'reword', 'tooltip', 'error message'],
+  ['auth', 'authentication', 'login', 'log in', 'sign in', 'sign-in', 'signin', 'session', 'sessions', 'token', 'jwt', 'sso', 'logged in', 'signed out', 'remember-me'],
+  ['performance', 'perf', 'faster', 'slow', 'optimize', 'optimise', 'profile', 'latency'],
+  ['release', 'version bump', 'bump the version', 'changelog', 'publish'],
+  ['payment', 'payments', 'billing', 'checkout', 'invoice', 'invoices', 'stripe', 'refund'],
+  ['schema', 'migration', 'migrations', 'table', 'tables', 'column', 'columns'],
+];
+function sameThing(keyword) {
+  const k = keyword.toLowerCase().trim();
+  return SAME_THING.filter((g) => g.includes(k)).flat().filter((w) => w !== k);
+}
 function keywordHit(keyword, promptWords) {
   const parts = keyword.toLowerCase().split(/[^a-z0-9_-]+/).filter(Boolean);
   // "rollout" said as "roll it out", "setup" as "set it up": the verb and its particle, both in the prompt.
@@ -255,22 +275,42 @@ const FILLER = new Set(['this', 'that', 'with', 'from', 'into', 'when', 'then', 
 // of its own. Not the prompt's first word (the task: "cache the lookup"), a past form ("the cached totals"), or a
 // hyphenated describer ("a password-reset notification").
 const NOT_A_NOUN = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'it', 'its', 'my', 'our', 'your', 'their', 'his', 'her', 'them', 'us', 'me', 'to', 'for', 'of', 'in', 'on', 'at', 'by', 'with', 'from', 'into', 'onto', 'behind', 'before', 'after', 'during', 'about', 'over', 'under', 'via', 'per', 'and', 'or', 'but', 'so', 'then', 'if', 'when', 'once', 'is', 'are', 'was', 'were', 'be', 'been', 'now', 'today', 'tonight', 'tomorrow', 'yesterday', 'soon', 'later', 'asap', 'again', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'week', 'morning', 'evening', 'please', 'first', 'too', 'also', 'here', 'there', 'up', 'out', 'down', 'off', 'all', 'every', 'each', 'some', 'any', 'new', 'old', 'should', 'must', 'will', 'can', 'not', 'no', 'as', 'than', 'why', 'how', 'what', 'which', 'who', 'where']);
+// The request's verb: its first word past "please", "let's", "can you".
+const LEAD_IN = new Set(['please', 'pls', 'lets', "let's", 'let', 'us', 'now', 'can', 'could', 'would', 'you', 'we', 'i', 'just', 'go', 'ahead', 'ok', 'okay', 'so', 'quickly', 'need', 'to', 'should', 'users', 'people', 'customers', 'partners', 'admins', 'them']);
+// Making something new ("add a health endpoint", "add avatar upload"): the keyword at the end is the thing made.
+const MAKES = /^(add|adds|adding|create|build|implement|write|introduce|expose|new|make|wire|support|accept|design|save|store|allow|enable)$/;
+// A keyword as the verb on a thing of the build itself ("copy the fixtures folder", "upload the coverage report"):
+// not the product task the rule is about.
+const BUILD_THING = /^(folders?|files?|dirs?|director(y|ies)|outputs?|reports?|artifacts?|logs?|types?|ids?|values?|paths?|results?|fixtures?|snapshots?|coverage|binar(y|ies)|bundles?|prs?|commits?|branch(es)?|tags?)$/;
 function describesOther(hits, lower, ruleWords) {
   const words = lower.split(/[^a-z0-9_'-]+/).filter(Boolean);
   const isHit = (w) => hits.some((k) => keywordHit(k, new Set([w])));
+  const leadAt = words.findIndex((w) => !LEAD_IN.has(w));
+  const makes = MAKES.test(words[leadAt] || '');
   return words.some((w, i) => {
-    if (i === 0 || !isHit(w) || /ed$/.test(w)) return false;
+    if (!isHit(w) || /ed$/.test(w)) return false;
+    if (i === leadAt) {
+      // The verb: weak only when what it acts on is a thing of the build ("route the build output to dist/").
+      const object = words.slice(i + 1).find((x, j, rest) => !NOT_A_NOUN.has(x) && (NOT_A_NOUN.has(rest[j + 1] || 'to') || !rest[j + 1]));
+      return Boolean(object && BUILD_THING.test(object) && !ruleWords.has(object));
+    }
+    if (i === 0) return false;
     const before = words[i - 1];
     const after = words[i + 1];
-    const noun = (x) => x && !NOT_A_NOUN.has(x) && !/ly$|^\d/.test(x) && !isHit(x) && !ruleWords.has(x);
-    return (noun(after) && !/^(it|them)$/.test(after)) || (i > 1 && noun(before) && !/^[a-z0-9]+-[a-z0-9]/.test(before));
+    const noun = (x) => x && !NOT_A_NOUN.has(x) && !/ly$|ing$|^\d/.test(x) && !isHit(x) && !ruleWords.has(x);
+    // "a string in the type": a part of a thing of the build.
+    const partOf = /^(in|of)$/.test(after || '') && BUILD_THING.test(words.slice(i + 2).find((x) => !NOT_A_NOUN.has(x)) || '');
+    // "the button label" for a rule about labels: the keyword is a UI word itself, so the word before only narrows it.
+    const uiRule = hits.some((k) => CODE_SENSE.test(k));
+    return partOf || (noun(after) && !/^(it|them)$/.test(after)) || (!makes && !uiRule && noun(before) && !/^[a-z0-9]+-[a-z0-9]/.test(before));
   });
 }
+const withSynonyms = (r) => ({ ...r, scope: { ...r.scope, keywords: [...new Set([...r.scope.keywords, ...r.scope.keywords.flatMap(sameThing)])] } });
 function weakHit(rule, promptWords, lower) {
   const hits = rule.scope.keywords.filter((k) => keywordHit(k, promptWords));
   // "The table in the docs page", "the production of this report": the keyword as a thing of something else.
   const otherThing = hits.some((k) => new RegExp(`\\bthe ${k.toLowerCase().trim().replace(/[^a-z0-9]/g, '').slice(0, 6)}\\w* (of|in)\\b`).test(lower));
-  if (!hits.length || hits.some((k) => /\s/.test(k.trim())) || !(CODE_SENSE.test(lower) || otherThing || describesOther(hits, lower, new Set(`${rule.text} ${rule.why || ''}`.toLowerCase().split(/[^a-z0-9]+/))))) return false;
+  if (!hits.length || hits.some((k) => /\s/.test(k.trim())) || !((CODE_SENSE.test(lower) && !hits.some((k) => CODE_SENSE.test(k))) || otherThing || describesOther(hits, lower, new Set(`${rule.text} ${rule.why || ''}`.toLowerCase().split(/[^a-z0-9]+/))))) return false;
   const words = String(`${rule.text} ${rule.why || ''} ${rule.scope.keywords.join(' ')}`).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !FILLER.has(w) && !hits.some((k) => keywordHit(k, new Set([w]))));
   return !words.some((w) => keywordHit(w, promptWords));
 }
@@ -339,6 +379,7 @@ export function userPrompt(input, root) {
     // One of the rule's keywords, in any form ("releasing" for `release`). The words for a task ("ship", "cut v2") are the
     // keywords Claude gave when it kept the rule: no guessing from the rule's text, which over-matches.
     (r.scope.keywords.some((k) => keywordHit(k, promptWords)) && !weakHit(r, promptWords, lower)) || phraseHit(r, lower) ||
+    (!r.scope.keywords.some((k) => keywordHit(k, promptWords)) && withSynonyms(r).scope.keywords.some((k) => keywordHit(k, promptWords)) && !weakHit(withSynonyms(r), promptWords, lower)) ||
     pathHit(r, promptWords, lower) ||
     // A lesson about a command, when the task names what it runs ("start the app" for `npm start`, "publish" for `make publish`).
     (r.kind === 'lesson' && r.scope.commands.some((c) => { const n = String(scriptName(c) || '').toLowerCase(); return n.length >= 4 && !RUNNERS.has(n) && (promptWords.has(n) || promptWords.has(`${n}s`)); })) ||
@@ -499,7 +540,7 @@ function bannedWhole(rule, command) {
 // A bare `help` word only for tools where it is informational (`make version` is a project target).
 // `-v`/`-h` only for tools where they print the version or help (`pytest -v` runs the suite).
 // Asking about a tool or what it installed is not using it: `npm --version`, `pip list`, `npm ls react`.
-const ASKS_ABOUT = /^\S+\s+(--version|--help)\s*$|^(npm|pnpm|yarn|bun|node|deno|git|docker)\s+(-v|-h|help)\s*$|^(pip|npm|pnpm|yarn|bun|poetry|gem|composer)\s+(list|ls|show|freeze|info|view|outdated|why|explain|help)\b/;
+const ASKS_ABOUT = /^\S+\s+(--version|--help)\s*$|^\S+(\s+[\w:-]+)?\s+(--help|-h)\s*$|^(npm|pnpm|yarn|bun|node|deno|git|docker)\s+(-v|-h|help)\s*$|^(pip|npm|pnpm|yarn|bun|poetry|gem|composer)\s+(list|ls|show|freeze|info|view|outdated|why|explain|help)\b/;
 
 // The package a learned lesson is about: its folder, or '' for the project root (not every package under it).
 const lessonDir = (r) => (r.scope.paths[0] || '').replace(/\/\*\*$/, '');
@@ -782,8 +823,10 @@ const FAILURE_KINDS = [
 // Only failures that say how the project is set up are learned from. A login, network or timeout problem
 // says nothing about it, and a failing test, type check or lint is the code's state, not the command's:
 // learning from those would block `npm test` next time.
-// A login, the network, a timeout or a kill says nothing about how the project runs a command.
-const NOT_THE_PROJECT = new Set(['auth', 'network', 'timeout', 'killed']);
+// A login, a timeout or a kill says nothing about how the project runs a command.
+// A network failure is kept too: `flutter test --no-pub`, `./gradlew test --offline` working after it is how this project
+// runs offline. A plain retry that works is the same line, which never nudges.
+const NOT_THE_PROJECT = new Set(['auth', 'timeout', 'killed']);
 const lineHash = (command) => crypto.createHash('sha256').update(String(command).trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 16);
 const LEARNABLE = new Set(['wrong package manager', 'missing script', 'command not found', 'module not found', 'missing file', 'database', 'lockfile', 'wrong version', 'permission denied']);
 

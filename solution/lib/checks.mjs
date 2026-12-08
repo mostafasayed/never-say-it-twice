@@ -239,19 +239,23 @@ const CORPUS_FILES = ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'ya
 function projectCorpus(root, files = []) {
   const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
   // Manifests in subfolders too: Maven and Gradle modules, .NET projects (`src/Api/Api.csproj`).
-  const nested = files.filter((f) => /\.(cs|fs|vb)proj$|(^|\/)(pom\.xml|build\.gradle(\.kts)?|Directory\.Packages\.props|packages\.config)$/.test(f));
+  const nested = files.filter((f) => f.includes('/') && !/(^|\/)(node_modules|vendor|\.venv|dist|build)\//.test(f) &&
+    (/\.(cs|fs|vb)proj$|(^|\/)(Directory\.Packages\.props|packages\.config|requirements[\w.-]*\.txt)$/.test(f) || CORPUS_FILES.includes(path.basename(f))));
   const manifests = [...CORPUS_FILES, ...nested].map(read).join('\n');
   if (!manifests.trim()) return null;
   return [manifests, ...files.filter((f) => f.startsWith('.github/workflows/')).map(read), files.join('\n')].join('\n').toLowerCase();
 }
 const inCorpus = (corpus, name) => new RegExp(`(^|[^a-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(corpus);
 // Lines about a part of the code a library usually does. Deploys, hosting and monitoring are often not in a manifest.
-const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access)\b/i;
+const TOOL_JOB = /\b(tests?|specs?|testing|assertions?|mocks?|mocking|stubs?|fixtures?|factor(y|ies)|jobs?|queues?|workers?|background|logging|logs?|logger|style|lint\w*|format\w*|assets|js|css|bundl\w*|compil\w*|http|handlers?|rout\w*|orm|sql|quer(y|ies)|migrations?|auth\w*|state|validat\w*|serializ\w*|templat\w*|emails?|mail\w*|cach\w*|i18n|translations?|e2e|benchmarks?|schema|ci|build tool|data access|navigation|storage|state management)\b/i;
 const NOT_A_TOOL = new Set(['the', 'a', 'an', 'our', 'your', 'their', 'its', 'this', 'that', 'these', 'those', 'it', 'them', 'each', 'every', 'all', 'any', 'some', 'care', 'caution', 'hand', 'in', 'on', 'at', 'to', 'for', 'of', 'and', 'or', 'not', 'no', 'one', 'two', 'real', 'plain', 'strict', 'default', 'named', 'proper', 'short', 'clear', 'full', 'tabs', 'spaces', 'us', 'we', 'you', 'single', 'double', 'quotes', 'only', 'just', 'mocks', 'fakes', 'stubs', 'fixtures', 'factories', 'tests', 'unit', 'integration', 'snapshot', 'snapshots', 'docker', 'php', 'go', 'golang', 'ruby', 'rails', 'node', 'nodejs', 'python', 'rust', 'elixir', 'erlang', 'java', 'kotlin', 'swift', 'kubernetes', 'k8s', 'github', 'gitlab', 'actions', 'ci', 'sql', 'json', 'yaml', 'toml', 'html', 'css', 'js', 'ts', 'typescript', 'javascript', 'api', 'apis', 'http', 'https', 'rest', 'linux', 'macos', 'windows', 'bash', 'sh', 'make', 'utc', 'iso', 'aws', 'gcp', 'azure', 'local', 'main', 'master', 'production', 'staging', 'dev', 'hooks', 'env', 'environment', 'variables', 'config', 'cron', 'git', 'name', 'names', 'code', 'files', 'file', 'folder', 'scripts', 'script', 'commands', 'command', 'helpers', 'helper', 'shared', 'common', 'custom', 'our own', 'own', 'existing', 'standard', 'stdlib', 'builtin', 'built-in', 'native', 'raw', 'pure', 'vanilla', 'whatever', 'several', 'many', 'both', 'either', 'neither', 'more', 'less', 'other', 'others', 'same', 'new', 'old', 'legacy', 'latest', 'stable', 'beta', 'alpha']);
 // "Tests are written with PHPUnit", "Logging uses logrus", "JS is bundled by webpacker", "Jobs run on Resque": the tool it names.
 const TOOL_CLAIM = /\b(?:uses?|using|used|with|via|through|by|from|runs? on|is|are)\s+((?:[A-Z][\w.+-]*|[a-z][\w.+/-]*)(?:\s+[A-Z][\w.+-]*)?)/g;
 function toolClaim(line, corpus) {
   if (!corpus || !TOOL_JOB.test(line) || FORBIDS.test(line) || HYPOTHETICAL.test(line)) return null;
+  // "HTTP calls go through the `http` package": the package named in backticks.
+  const pkg = line.match(/\bthe `([\w.@/-]+)` (?:package|library|gem|crate|module)\b/i);
+  if (pkg && !inCorpus(corpus, pkg[1].toLowerCase())) return `no manifest, lockfile or config names ${pkg[1]}`;
   const plain = line.replace(/`[^`]*`/g, ' , ').replace(/\([^)]*\)/g, ' ');
   for (const m of plain.matchAll(TOOL_CLAIM)) {
     const name = m[1].replace(/[.,;:]+$/, '');
@@ -354,8 +358,21 @@ export function lineStale(root, line, ctx) {
   const majors = [
     ['Java', /\bjava\s*(\d{1,2})(?!\d|\.\d)/i, () => (projectFiles(/(^|\/)(pom\.xml|build\.gradle(\.kts)?)$/) + read('pom.xml') + read('build.gradle') + read('build.gradle.kts')).match(/<(?:java\.version|maven\.compiler\.(?:release|source|target))>(\d+)|JavaLanguageVersion\.of\((\d+)\)|JavaVersion\.VERSION_(\d+)|sourceCompatibility\s*=\s*['"]?(\d+)/)?.slice(1).find(Boolean)],
     ['.NET', /\.net\s*(?:core\s*)?(\d{1,2})(?:\.\d+)?\b/i, () => projectFiles(/\.(cs|fs|vb)proj$|(^|\/)Directory\.Build\.props$/).match(/<TargetFrameworks?>net(\d+)\./)?.[1] || read('global.json').match(/"version"\s*:\s*"(\d+)\./)?.[1]],
+    ['Terraform', /\bterraform\s*(\d\.\d+)(?!\.?\d)/i, () => read('.terraform-version').trim().match(/^(\d\.\d+)/)?.[1] || projectFiles(/\.tf$/).match(/required_version\s*=\s*"[^"\d]*(\d\.\d+)/)?.[1]],
     ['PHP', /\bphp\s*(\d\.\d+)(?!\.?\d)/i, () => { try { return JSON.parse(read('composer.json') || '{}').require?.php?.match(/(\d\.\d+)/)?.[1]; } catch { return undefined; } }],
   ];
+  // "State lives in Terraform Cloud" while the backend is `s3`.
+  const backend = /\bstate\b/i.test(line) && projectFiles(/\.tf$/).match(/\bbackend\s+"(\w+)"|\b(cloud)\s*\{/);
+  const STATE_HOMES = { s3: /\bs3\b/i, gcs: /\bgcs\b|google cloud storage/i, azurerm: /\bazure\b/i, cloud: /terraform cloud|\bhcp\b/i, remote: /terraform cloud|\bremote\b/i, local: /\blocal\b/i, consul: /\bconsul\b/i, pg: /postgres/i };
+  if (backend) {
+    const have = backend[1] || backend[2];
+    const says = Object.keys(STATE_HOMES).filter((k) => STATE_HOMES[k].test(line));
+    if (says.length && !says.includes(have) && !FORBIDS.test(line) && !NOT_A_PIN.test(line)) return `the Terraform backend is \`${have}\``;
+  }
+  // "The AWS provider is pinned to 4.x" against `aws = { version = "~> 5.0" }`.
+  const provider = line.match(/\b([a-z][\w-]*) provider\b\D{0,30}?(\d+)(?:\.(?:x|\d+))*/i);
+  const providerPin = provider && projectFiles(/\.tf$/).match(new RegExp(`\\b${provider[1].toLowerCase()}\\s*=\\s*\\{[^}]*?version\\s*=\\s*"[^"\\d]*(\\d+)`))?.[1];
+  if (providerPin && providerPin !== provider[2] && !NOT_A_PIN.test(line)) return `the ${provider[1]} provider is pinned to ${providerPin}.x, not ${provider[2]}`;
   for (const [name, said, pinned] of majors) {
     const m = line.match(said);
     const pin = m && pinned();
@@ -514,7 +531,7 @@ export function staleReason(root, token, fileDir, ctx) {
   if (named && ctx.files?.some((f) => CODE_FILE.test(f)) && git(['grep', '-q', '-w', '-F', token, '--', '.', ':!*.md', ':!*.mdc', ':!.claude'], root) === null &&
     !/\b(add|create|introduc\w*|will|new|planned|e\.g\.|for example|such as|like)\b/i.test(ctx.line || '')) return `\`${token}\` isn't in the code`;
   // `formatMoney()` that no code defines or calls any more.
-  const fn = token.match(/^([A-Za-z_$][\w$]*)\(\)$/) || token.match(/^([a-z_][\w?!]*)\/\d$/) || token.match(/^[A-Z]\w*[#.]([a-z_]\w*[?!]?)$/) || token.match(/^([a-z]+(?:_[a-z0-9]+)+|[a-z]+(?:[A-Z][a-z0-9]*)+)$/);
+  const fn = token.match(/^([A-Za-z_$][\w$]*)\(\)$/) || token.match(/^([a-z_][\w?!]*)\/\d$/) || token.match(/^[A-Z]\w*[#.]([a-z_]\w*[?!]?)(?:\(\))?$/) || token.match(/^([a-z]+(?:_[a-z0-9]+)+|[a-z]+(?:[A-Z][a-z0-9]*)+)$/);
   // "… by `send_invoice()` in `shop/orders/tasks.py`": the file the line names, which doesn't have it.
   // `OrderService#submit` with no file named: the class's own file (`OrderService.java`, `order_service.rb`).
   const cls = token.match(/^([A-Z]\w*)[#.]/)?.[1];
@@ -560,7 +577,7 @@ function sharedFolder(paths) {
 
 const ROOT_FILES = new Set(['CLAUDE.md', 'AGENTS.md', '.claude/CLAUDE.md']);
 // "If we ever add `src/workers/`…": a line about what might come, not what is there.
-const HYPOTHETICAL = /\b(if|when|once|in case|should)\s+(we|you|someone)\s+(ever|later|eventually|one day)\b|\bif\s+(we|you)\s+ever\b|\b(should|could|might)\s+(we|you)\b|\bsomeday\b|\b(were|had) (we|you) to\b|\bif (we|you) (were|had) to\b/i;
+const HYPOTHETICAL = /\b(if|when|once|in case|should)\s+(we|you|someone)\s+(ever|later|eventually|one day)\b|\bif\s+(we|you)\s+ever\b|\b(should|could|might)\s+(we|you)\b|\bsomeday\b|\b(were|had) (we|you) to\b|\bif (we|you) (were|had) to\b|\b(provided|assuming|supposing)( that)? (we|you|a|an|the)\b/i;
 const SAYS_GONE = /\b(removed|deleted|no longer|dropped|gone|deprecated|retired|formerly|previously|used to)\b/i;
 const MAX_INSTRUCTION_LINES = 200; // Claude Code's memory docs suggest staying under about 200 lines
 
@@ -843,24 +860,39 @@ export function withScripts(command, read, depth = 2) {
   return `${command}\n${depth > 1 ? withScripts(inner, read, depth - 1) : inner}`;
 }
 
+// `ln -s src/generated g && rm -rf g/`: a link made earlier in the line stands for what it points at.
+function noteLink(links, prog, flags, args) {
+  if (prog === 'ln' && [...flags].some((f) => /^-[a-zA-Z]*s/.test(f) || f === '--symbolic') && args.length >= 2) links[args.at(-1).replace(/\/+$/, '')] = args[0].replace(/\/+$/, '');
+}
+function followLink(links, t) {
+  const c = String(t).replace(/\/+$/, '');
+  const link = Object.keys(links).find((l) => c === l || c.startsWith(`${l}/`));
+  return link ? links[link] + c.slice(link.length) : t;
+}
 export function bashWriteTargets(command, { read = () => '' } = {}) {
   command = withScripts(command, read);
   const out = [];
+  const links = {};
   for (const u of shellUnits(command)) {
     for (const r of u.redirs) if (WRITE_REDIRECT.test(r.op) && !/^&?\d+$/.test(r.target)) out.push(from(u, r.target));
     const { pos, flags } = wordParts(u.words);
     const prog = (pos[0] || '').replace(/^.*\//, '');
     const args = pos.slice(1).filter(Boolean);
-    const add = (...ts) => out.push(...ts.filter(Boolean).map((t) => from(u, t)));
+    noteLink(links, prog, flags, args);
+    const add = (...ts) => out.push(...ts.filter(Boolean).map((t) => from(u, followLink(links, t))));
     if (WRITES_ALL.test(prog)) add(...args);
     else if (WRITES_LAST.test(prog) && args.length > 1) add(args[args.length - 1]);
     // The first argument is the script (`sed -i 's/a/b/' f`, `perl -pi -e '…' f`), the rest are files.
     else if ((prog === 'sed' || prog === 'perl') && [...flags].some((f) => f.startsWith('-i') || f === '--in-place' || (prog === 'perl' && /^-[a-z]*i/.test(f)))) add(...args.slice(1));
     else if (prog === 'git' && ['rm', 'mv', 'checkout', 'restore'].includes(args[0])) add(...args.slice(1));
-    else if (prog === 'git' && args[0] === 'apply') for (const f of args.slice(1)) add(...patchTargets(read(from(u, f))));
-    else if (prog === 'patch') {
+    // `git apply x.patch`, `git am < x.patch`, `cat x.patch | git apply`: the files the patch changes. Not `--check`/`--stat`, which only read.
+    else if (prog === 'git' && /^(apply|am)$/.test(args[0]) && ![...flags].some((f) => /^--(check|stat|numstat|summary)$/.test(f))) {
+      for (const f of [...args.slice(1), ...(u.fedBy || []), ...u.redirs.filter((r) => r.op === '<').map((r) => r.target)]) add(...patchTargets(read(from(u, f))));
+      add(...patchTargets(u.heredoc));
+    }
+    else if (prog === 'patch' && !flags.has('--dry-run')) {
       const input = valueOf(u.words, ['-i', '--input']) || u.redirs.find((r) => r.op === '<')?.target;
-      add(...(input ? patchTargets(read(from(u, input))) : []), ...(args[0] && args[0] !== input ? [args[0]] : []), ...patchTargets(u.heredoc));
+      add(...(input ? patchTargets(read(from(u, input))) : []), ...(args[0] && args[0] !== input ? [args[0]] : []), ...patchTargets(u.heredoc), ...(u.fedBy || []).flatMap((f) => patchTargets(read(from(u, f)))));
     }
     else if (prog === 'awk' && args[0] === 'inplace') add(...args.slice(2)); // gawk -i inplace '…' f
     // `find … -delete`: bashRecursiveTargets (only what it matches).
@@ -922,11 +954,13 @@ export function bashCopySources(command) {
 export function bashRecursiveTargets(command, { read = () => '' } = {}) {
   command = withScripts(command, read);
   const out = [];
+  const links = {};
   for (const u of shellUnits(command)) {
     const { pos, flags } = wordParts(u.words);
     const prog = (pos[0] || '').replace(/^.*\//, '');
     const args = pos.slice(1).filter(Boolean);
-    const add = (...ts) => out.push(...ts.filter(Boolean).map((t) => from(u, t)));
+    noteLink(links, prog, flags, args);
+    const add = (...ts) => out.push(...ts.filter(Boolean).map((t) => from(u, followLink(links, t))));
     const recursive = flags.has('-r') || flags.has('-R') || flags.has('--recursive');
     if ((prog === 'rm' && recursive) || prog === 'rmdir' || ((prog === 'chmod' || prog === 'chown' || prog === 'chgrp') && recursive)) add(...args.slice(prog === 'rm' || prog === 'rmdir' ? 0 : 1));
     else if (prog === 'find' && u.words.some((w) => /^-delete$/.test(w))) {

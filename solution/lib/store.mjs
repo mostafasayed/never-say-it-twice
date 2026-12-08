@@ -837,6 +837,11 @@ export function projectWords(root) {
   // Maven artifacts and .NET packages, in the root or a project folder.
   const java = ['pom.xml', ...(git(['ls-files', '*pom.xml', '*.csproj', '*.fsproj'], root) || '').split('\n').filter(Boolean)];
   for (const f of new Set(java)) for (const m of read(f).matchAll(/<artifactId>([\w.-]+)<\/artifactId>|<PackageReference\s+Include="([\w.-]+)"/g)) out.add((m[1] || m[2]).toLowerCase());
+  // Dart packages (pubspec) and Python requirements in a subfolder (`lambda/requirements.txt`).
+  for (const f of ['pubspec.yaml', ...(git(['ls-files', '*/pubspec.yaml'], root) || '').split('\n').filter(Boolean)]) {
+    for (const block of read(f).split(/^(?=\S)/m).filter((b) => /^(dev_)?dependencies:/.test(b))) for (const m of block.matchAll(/^ {2}([a-z_][\w]*):/gm)) out.add(m[1]);
+  }
+  for (const f of (git(['ls-files', '*/requirements*.txt'], root) || '').split('\n').filter(Boolean)) for (const m of read(f).matchAll(/^([A-Za-z][\w.-]*)/gm)) out.add(m[1].toLowerCase());
   return out;
 }
 

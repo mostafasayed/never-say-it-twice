@@ -2474,3 +2474,37 @@ test('round 11: Java and .NET manifests, recall for a noun of another thing, ins
   r.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'go build' }, error: 'build failed' });
   assert.doesNotMatch(ctx(r.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'go build --help' } })) || '', /worked after/, 'a look at the help');
 });
+
+test('round 12: the thing being made, synonyms, Flutter and Terraform, read-only patch forms, links, and offline runs', () => {
+  const q = project({ 'src/api/routes.ts': 'x' });
+  add(q, { text: 'Every new endpoint needs rate limiting', why: 'scraping', scope: { keywords: ['endpoint', 'route', 'api'] } });
+  add(q, { text: 'Uploaded files are scanned before they are stored', why: 'malware', scope: { keywords: ['upload', 'attachment'] } });
+  const ids = (t) => ctx(q.hook('user-prompt', { prompt: t, session_id: `s-${Math.random()}` })).match(/`r\d+`/g) || [];
+  assert.deepEqual(ids('add a GET /health endpoint'), ['`r1`']);
+  assert.deepEqual(ids('create a /v2/users handler'), ['`r1`'], 'a synonym of endpoint');
+  assert.deepEqual(ids('let users attach a PDF to a ticket'), ['`r2`']);
+  for (const t of ['route the build output to dist/', 'copy the fixtures folder to tmp', 'sort the imports']) assert.deepEqual(ids(t), [], t);
+
+  const tf = project({
+    'CLAUDE.md': '# P\n- State lives in Terraform Cloud.\n- We are on Terraform 1.3.\n- The AWS provider is pinned to 4.x.\n- Lambda input is validated with pydantic.\n- Provided we add Firebase later, keys go in `firebase/`.\n- We are on Terraform 1.7.\n',
+    'main.tf': 'terraform {\n  required_version = ">= 1.7"\n  backend "s3" {}\n  required_providers {\n    aws = { source = "hashicorp/aws", version = "~> 5.0" }\n  }\n}\n',
+    'lambda/requirements.txt': 'pydantic==2.6.0\n',
+  });
+  const out = tf.run(['check']);
+  for (const n of [2, 3, 4]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
+  for (const n of [5, 6, 7]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right`);
+  const fl = project({ 'CLAUDE.md': '# P\n- HTTP calls go through the `http` package.\n- Items are added via `CartController.addProduct()`.\n', 'pubspec.yaml': 'name: app\ndependencies:\n  dio: ^5.4.0\n', 'lib/cart/cart_controller.dart': 'class CartController { void addItem() {} }\n' });
+  const flOut = fl.run(['check']);
+  for (const n of [2, 3]) assert.match(flOut, new RegExp(`CLAUDE\\.md:${n} `), `Flutter line ${n} is stale`);
+
+  const g = project({ 'src/generated/a.ts': 'x', 'fix.patch': '--- a/src/generated/a.ts\n+++ b/src/generated/a.ts\n@@ -1 +1 @@\n-x\n+y\n' });
+  add(g, { text: "Don't edit generated code", why: 'regenerated', enforce: { paths: ['src/generated/'] } });
+  const bash = (c) => decision(g.hook('pre-tool', { session_id: `g-${Math.random()}`, tool_name: 'Bash', tool_input: { command: c } }));
+  for (const c of ['cat fix.patch | patch -p1', 'git am < fix.patch', 'ln -s src/generated g && rm -rf g/']) assert.equal(bash(c), 'deny', c);
+  assert.equal(bash('git apply --check fix.patch'), undefined, 'a dry run');
+
+  const r = project({ 'pubspec.yaml': 'name: app\n' });
+  const sid = `offline-${Date.now()}`;
+  r.hook('post-tool-failure', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'flutter test' }, error: 'pub get failed: could not resolve host' });
+  assert.match(ctx(r.hook('post-tool', { session_id: sid, tool_name: 'Bash', tool_input: { command: 'flutter test --no-pub' } })), /worked after `flutter test` failed/);
+});

@@ -313,6 +313,8 @@ export function shellUnits(command, start = { cwd: '', vars: {} }, depth = 0) {
       redirs: io.redirs,
       heredoc: io.heredoc,
       herestring: io.herestring,
+      // `cat fix.patch | patch -p1`: the files a `cat` feeds this command.
+      fedBy: io.piped?.words[0] === 'cat' ? io.piped.words.slice(1).filter((w) => !w.startsWith('-')) : [],
       prefix: prefixOf(values),
     };
   };

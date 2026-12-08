@@ -2642,3 +2642,13 @@ test('round 18: hosted services claim nothing, the line\'s own tool settles it, 
   for (const n of [2, 3, 5, 9]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right or hosted`);
   for (const n of [4, 6, 7, 8]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
 });
+
+test('round 19: deploys are ops, package-shaped names, database clients, and the Dart pin', () => {
+  const d = project({
+    'CLAUDE.md': '# P\n- Deploys are Helm charts.\n- The server framework is dart_frog.\n- The database client is mysql1.\n- We use Dart 2.19.\n- We use Dart 3.\n- The server framework is shelf.\n',
+    'pubspec.yaml': 'name: x\nenvironment:\n  sdk: ^3.4.0\ndependencies:\n  shelf: ^1.4.0\n  postgres: ^3.2.0\n', 'lib/a.dart': 'x',
+  });
+  const out = d.run(['check']);
+  for (const n of [2, 6, 7]) assert.doesNotMatch(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is right or about ops`);
+  for (const n of [3, 4, 5]) assert.match(out, new RegExp(`CLAUDE\\.md:${n} `), `line ${n} is stale`);
+});

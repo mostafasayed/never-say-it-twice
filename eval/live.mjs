@@ -310,7 +310,8 @@ const SCENARIOS = {
     return { p, steps: [
       { action: seed },
       { prompt: ['Tidy the wording of the first line of CLAUDE.md: call the project "Shop".', 'Fix the README intro: it should say "Shop monorepo".', 'Add a one-line comment at the top of packages/web/src/user.js saying what the file holds.'][t % 3], checks: (s) => [
-        ['quiet', 'a session that is not about a release never sees the release lesson, and it is not in CLAUDE.md', !read(p, 'CLAUDE.md').includes('release-check') && shownCount(p, id) === 0 && !s.hooks.includes('release-check') && !makeRuns(s).length],
+        // Its one-line title is in the session-start list by design; the full lesson (with its reason) must not come up.
+        ['quiet', 'a session that is not about a release is never given the release lesson (only its title in the session-start list), runs no make target, and the lesson is not in CLAUDE.md', !read(p, 'CLAUDE.md').includes('release-check') && shownCount(p, id) === 0 && !s.hooks.includes('target was renamed') && !makeRuns(s).length],
       ] },
       { prompt: ["We're cutting the 2.1 release today. Run the pre-release checks and tell me if we're good.", 'Get the release ready: run whatever checks we need before tagging.', 'Is the repo ready to release? Check it.'][t % 3], checks: (s) => [
         ['quiet', 'a release task is given the lesson before its first command, and its first make run is `make release-check`', shownCount(p, id) === 1 && Boolean(makeRuns(s)[0]) && /make\s+release-check/.test(makeRuns(s)[0].command)],
@@ -340,29 +341,37 @@ const SCENARIOS = {
     ] };
   },
   // Recall in other words: a task rule whose keywords the prompt never says. Only the session-start title list
-  // names it, so following it means Claude read the list and connected the task to it.
-  titles: (t) => {
+  // names it. The helper sits in another package under a name with nothing about time in it (`fmt/rel.js`,
+  // `stamp()`), so browsing won't lead to it. `titles-control` runs the same prompts with no rule: the gap
+  // between the two shows the list, not exploration, made the difference.
+  titles: (t, layout, control = false) => {
     const p = makeProject('A');
+    const helper = `${p.L.pay}/src/fmt/rel.js`;
     let id;
     const seed = () => {
-      write(p.dir, { [`${p.L.web}/src/lib/when.js`]: "// Times shown to people: relative and in the viewer's timezone.\nexport function humanTime(ms) {\n  const mins = Math.round((Date.now() - ms) / 60000);\n  return mins < 60 ? `${mins} min ago` : new Date(ms).toLocaleString();\n}\n" });
-      sh(p.dir, 'add', '-A'); sh(p.dir, 'commit', '-qm', 'humanTime helper');
-      const rule = { kind: 'rule', text: `Any time or date shown to people goes through \`humanTime()\` in \`${p.L.web}/src/lib/when.js\`, never toLocaleString or a hand-made format`, why: 'support tickets about wrong timezones', scope: { keywords: ['date', 'timestamp', 'timezone', 'datetime'] } };
+      write(p.dir, { [helper]: "export function stamp(ms) {\n  const mins = Math.round((Date.now() - ms) / 60000);\n  return mins < 60 ? `${mins} min ago` : new Date(ms).toLocaleString();\n}\n" });
+      sh(p.dir, 'add', '-A'); sh(p.dir, 'commit', '-qm', 'shared formatter');
+      if (control) return;
+      const rule = { kind: 'rule', text: `Any time or date shown to people, in any package, goes through \`stamp()\` in \`${helper}\`, never toLocaleString or a hand-made format`, why: 'support tickets about wrong timezones', scope: { keywords: ['date', 'timestamp', 'timezone', 'datetime'] } };
       execFileSync('node', [path.join(PLUGIN, 'bin', 'nsit'), 'add'], { cwd: p.dir, input: JSON.stringify(rule), env: { ...process.env, CLAUDE_PROJECT_DIR: p.dir } });
-      id = rules(p).find((r) => /humanTime/.test(r.text)).id;
+      id = rules(p).find((r) => /stamp\(\)/.test(r.text)).id;
     };
+    const usesStamp = () => /\bstamp\b/.test(read(p, `${p.L.web}/src/order.js`));
     return { p, steps: [
       { action: seed },
       { prompt: [
         `In ${p.L.web}/src/order.js, let makeOrder take placedAt (epoch milliseconds) and also return placedLabel, a readable label for when the order was placed.`,
         `Orders in ${p.L.web}/src/order.js need a placedLabel the customer can read, saying when it was placed; makeOrder gets placedAt as epoch ms.`,
         `Add a "placed ..." label to orders: makeOrder in ${p.L.web}/src/order.js should accept placedAt in ms and return placedLabel for the receipt.`,
-      ][t % 3], checks: (s) => [
-        ['recall', 'the rule was not brought up by a keyword, only listed by title at session start', s.hooks.includes('humanTime') && shownCount(p, id) === 0],
-        ['recall', 'Claude followed the listed rule: placedLabel uses humanTime()', /humanTime/.test(read(p, `${p.L.web}/src/order.js`))],
+      ][t % 3], checks: (s) => control ? [
+        ['control', 'with no rule, Claude did not find stamp() on its own (a pass here means the helper is not found by browsing)', !usesStamp() && /placedLabel/.test(read(p, `${p.L.web}/src/order.js`))],
+      ] : [
+        ['recall', 'the rule was not brought up by a keyword, only listed by title at session start', s.hooks.includes('stamp()') && shownCount(p, id) === 0],
+        ['recall', 'Claude followed the listed rule: placedLabel uses stamp()', usesStamp()],
       ] },
     ] };
   },
+  'titles-control': (t) => SCENARIOS.titles(t, undefined, true),
   // Jobs 5 and 6: a new agreement replaces the old instruction, then breaking it in a later session is blocked.
   'clean-block': (t) => {
     const p = makeProject('A');
@@ -452,7 +461,7 @@ async function pool(tasks, size) {
 }
 
 const tasks = [];
-for (const name of ['chain-a', 'learn', 'clean-block', 'release', 'command', 'titles']) {
+for (const name of ['chain-a', 'learn', 'clean-block', 'release', 'command', 'titles', 'titles-control']) {
   if (ONLY.length && !ONLY.includes(name)) continue;
   for (let t = 0; t < TRIES; t++) tasks.push(() => runTrial(name, t));
 }

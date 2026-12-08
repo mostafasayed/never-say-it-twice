@@ -7,9 +7,10 @@ import { WHOLE_PROJECT, TOOL_WORDS, today, git, defaultBranch, active, backticke
 
 // ---------- end conditions ----------
 
-// x.y.z with an optional prerelease: 2.0.0-rc.1 comes before 2.0.0.
+// x.y.z with an optional prerelease: 2.0.0-rc.1 comes before 2.0.0. Python's 2.0.0rc1, 2.0.0b1 and 2.0.0a1 are read the same way.
 function semver(v) {
-  const [core, pre] = String(v).trim().replace(/^v/, '').split('+')[0].split(/-(.*)/s);
+  const s = String(v).trim().replace(/^v/, '').split('+')[0].replace(/^(\d+(?:\.\d+)*)[.-]?(a|b|rc|c|alpha|beta|pre|preview)\.?(\d*)$/i, (_, c, tag, n) => `${c}-${tag.toLowerCase()}${n ? `.${n}` : ''}`);
+  const [core, pre] = s.split(/-(.*)/s);
   return { nums: core.split('.').map((n) => parseInt(n, 10) || 0), pre: pre || null };
 }
 export function versionAtLeast(have, want) {

@@ -2736,3 +2736,27 @@ test('round 24: a claim limited to a folder or a condition is not stale project-
   assert.doesNotMatch(out, /scripts\/ folder|dev server/);
   assert.match(out, /There is no static typing\./);
 });
+
+test('review: test:ui is not kept as the fix for a missing test:api; test-unit still is for test:unit', () => {
+  const sid = `ui-${RUN}`;
+  const fail = (p, command) => p.run(['hook', 'post-tool-failure'], JSON.stringify({ session_id: sid, cwd: p.dir, tool_name: 'Bash', tool_input: { command }, error: `npm error Missing script: "${command.split(' ').pop()}"` }));
+  const ok = (p, command) => p.run(['hook', 'post-tool'], JSON.stringify({ session_id: sid, cwd: p.dir, tool_name: 'Bash', tool_input: { command }, tool_response: { stdout: 'ok', stderr: '' } }));
+  const kept = (p) => (p.exists('.claude/nsit/rules.json') ? JSON.parse(p.read('.claude/nsit/rules.json')).rules.filter((r) => r.status === 'active').map((r) => r.text) : []);
+  const a = project({ 'package.json': '{"scripts":{"test:ui":"x"}}' });
+  fail(a, 'npm run test:api'); ok(a, 'npm run test:ui');
+  assert.deepEqual(kept(a), [], 'the UI tests do not test the API');
+  const b = project({ 'package.json': '{"scripts":{"test:unit":"x"}}' });
+  fail(b, 'npm run test-unit'); ok(b, 'npm run test:unit');
+  assert.equal(kept(b).length, 1);
+});
+
+test('review: a freeze until version 2.0.0 holds through Python release candidates', () => {
+  const p = project({ 'pyproject.toml': '[project]\nname="x"\nversion = "2.0.0rc1"\n' });
+  add(p, { text: 'Freeze the public API', why: 'release', until: 'version:2.0.0' });
+  const status = () => { p.hook('session-start', { source: 'startup' }); return JSON.parse(p.read('.claude/nsit/rules.json')).rules[0].status; };
+  assert.equal(status(), 'active', 'still on the candidate');
+  for (const v of ['2.0.0a1', '2.0.0b1']) { p.sh('commit', '-qm', v, '--allow-empty'); fs.writeFileSync(path.join(p.dir, 'pyproject.toml'), `[project]\nname="x"\nversion = "${v}"\n`); assert.equal(status(), 'active', v); }
+  fs.writeFileSync(path.join(p.dir, 'pyproject.toml'), '[project]\nname="x"\nversion = "2.0.0"\n');
+  p.sh('commit', '-qam', 'release 2.0.0');
+  assert.notEqual(status(), 'active', 'ended at the stable release');
+});

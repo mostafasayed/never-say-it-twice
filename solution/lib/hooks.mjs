@@ -1121,7 +1121,7 @@ const scriptTool = (command) => (RUNNERS.has(firstWord(command)) ? 'npm' : ['mak
 const bareName = (s) => String(s || '').toLowerCase().replace(/[:_.-]/g, '');
 const nearName = (a, b) => { const [x, y] = [bareName(a), bareName(b)]; return x.length >= 4 && y.length >= 4 && editDistance(x, y) <= 2; };
 // Sure enough to keep after one session: a script the package doesn't have, then in the same package one it has that
-// does the same job (`verify` -> `validate`) or is spelled nearly the same (`test-unit` -> `test:unit`); or a missing
+// does the same job (`verify` -> `validate`) or is the same name with other separators (`test-unit` -> `test:unit`, not `test:api` -> `test:ui`); or a missing
 // program and its near name (`python` -> `python3`). Anything less is left to Claude, and to the two-session count.
 function confirmedFix(root, failed, worked, raw) {
   if (['command not found', 'module not found'].includes(failed.kind) && viaRunner(failed.main, raw)) return true;
@@ -1131,7 +1131,7 @@ function confirmedFix(root, failed, worked, raw) {
   if (failed.kind !== 'missing script' || firstWord(failed.main) !== firstWord(worked) || !scriptTool(worked)) return false;
   const scripts = packageScripts(root, failed.dir, scriptTool(worked));
   const [a, b] = [scriptName(failed.main), scriptName(worked)];
-  return Boolean(scripts && a && b && !scripts.includes(a) && scripts.includes(b) && (doesSameJob(failed.main, worked) || nearName(a, b)));
+  return Boolean(scripts && a && b && !scripts.includes(a) && scripts.includes(b) && (doesSameJob(failed.main, worked) || bareName(a) === bareName(b)));
 }
 // `mvn test` -> `./mvnw test`, `gradle build` -> `./gradlew build`, `rails db:migrate` -> `bin/rails db:migrate`: the project's
 // own wrapper for the missing program, with the same arguments.
